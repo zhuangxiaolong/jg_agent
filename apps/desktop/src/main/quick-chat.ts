@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 export type QuickChatBackend = 'responses' | 'chat_completions' | 'messages';
 
 export interface QuickChatMessage {
@@ -16,6 +18,7 @@ export interface QuickChatRequest {
   onDelta: (text: string) => void;
   fetcher?: typeof fetch;
   systemPrompt?: string;
+  timeoutMs?: number;
 }
 
 interface ConversationEvent { type: string; text: string }
@@ -27,6 +30,8 @@ const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_OUTPUT_CHARS = 256 * 1024;
 const MAX_HISTORY_TURNS = 8;
 const MAX_HISTORY_CHARS = 24000;
+const REQUEST_TIMEOUT_MS = 90_000;
+const RETRY_WINDOW_MS = 5_000;
 
 export function quickChatHistory(events: ConversationEvent[]): QuickChatMessage[] {
   const turns: Array<{ user: string; assistant: string }> = [];
@@ -43,6 +48,7 @@ export function quickChatHistory(events: ConversationEvent[]): QuickChatMessage[
       current = { user: event.text, assistant: '' };
       turns.push(current);
     } else if (event.type === 'delta') assistantDraft += event.text;
+    else if (event.type === 'status' && (event.text === 'failed' || event.text === 'interrupted')) assistantDraft = '';
     else if (event.type === 'message') {
       finishAssistant();
       if (current && current.assistant.trim() !== event.text.trim()) current.assistant += event.text;
@@ -83,14 +89,30 @@ export async function streamQuickChat(request: QuickChatRequest): Promise<string
 
   const body = JSON.stringify(requestBody(request));
   if (Buffer.byteLength(body, 'utf8') > MAX_INPUT_BYTES) throw new Error('本轮消息超过轻量会话请求限制，请缩短附件或问题后重试');
-  const response = await fetcher(url, { method: 'POST', headers, body, signal: request.signal, redirect: 'error' });
-  if (!response.ok) throw new Error(`模型请求失败（HTTP ${response.status}）`);
-  const contentType = response.headers.get('content-type') ?? '';
-  const output = contentType.includes('text/event-stream')
-    ? await readEventStream(response, request)
-    : await readJsonResponse(response, request);
-  if (!output.trim()) throw new Error('模型未返回有效文本');
-  return output;
+  const timeout = AbortSignal.timeout(request.timeoutMs ?? REQUEST_TIMEOUT_MS);
+  const signal = AbortSignal.any([request.signal, timeout]);
+  const init: RequestInit = { method: 'POST', headers, body, signal, redirect: 'error' };
+  const startedAt = performance.now();
+  try {
+    signal.throwIfAborted();
+    let response = await fetcher(url, init);
+    if ([502, 503, 504].includes(response.status) && !response.headers.has('retry-after') && performance.now() - startedAt < RETRY_WINDOW_MS) {
+      void response.body?.cancel().catch(() => undefined);
+      await delay(300, undefined, { signal });
+      response = await fetcher(url, init);
+    }
+    signal.throwIfAborted();
+    if (!response.ok) throw await httpError(response, signal);
+    const contentType = response.headers.get('content-type') ?? '';
+    const output = contentType.includes('text/event-stream')
+      ? await readEventStream(response, { ...request, signal })
+      : await readJsonResponse(response, { ...request, signal });
+    if (!output.trim()) throw new Error('模型未返回有效文本');
+    return output;
+  } catch (error) {
+    if (timeout.aborted && !request.signal.aborted) throw new Error('模型请求超时，请重试或检查当前中转站', { cause: error });
+    throw error;
+  }
 }
 
 function validateRequest(request: QuickChatRequest): void {
@@ -190,7 +212,9 @@ async function readEventStream(response: Response, request: QuickChatRequest): P
     if (data.trim() === '[DONE]') { completed = true; return; }
     let event: Record<string, unknown>;
     try { event = JSON.parse(data) as Record<string, unknown>; } catch { throw new Error('模型流式响应格式无效'); }
-    if (event.type === 'error' || event.type === 'response.failed' || event.type === 'response.incomplete') throw new Error('模型未能完成本轮回复');
+    if (event.type === 'error' || event.type === 'response.failed' || event.type === 'response.incomplete') {
+      throw new Error(streamFailureMessage(event));
+    }
     if (request.backend === 'responses' && event.type === 'response.output_text.delta' && typeof event.delta === 'string') append(event.delta);
     if (request.backend === 'chat_completions') {
       const choices = Array.isArray(event.choices) ? event.choices : [];
@@ -230,6 +254,33 @@ async function readEventStream(response: Response, request: QuickChatRequest): P
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
+}
+
+function httpError(response: Response, signal: AbortSignal): Error {
+  void response.body?.cancel().catch(() => undefined);
+  signal.throwIfAborted();
+  if (response.status === 401) return new Error('模型鉴权失败（HTTP 401）。请检查当前会话所选中转站的 API Key、服务地址及模型授权');
+  if (response.status === 403) return new Error('模型服务拒绝访问（HTTP 403）。请检查账号权限、模型授权或中转站策略');
+  if (response.status === 429) return new Error('模型服务请求过多（HTTP 429）。请稍后重试或检查中转站额度');
+  return new Error(`模型请求失败（HTTP ${response.status}）`);
+}
+
+const STREAM_FAILURE_DETAILS = new Map<string, string>([
+  ['gateway_timeout', '中转站等待上游模型超时'],
+  ['server_error', '上游模型服务出错'],
+  ['rate_limit_exceeded', '中转站或上游模型限流'],
+  ['insufficient_quota', '中转站或上游模型额度不足'],
+  ['invalid_api_key', '中转站或上游模型鉴权失败'],
+  ['max_output_tokens', '回复达到模型输出上限'],
+  ['content_filter', '模型内容过滤终止了回复'],
+]);
+
+function streamFailureMessage(event: Record<string, unknown>): string {
+  const response = event.response as { error?: { code?: unknown }; incomplete_details?: { reason?: unknown } } | undefined;
+  const error = event.error as { code?: unknown; type?: unknown } | undefined;
+  const code = response?.error?.code ?? response?.incomplete_details?.reason ?? error?.code ?? error?.type ?? event.code;
+  const detail = typeof code === 'string' ? STREAM_FAILURE_DETAILS.get(code) : undefined;
+  return `${event.type === 'response.incomplete' ? '模型回复未完成' : '模型请求失败'}${detail ? `：${detail}` : '，中转站未返回可识别的原因'}`;
 }
 
 function extractText(value: unknown, backend: QuickChatBackend): string {

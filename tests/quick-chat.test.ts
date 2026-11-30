@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { quickChatHistory, streamQuickChat, type QuickChatBackend } from '../apps/desktop/src/main/quick-chat';
+import { quickChatHistory, streamQuickChat, type QuickChatBackend, type QuickChatRequest } from '../apps/desktop/src/main/quick-chat';
+
+const request: Omit<QuickChatRequest, 'signal' | 'fetcher'> = {
+  baseUrl: 'https://relay.example/v1', apiKey: 'synthetic-secret', model: 'gpt-6.2-sol', backend: 'responses',
+  messages: [{ role: 'user', text: '你好' }], onDelta: () => {},
+};
 
 test('quick chat retains recent complete turns and combines streamed assistant events', () => {
   const history = quickChatHistory([
@@ -16,6 +21,19 @@ test('quick chat retains recent complete turns and combines streamed assistant e
     { role: 'assistant', text: '旧答复' },
     { role: 'user', text: '新问题' },
     { role: 'assistant', text: '新答复' },
+  ]);
+});
+
+test('轻量聊天保留失败轮提问，丢弃未完成的助手片段', () => {
+  assert.deepEqual(quickChatHistory([
+    { type: 'user', text: '旧问题' },
+    { type: 'delta', text: '半截回复' },
+    { type: 'error', text: '模型请求失败' },
+    { type: 'status', text: 'failed' },
+    { type: 'user', text: '新问题' },
+  ]), [
+    { role: 'user', text: '旧问题' },
+    { role: 'user', text: '新问题' },
   ]);
 });
 
@@ -53,6 +71,7 @@ test('quick chat sends a Responses request and consumes CRLF SSE across chunk bo
     { role: 'user', content: [{ type: 'input_text', text: '继续' }] },
   ]);
   assert.equal(requestedBody?.stream, true);
+  assert.equal(requestedBody?.reasoning, undefined);
   assert.equal(output, '你好');
   assert.deepEqual(deltas, ['你好']);
 });
@@ -77,5 +96,60 @@ test('quick chat maps each backend to its endpoint and message format', async ()
     assert.equal(requestedUrl, item.endpoint);
     assert.equal(requestedBody?.stream, true);
     assert.equal(output, '完成');
+  }
+});
+
+test('401 直接提示鉴权检查，避免重试和读取原始错误正文', async () => {
+  let attempts = 0;
+  const fetcher: typeof fetch = async () => {
+    attempts += 1;
+    return new Response(new ReadableStream(), { status: 401 });
+  };
+  await assert.rejects(streamQuickChat({
+    ...request, signal: new AbortController().signal, fetcher,
+  }), /模型鉴权失败（HTTP 401）.*API Key/);
+  assert.equal(attempts, 1);
+});
+
+test('Responses 流式失败保留已识别的原因', async () => {
+  const fetcher: typeof fetch = async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('data: {"type":"response.failed","response":{"error":{"message":"Upstream timeout","code":"gateway_timeout"}}}\n\n'));
+      controller.close();
+    },
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  await assert.rejects(streamQuickChat({
+    ...request, signal: new AbortController().signal, fetcher,
+  }), /中转站等待上游模型超时/);
+});
+
+test('快速返回 503 时仅重试一次并沿用原请求体', async () => {
+  const bodies: unknown[] = [];
+  const fetcher: typeof fetch = async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    if (bodies.length === 1) return new Response(null, { status: 503 });
+    return Response.json({ output_text: '完成' });
+  };
+  const output = await streamQuickChat({
+    ...request, signal: new AbortController().signal, fetcher,
+  });
+  assert.equal(output, '完成');
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[0], bodies[1]);
+});
+
+test('模型响应流超时会释放连接并报告超时', async () => {
+  let cancelled = false;
+  const fetcher: typeof fetch = async () => new Response(new ReadableStream({
+    cancel() { cancelled = true; },
+  }), { headers: { 'content-type': 'text/event-stream' } });
+  const keepAlive = setTimeout(() => {}, 1000);
+  try {
+    await assert.rejects(streamQuickChat({
+      ...request, timeoutMs: 25, signal: new AbortController().signal, fetcher,
+    }), /模型请求超时/);
+    assert.equal(cancelled, true);
+  } finally {
+    clearTimeout(keepAlive);
   }
 });
