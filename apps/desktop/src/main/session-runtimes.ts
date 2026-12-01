@@ -31,6 +31,7 @@ function supportsIdleReuse(adapter: RuntimeAdapter): boolean {
 /** 运行实例同时绑定会话和本轮票据，旧实例不能覆盖或关闭后续轮次。 */
 export class SessionRuntimes {
   private readonly entries = new Map<string, RuntimeEntry>();
+  private readonly closing = new Map<string, Promise<void>>();
   private idleSequence = 0;
   private readonly legacyIdleTtlMs: number;
   private readonly legacyMaxIdleInstances: number;
@@ -160,22 +161,25 @@ export class SessionRuntimes {
   }
 
   private async closeEntry(entry: RuntimeEntry): Promise<void> {
-    if (this.entries.get(entry.ticket.sessionId) !== entry) return;
-    this.entries.delete(entry.ticket.sessionId);
+    const sessionId = entry.ticket.sessionId;
+    if (this.entries.get(sessionId) !== entry) return;
+    this.entries.delete(sessionId);
+    const closing = Promise.resolve().then(() => entry.adapter.close());
+    this.closing.set(sessionId, closing);
     this.clearEntry(entry);
-    await entry.adapter.close();
+    try { await closing; }
+    finally { if (this.closing.get(sessionId) === closing) this.closing.delete(sessionId); }
   }
 
   async closeSession(sessionId: string): Promise<void> {
     const entry = this.entries.get(sessionId);
-    if (!entry) return;
-    await this.closeEntry(entry);
+    if (entry) await this.closeEntry(entry);
+    else await this.closing.get(sessionId);
   }
 
   async closeAll(): Promise<void> {
+    const closing = [...this.closing.values()];
     const entries = [...this.entries.values()];
-    this.entries.clear();
-    for (const entry of entries) this.clearEntry(entry);
-    await Promise.allSettled(entries.map(entry => entry.adapter.close()));
+    await Promise.allSettled([...closing, ...entries.map(entry => this.closeEntry(entry))]);
   }
 }

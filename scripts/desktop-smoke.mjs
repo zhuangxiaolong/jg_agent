@@ -43,6 +43,39 @@ async function launch() {
   await expect(page.locator('.top-nav').getByRole('button', { name: '新建会话', exact: true })).toBeEnabled({ timeout: 30000 });
   return page;
 }
+async function checkDeliverySessionBinding(page) {
+  await page.getByRole('button', { name: '交付模式', exact: true }).click();
+  await page.locator('#project-sidebar').getByRole('button', { name: '新建交付项目', exact: true }).click();
+  await page.getByLabel('项目名称', { exact: true }).fill('交付会话关联验收');
+  await page.getByRole('button', { name: '创建项目', exact: true }).click();
+  await page.getByRole('button', { name: '在交付会话关联验收中新建会话', exact: true }).click();
+  const deliveryProjectPicker = page.getByLabel('当前会话交付项目');
+  const deliveryDraft = page.getByRole('textbox', { name: '输入任务' });
+  await deliveryDraft.fill('取消关联时保留这段草稿');
+  const linkedDeliverySession = (await page.evaluate(() => window.jinggong.bootstrap('delivery'))).sessions[0];
+  assert.ok(linkedDeliverySession.deliveryProjectId);
+  await deliveryProjectPicker.selectOption('');
+  await expect(page.getByText('会话已移出交付项目。', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '独立会话', exact: true })).toContainText('新会话');
+  await expect(deliveryDraft).toHaveValue('取消关联时保留这段草稿');
+  const detachedDeliverySession = (await page.evaluate(() => window.jinggong.bootstrap('delivery'))).sessions.find(item => item.id === linkedDeliverySession.id);
+  assert.ok(detachedDeliverySession);
+  assert.equal(detachedDeliverySession.deliveryProjectId, undefined);
+  assert.equal(detachedDeliverySession.workspacePath, linkedDeliverySession.workspacePath);
+  await deliveryProjectPicker.selectOption(linkedDeliverySession.deliveryProjectId);
+  await expect(page.getByText('会话已归入交付项目「交付会话关联验收」。', { exact: true })).toBeVisible();
+  checks.push('交付会话经真实 IPC 取消及重新关联项目，独立会话分组和输入草稿正确保留');
+  const localFile = path.join(root, '交付资料', '天气预报.txt');
+  await mkdir(path.dirname(localFile));
+  await writeFile(localFile, '仅供验证本机文件任务分派。');
+  await assert.rejects(page.evaluate(({ id, filename }) => window.jinggong.sendTurn(id, `读取本机文件 ${filename}`), { id: linkedDeliverySession.id, filename: localFile }), /配置|Runtime/);
+  const deliveryRuns = await page.evaluate(id => window.jinggong.runLifecycle.list(id), linkedDeliverySession.id);
+  assert.equal(deliveryRuns.length, 1);
+  assert.equal(deliveryRuns[0].status, 'failed');
+  checks.push('交付本机文件任务经真实 IPC 进入完整 Runtime 流程，未配置凭据时未发起模型请求');
+  await page.getByRole('button', { name: '开发模式', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '研发任务工作台', exact: true })).toBeVisible();
+}
 try {
   let page = await launch();
   assert.ok(page.url().startsWith('file:'));
@@ -66,6 +99,7 @@ try {
   await expect(page.getByRole('button', { name: '交付工作台', exact: true })).toHaveCount(0);
   assert.equal(await page.evaluate(() => 'deliveryWorkbench' in window.jinggong), false);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900));
+  await checkDeliverySessionBinding(page);
   await page.getByRole('button', { name: '现场问题诊断', exact: true }).click();
   await page.locator('.diagnostics-header-actions').getByRole('button', { name: '新建问题', exact: true }).click();
   const diagnosticsDialog = page.getByRole('dialog', { name: '新建现场问题', exact: true });

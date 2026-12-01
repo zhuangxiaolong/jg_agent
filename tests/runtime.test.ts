@@ -134,7 +134,7 @@ test('独立 Jinggong Fork CLI 版本识别与协议身份校验', { timeout: 30
 });
 
 for (const kind of ['codex', 'jinggong'] as const) {
-  test(`真实 Windows ${kind} 完全访问会话冷恢复并创建、修改、删除工作区外临时文件，不调用外部模型`, { timeout: 45000 }, async (t) => {
+  test(`真实 Windows ${kind} 完全访问会话冷恢复并读写工作区外临时文件，不调用外部模型`, { timeout: 45000 }, async (t) => {
     if (process.platform !== 'win32') return t.skip('仅验证 Windows 原生 Runtime 完全访问协议');
     const executable = path.resolve('apps/desktop/resources/runtime', kind, 'bin', kind === 'jinggong' ? 'jinggong-runtime.exe' : 'codex.exe');
     try { await access(executable); } catch { return t.skip('请先执行 stage-runtime'); }
@@ -160,6 +160,15 @@ for (const kind of ['codex', 'jinggong'] as const) {
       assert.ok(threadId.length > 10);
       // 只注入探针用户消息触发真实 rollout 持久化，不发起 turn 或模型请求。
       await actualRequest('thread/inject_items', { threadId, items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: '完全访问协议创建与恢复验证，不请求模型。' }] }] });
+      const secondRuntime = new CodexRuntime({
+        executable, home: path.join(root, 'runtime-home'), baseUrl: 'https://model.example.invalid/v1', model: 'protocol-test',
+        ...(kind === 'jinggong' ? { runtimeVersion: '0.1.0', expectedUserAgentPrefix: 'jinggong_runtime/' } : {}),
+      });
+      try {
+        await assert.rejects(secondRuntime.resumeSession(threadId, workspace), /当前会话仍被另一个 Runtime 实例占用/);
+        await runtime.close();
+        assert.equal(await secondRuntime.resumeSession(threadId, workspace), threadId);
+      } finally { await secondRuntime.close(); }
       await runtime.close();
       assert.equal(await runtime.resumeSession(threadId, workspace), threadId);
       assert.deepEqual(responses.map(response => response.method), ['thread/start', 'thread/resume']);
@@ -177,12 +186,14 @@ for (const kind of ['codex', 'jinggong'] as const) {
       const command = async (script: string) => {
         const result = await actualRequest('command/exec', {
           command: [path.join(process.env.SYSTEMROOT ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(`$ErrorActionPreference = 'Stop'; ${script}`, 'utf16le').toString('base64')],
-          timeoutMs: 10000, cwd: outside, sandboxPolicy: { type: 'dangerFullAccess' },
+          timeoutMs: 10000, cwd: workspace, sandboxPolicy: { type: 'dangerFullAccess' },
         });
         assert.equal(result.exitCode, 0, `原生 Runtime 命令失败：${result.stderr}`);
+        return result.stdout as string;
       };
       await command(`Set-Content -LiteralPath ${literal} -Value 'created-outside' -NoNewline -Encoding UTF8`);
       assert.equal((await readFile(outsideFile, 'utf8')).replace(/^\uFEFF/, ''), 'created-outside');
+      assert.equal((await command(`Get-Content -LiteralPath ${literal} -Raw -Encoding UTF8`)).trim(), 'created-outside');
       await command(`Set-Content -LiteralPath ${literal} -Value 'modified-outside' -NoNewline -Encoding UTF8`);
       assert.equal((await readFile(outsideFile, 'utf8')).replace(/^\uFEFF/, ''), 'modified-outside');
       await command(`Remove-Item -LiteralPath ${literal}`);

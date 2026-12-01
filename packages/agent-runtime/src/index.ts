@@ -393,6 +393,9 @@ export class CodexRuntime {
     } catch (error) {
       // Codex 在首个 turn 前不生成 rollout；SQLite 中的空会话仍然有效。
       if (/no rollout found for thread id/.test((error as Error).message)) return this.startSession(cwd);
+      if (error instanceof RuntimeRpcError && error.code === -32600 && error.message === `thread ${threadId} already has an active writer`) {
+        throw new Error('当前会话仍被另一个 Runtime 实例占用。请关闭占用该会话的实例后重试。', { cause: error });
+      }
       throw error;
     }
     this.assertExecutionEnvironment(result, cwd);

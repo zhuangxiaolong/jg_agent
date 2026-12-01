@@ -26,6 +26,7 @@ const geocodingCache = new Map<string, { expiresAt: number; location: LocationRe
 let nextGeocodingRequestAt = 0;
 
 export function parseWeatherQuery(prompt: string): WeatherQuery | undefined {
+  if (/(?:\b[A-Z]:[\\/]|\\\\[^\\\s]+\\)/i.test(prompt)) return undefined;
   if (!/(?:天气|气象|气温|预报|\bweather\b|\bforecast\b)/i.test(prompt)) return undefined;
 
   const requestedDays = prompt.match(/(?:未来|接下来|这)?\s*(\d{1,2})\s*天/);

@@ -7,6 +7,8 @@ test('weather query recognizes a Chinese city and requested forecast length', ()
   assert.deepEqual(parseWeatherQuery('深圳未来3天天气'), { location: '深圳', days: 3 });
   assert.deepEqual(parseWeatherQuery('天气怎么样'), { days: 7 });
   assert.equal(parseWeatherQuery('帮我看一下设备过站'), undefined);
+  assert.equal(parseWeatherQuery('读取目录 D:\\交付资料\\天气预报 并总结'), undefined);
+  assert.equal(parseWeatherQuery('分析 \\\\server\\交付资料\\现场天气.xlsx'), undefined);
 });
 
 test('weather lookup requests a geocoded seven-day forecast and formats daily rows', async () => {

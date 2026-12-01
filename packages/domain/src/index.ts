@@ -473,6 +473,7 @@ export interface DesktopApi {
   getConversationImage(sessionId: string, attachmentId: string, fullSize?: boolean): Promise<string>;
   openConversationAttachment(sessionId: string, attachmentId: string): Promise<void>;
   revealConversationAttachment(sessionId: string, attachmentId: string): Promise<void>;
+  openMessageFile(sessionId: string, file: string, action: 'open' | 'reveal'): Promise<void>;
   openProjectFile(target: string | { projectId: string }, file: string): Promise<void>;
   authorizeSessionDirectory(sessionId: string): Promise<Session>;
   revokeSessionDirectory(sessionId: string, grantId: string): Promise<Session>;

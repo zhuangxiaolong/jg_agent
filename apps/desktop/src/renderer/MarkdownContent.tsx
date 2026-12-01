@@ -118,26 +118,28 @@ function inline(value: string, keyPrefix: string, onFilePath?: (path: string) =>
     }
     else if (markdownLink) {
       let target = markdownLink[2] ?? markdownLink[3] ?? '';
-      try { target = decodeURI(target); } catch { /* 保留原始目标，避免无效编码破坏整条消息。 */ }
+      if (!/^file:\/\//i.test(target)) {
+        try { target = decodeURI(target); } catch { /* 保留原始目标，避免无效编码破坏整条消息。 */ }
+      }
       const localPath = /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(target);
       const href = localPath ? `file:///${encodeURI(target.replaceAll('\\', '/').replace(/^\/+/, ''))}` : target;
       const fileTarget = localFileTarget(target);
       output.push(fileTarget && onFilePath
-        ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(fileTarget)} onContextMenu={event => showFileContextMenu(event, fileTarget, onFileContextMenu)} title="在项目文件中打开，右键可打开所在目录">{markdownLink[1]}</button>
+        ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(fileTarget)} onContextMenu={event => showFileContextMenu(event, fileTarget, onFileContextMenu)} title="查看文件，右键显示文件操作">{markdownLink[1]}</button>
         : <a key={`${keyPrefix}-${index}`} href={href} target="_blank" rel="noreferrer" onContextMenu={fileTarget ? event => showFileContextMenu(event, fileTarget, onFileContextMenu) : undefined}>{markdownLink[1]}</a>);
     }
     else if (token.startsWith('**')) output.push(<strong key={`${keyPrefix}-${index}`}>{token.slice(2, -2)}</strong>);
     else if (token.startsWith('`')) {
       const code = token.slice(1, -1);
       const isPath = /(?:^[A-Za-z]:\\|^\.\.?\/|[\\/])/.test(code) && !/\s/.test(code);
-      output.push(isPath && onFilePath ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(code)} onContextMenu={event => showFileContextMenu(event, code, onFileContextMenu)} title="在项目文件中预览">{code}</button> : <code className={isPath ? 'markdown-path' : undefined} key={`${keyPrefix}-${index}`}>{code}</code>);
+      output.push(isPath && onFilePath ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(code)} onContextMenu={event => showFileContextMenu(event, code, onFileContextMenu)} title="查看文件，右键显示文件操作">{code}</button> : <code className={isPath ? 'markdown-path' : undefined} key={`${keyPrefix}-${index}`}>{code}</code>);
     }
     else if (token.startsWith('*')) output.push(<em key={`${keyPrefix}-${index}`}>{token.slice(1, -1)}</em>);
     else if (/^https?:\/\//i.test(token)) {
       const href = token.replace(/[),.;，。；]+$/, '');
       output.push(<a key={`${keyPrefix}-${index}`} href={href} target="_blank" rel="noreferrer">{href}</a>);
       if (href.length < token.length) output.push(token.slice(href.length));
-    } else output.push(onFilePath ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(token)} onContextMenu={event => showFileContextMenu(event, token, onFileContextMenu)} title="在项目文件中预览">{token}</button> : <code className="markdown-path" key={`${keyPrefix}-${index}`}>{token}</code>);
+    } else output.push(onFilePath ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(token)} onContextMenu={event => showFileContextMenu(event, token, onFileContextMenu)} title="查看文件，右键显示文件操作">{token}</button> : <code className="markdown-path" key={`${keyPrefix}-${index}`}>{token}</code>);
     cursor = index + token.length;
   }
   if (cursor < value.length) output.push(value.slice(cursor));

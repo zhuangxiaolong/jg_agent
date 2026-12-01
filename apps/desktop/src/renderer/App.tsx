@@ -49,7 +49,7 @@ const defaultLayout: LayoutPreferences = { leftVisible: true, rightVisible: true
 type ResizeKind = 'left' | 'right' | 'bottom' | 'composer' | 'standalone';
 interface PanelResizeDrag { kind: ResizeKind; startX: number; startY: number; startValue: number; latest: number; pointerId: number; handle: HTMLButtonElement }
 interface FileContextMenu { file: FileDiff; x: number; y: number }
-type MessageFileContextMenu = { kind: 'project'; path: string; x: number; y: number } | { kind: 'attachment'; sessionId: string; attachment: ConversationAttachment; x: number; y: number };
+type MessageFileContextMenu = { kind: 'path'; path: string; x: number; y: number } | { kind: 'attachment'; sessionId: string; attachment: ConversationAttachment; x: number; y: number };
 interface SessionDraft { prompt: string; attachments: ConversationAttachment[] }
 interface ModeSelection { projectId: string; sessionId: string }
 interface DiffTreeNode { name: string; path: string; children: DiffTreeNode[]; file?: FileDiff }
@@ -1299,54 +1299,46 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     setShowReturnLatest(false);
     element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' });
   }
-  const openMessageFile = useCallback((filePath: string) => {
-    const candidate = sessionProject?.path || project?.path;
-    if (!candidate) { setError('请先选择项目后查看文件'); return; }
+  const messageProjectPath = useCallback((filePath: string) => {
+    if (!sessionProject) return undefined;
     const normalized = filePath.replace(/\\/g, '/');
-    const root = candidate.replace(/\\/g, '/').replace(/\/$/, '');
-    const relative = normalized.toLowerCase().startsWith(`${root.toLowerCase()}/`) ? normalized.slice(root.length + 1) : filePath;
-    setFilePreviewPath(relative.replace(/^\.\//, ''));
+    const root = sessionProject.path.replace(/\\/g, '/').replace(/\/$/, '');
+    if (normalized.toLowerCase().startsWith(root.toLowerCase() + '/')) return normalized.slice(root.length + 1);
+    if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return undefined;
+    return normalized.replace(/^\.\//, '');
+  }, [sessionProject]);
+  const openMessageFile = useCallback((filePath: string) => {
+    const relative = mode === 'development' ? messageProjectPath(filePath) : undefined;
+    if (!relative) {
+      setError('');
+      void api.openMessageFile(sessionId, filePath, 'open').catch(reason => setError(message(reason)));
+      return;
+    }
+    setFilePreviewPath(relative);
     setInspector('files');
-  }, [project?.path, sessionProject?.path]);
+  }, [api, messageProjectPath, mode, sessionId]);
   const showMessageFileContextMenu = useCallback((filePath: string, x: number, y: number) => {
     setFileContextMenu(null);
-    setMessageFileContextMenu({ kind: 'project', path: filePath, x, y });
+    setMessageFileContextMenu({ kind: 'path', path: filePath, x, y });
   }, []);
   function showConversationAttachmentContextMenu(attachment: ConversationAttachment, x: number, y: number) {
     setFileContextMenu(null);
     setMessageFileContextMenu({ kind: 'attachment', sessionId, attachment, x, y });
   }
-  function messageProjectFile(filePath: string) {
-    const targetProject = sessionProject || project;
-    if (!targetProject) return undefined;
-    const normalized = filePath.replace(/\\/g, '/');
-    const root = targetProject.path.replace(/\\/g, '/').replace(/\/$/, '');
-    const relative = normalized.toLowerCase().startsWith(`${root.toLowerCase()}/`) ? normalized.slice(root.length + 1) : normalized;
-    return { path: relative.replace(/^\.\//, ''), target: sessionProject ? sessionId : { projectId: targetProject.id } };
-  }
-  function openMessageContextFile() {
+  function actOnMessageFile(action: 'open' | 'reveal') {
     const menu = messageFileContextMenu;
     setMessageFileContextMenu(null);
     if (!menu) return;
-    if (menu.kind === 'project') {
-      const file = messageProjectFile(menu.path);
-      if (!file) { setError('请先选择项目后打开文件'); return; }
-      void api.openProjectFile(file.target, file.path).catch(reason => setError(message(reason)));
-      return;
-    }
-    void api.openConversationAttachment(menu.sessionId, menu.attachment.id).catch(reason => setError(message(reason)));
-  }
-  function revealMessageContextFile() {
-    const menu = messageFileContextMenu;
-    setMessageFileContextMenu(null);
-    if (!menu) return;
+    setError('');
     if (menu.kind === 'attachment') {
-      void api.revealConversationAttachment(menu.sessionId, menu.attachment.id).catch(reason => setError(message(reason)));
+      const operation = action === 'open' ? api.openConversationAttachment : api.revealConversationAttachment;
+      void operation(menu.sessionId, menu.attachment.id).catch(reason => setError(message(reason)));
       return;
     }
-    const file = messageProjectFile(menu.path);
-    if (!file) { setError('请先选择项目后打开文件所在位置'); return; }
-    void api.revealProjectFile(file.target, file.path).catch(reason => setError(message(reason)));
+    const relative = messageProjectPath(menu.path);
+    const operation = action === 'open' ? api.openProjectFile : api.revealProjectFile;
+    void (relative ? operation(sessionId, relative) : api.openMessageFile(sessionId, menu.path, action))
+      .catch(reason => setError(message(reason)));
   }
 
   function renderProjectGroup(item: NonNullable<typeof data>['projects'][number]) {
@@ -1492,10 +1484,10 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
             : <TaskWorkbench api={api} projects={data.projects} sessions={data.sessions} statuses={statuses} onOpenSession={item => { readSession(item.id); setProjectId(item.projectId ?? ''); setSessionId(item.id); }} onCreateSession={targetProjectId => openCreateSession(targetProjectId || projectId)} onAddProject={() => { void addProject(); }} onOpenJira={() => { setInspector('jira'); if (!layoutRef.current.rightVisible) changeLayout({ rightVisible: true }); }} onOpenIteration={() => { setInspector('iteration'); if (!layoutRef.current.rightVisible) changeLayout({ rightVisible: true }); }} onOpenExperts={() => openSettings('experts')} onOpenKnowledge={() => openSettings('knowledge')} /> : <div className="welcome-screen"><span>正在载入本地项目与会话…</span></div>}
         </main>
 
-        {messageFileContextMenu && <div className="file-context-menu message-file-context-menu" role="menu" aria-label={`会话文件操作：${messageFileContextMenu.kind === 'project' ? messageFileContextMenu.path : messageFileContextMenu.attachment.name}`} style={{ left: Math.min(messageFileContextMenu.x, Math.max(8, window.innerWidth - 230)), top: Math.min(messageFileContextMenu.y, Math.max(8, window.innerHeight - 120)) }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}>
-          <div className="file-context-heading">{messageFileContextMenu.kind === 'project' ? messageFileContextMenu.path : messageFileContextMenu.attachment.name}</div>
-          <button type="button" role="menuitem" onClick={openMessageContextFile}><Icon name="file" />打开文件</button>
-          <button type="button" role="menuitem" onClick={revealMessageContextFile}><Icon name="folder" />在资源管理器打开</button>
+        {messageFileContextMenu && <div className="file-context-menu message-file-context-menu" role="menu" aria-label={`会话文件操作：${messageFileContextMenu.kind === 'path' ? messageFileContextMenu.path : messageFileContextMenu.attachment.name}`} style={{ left: Math.min(messageFileContextMenu.x, Math.max(8, window.innerWidth - 230)), top: Math.min(messageFileContextMenu.y, Math.max(8, window.innerHeight - 120)) }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}>
+          <div className="file-context-heading">{messageFileContextMenu.kind === 'path' ? messageFileContextMenu.path : messageFileContextMenu.attachment.name}</div>
+          <button type="button" role="menuitem" onClick={() => actOnMessageFile('open')}><Icon name="file" />打开文件</button>
+          <button type="button" role="menuitem" onClick={() => actOnMessageFile('reveal')}><Icon name="folder" />在资源管理器打开</button>
         </div>}
         {mode === 'development' && browserOpen && browserState && <BrowserPanel key={sessionId} api={api} state={browserState} suspended={showSettings || sessionSettingsOpen || !!fileContextMenu || !!messageFileContextMenu} onClose={() => { void closeBrowser(); }} onError={reason => setError(message(reason))} />}
         {mode === 'development' && <aside id="right-panel" className="inspector" aria-label="右侧任务与代码面板" hidden={!layout.rightVisible || browserOpen}>

@@ -283,6 +283,34 @@ test('空闲 Runtime 不接受旧监听重新注册，closeSession 和 release �
   await b.adapter.close();
 });
 
+test('已开始回收的 Codex Runtime 关闭后才允许同会话冷恢复', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const runs = new RunLifecycle(), runtimes = new SessionRuntimes(20);
+  const ticket = runs.begin('session'), { adapter } = runtimeFixture('codex');
+  let finishClose!: () => void;
+  const processExit = new Promise<void>(resolve => { finishClose = resolve; });
+  let closeCalls = 0;
+  adapter.close = async () => { closeCalls++; await processExit; };
+  runtimes.bind(ticket, adapter, 'config');
+  await runtimes.markTerminal(ticket, adapter, true);
+  await runtimes.markSendSettled(ticket, adapter);
+  runs.finish(ticket);
+
+  t.mock.timers.tick(20);
+  await Promise.resolve();
+  assert.equal(closeCalls, 1);
+  assert.equal(runtimes.takeReusable(runs.begin(ticket.sessionId), 'config'), undefined);
+  let ready = false;
+  const coldRecovery = runtimes.closeSession(ticket.sessionId).then(() => { ready = true; });
+  await runtimes.closeSession('another-session');
+  assert.equal(ready, false);
+
+  finishClose();
+  await coldRecovery;
+  assert.equal(ready, true);
+  assert.equal(closeCalls, 1);
+});
+
 test('退出清理活动与空闲 Runtime 的监听和超时，监听异常不阻止回收', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const runs = new RunLifecycle(), runtimes = new SessionRuntimes(20);
