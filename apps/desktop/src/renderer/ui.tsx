@@ -22,5 +22,5 @@ export function Icon({ name, className = '' }: { name: IconName; className?: str
   return <svg className={`icon ${className}`} width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 export function Mark({ small = false }: { small?: boolean }) {
-  return <img className={small ? 'brand-mark small' : 'brand-mark'} src="assets/logo-mark.png" alt="" />;
+  return <img className={small ? 'brand-mark small' : 'brand-mark'} src="assets/app-icon.png" alt="" />;
 }

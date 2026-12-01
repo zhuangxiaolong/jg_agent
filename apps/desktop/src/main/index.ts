@@ -107,6 +107,7 @@ const fetchForSession: typeof fetch = async (input, init) => {
 const dataRoot = process.env.JINGGONG_TEST_DATA ?? path.join(process.env.LOCALAPPDATA ?? app.getPath('appData'), 'JinggongAgent');
 const cliArgumentIndex = process.argv.findIndex(value => value === '--cli');
 const cliMode = cliArgumentIndex >= 0;
+if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId('com.jinggong.agent');
 app.setPath('userData', path.join(dataRoot, cliMode ? 'cli-window' : 'window'));
 const primaryInstance = cliMode || app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
@@ -1468,7 +1469,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   computer = new ComputerManager();
   for (const session of store.listSessions()) followups.stop(session.id, '应用已重启');
   window.on('focus', () => { if (process.platform === 'win32' && !window.isDestroyed()) { window.flashFrame(false); window.setOverlayIcon(null, ''); } });
-  tray = createDesktopTray(window, path.join(__dirname, 'renderer/assets/app-icon.png'), requestExit);
+  tray = createDesktopTray(window, path.join(__dirname, 'renderer/assets/app-icon-32.png'), requestExit);
   handle('app:bootstrap', async (modeValue: unknown) => {
     const mode: WorkMode = modeValue === undefined ? 'development' : z.enum(['delivery', 'development']).parse(modeValue);
     const selected = store.getRuntimeKind();
