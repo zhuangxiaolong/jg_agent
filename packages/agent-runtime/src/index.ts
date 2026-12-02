@@ -112,7 +112,17 @@ function executionApproval() {
   return { approvalPolicy: 'on-request' as const, approvalsReviewer: 'user' as const };
 }
 
-export function runtimeConfigOverrides(options: Pick<RuntimeOptions, 'shellToolEnabled' | 'pluginsEnabled' | 'computer' | 'runtimeAccess' | 'delegationMode'>): Record<string, unknown> {
+type CodexConfigScalar = string | number | boolean;
+type CodexConfigValue = CodexConfigScalar | string[] | Record<string, CodexConfigScalar>;
+
+function formatCodexConfigValue(value: CodexConfigValue): string {
+  if (typeof value !== 'object' || Array.isArray(value)) return JSON.stringify(value);
+  // Codex 的 -c 参数按 TOML 解析，配置表使用内联表语法。
+  const fields = Object.entries(value).map(([key, field]) => `${JSON.stringify(key)} = ${JSON.stringify(field)}`);
+  return `{ ${fields.join(', ')} }`;
+}
+
+export function runtimeConfigOverrides(options: Pick<RuntimeOptions, 'shellToolEnabled' | 'pluginsEnabled' | 'computer' | 'runtimeAccess' | 'delegationMode'>): Record<string, CodexConfigValue> {
   const native = options.delegationMode === 'native';
   return {
     sandbox_mode: EXECUTION_SANDBOX, approval_policy: executionApproval().approvalPolicy, approvals_reviewer: 'user',
@@ -308,7 +318,7 @@ export class CodexRuntime {
       ...runtimeConfigOverrides(this.options),
     };
     const args = ['app-server', '--listen', 'stdio://'];
-    for (const [key, value] of Object.entries(overrides)) args.push('-c', `${key}=${JSON.stringify(value)}`);
+    for (const [key, value] of Object.entries(overrides)) args.push('-c', `${key}=${formatCodexConfigValue(value)}`);
     this.options.onLifecycle?.('app_server_spawn_start');
     const child = spawn(this.options.executable, args, { cwd: this.options.home, env: runtimeEnvironment(this.options.home, this.options.apiKey), windowsHide: true, shell: false, stdio: ['pipe', 'pipe', 'pipe'] });
     this.child = child;

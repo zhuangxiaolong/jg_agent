@@ -113,6 +113,44 @@ test('真实 Windows Codex 固定版本、完整开发会话、凭据缺失和�
   await runtime.close();
 });
 
+test('真实 Windows Codex 按会话委派模式启动并加载 Multi-Agent 配置', { timeout: 45000 }, async (t) => {
+  if (process.platform !== 'win32') return t.skip('仅验证 Windows 原生 Codex');
+  const executable = path.resolve('apps/desktop/resources/runtime/codex/bin/codex.exe');
+  try { await access(executable); } catch { return t.skip('请先执行 stage-runtime'); }
+  for (const delegationMode of ['native', 'governed', 'off'] as const) {
+    await t.test(delegationMode, async () => {
+      const root = await realpath(await mkdtemp(path.join(tmpdir(), 'jinggong-codex-delegation-')));
+      const runtime = new CodexRuntime({
+        executable, home: path.join(root, 'runtime-home'), baseUrl: 'https://model.example.invalid/v1', model: 'protocol-test', delegationMode,
+      });
+      const rpc = runtime as unknown as { request(method: string, params: Record<string, unknown>): Promise<any> };
+      try {
+        assert.ok(await runtime.startSession(root));
+        const { config } = await rpc.request('config/read', { cwd: root, includeLayers: false });
+        const native = delegationMode === 'native';
+        assert.equal(config.features.multi_agent, native);
+        assert.deepEqual(config.features.multi_agent_v2, native ? {
+          enabled: true,
+          max_concurrent_threads_per_session: 4,
+          min_wait_timeout_ms: 10_000,
+          default_wait_timeout_ms: 30_000,
+          max_wait_timeout_ms: 3_600_000,
+          tool_namespace: 'collaboration',
+          hide_spawn_agent_metadata: true,
+          expose_spawn_agent_model_overrides: false,
+          wait_agent_enabled: true,
+          non_code_mode_only: false,
+        } : false);
+        assert.equal(config.agents.enabled, native);
+        if (native) assert.equal(config.agents.max_concurrent_threads_per_session, 4);
+      } finally {
+        await runtime.close();
+        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      }
+    });
+  }
+});
+
 test('独立 Jinggong Fork CLI 版本识别与协议身份校验', { timeout: 30000 }, async (t) => {
   if (process.platform !== 'win32') return t.skip('仅验证 Windows Jinggong Fork Runtime');
   const executable = path.resolve('apps/desktop/resources/runtime/jinggong/bin/jinggong-runtime.exe');
