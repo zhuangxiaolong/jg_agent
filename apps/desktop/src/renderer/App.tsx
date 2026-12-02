@@ -5,6 +5,7 @@ import { requiresRequirementAdmission } from '../../../../packages/domain/src/ji
 import { isGrokModel } from '../../../../packages/domain/src/runtime-compatibility';
 import { Icon, Mark } from './ui';
 import { SettingsPanel, type SettingsTab } from './SettingsPanel';
+import { conversationTypographyStyle } from './conversation-typography';
 import { ExpertSession } from './ExpertSession';
 import { ExpertAvatar } from './ExpertAvatar';
 import { JiraInlineImagePreview, jiraWikiImageAttachments, MarkdownContent, removeJiraWikiImageAttachment } from './MarkdownContent';
@@ -1387,6 +1388,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     '--composer-height': `${layout.composerHeight ?? 110}px`,
     '--standalone-height': `${layout.standaloneSessionsHeight ?? 30}%`
   } as CSSProperties;
+  const conversationStyle = conversationTypographyStyle(data?.settings.preferences);
   const standaloneSessions = data?.sessions.filter(item => mode === 'delivery' ? !item.deliveryProjectId : !item.projectId) ?? [];
   return <div className={`app-shell dock-layout ${layout.leftVisible ? '' : 'left-panel-hidden'} ${layout.rightVisible ? '' : 'right-panel-hidden'} ${layout.bottomVisible ? '' : 'bottom-panel-hidden'} ${modeTransitioning ? 'mode-transitioning' : ''}`} style={layoutStyle}>
     <aside id="project-sidebar" className="sidebar" aria-label="项目和会话" hidden={!layout.leftVisible} inert={showSettings} aria-hidden={showSettings || undefined}>
@@ -1416,7 +1418,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
       </header>
       {(error || notice) && <div className={`banner ${error ? 'error' : 'notice'}`} role={error ? 'alert' : 'status'}><Icon name={error ? 'alert' : 'check'} /><span>{error || notice}</span>{updateAvailableVersion && !updateDownloadedVersion && <button className="secondary-button update-restart" onClick={() => { void api.downloadUpdate().then(status => { if (status.state === 'error') setError(status.message ?? '更新下载失败'); }).catch(reason => setError(message(reason))); }}>下载更新</button>}{updateDownloadedVersion && notice.includes('更新已下载') && <button className="secondary-button update-restart" onClick={() => { void restartToUpdate(); }}>重启并更新</button>}<button className="icon-button" aria-label="关闭提示" onClick={() => { setError(''); setNotice(''); setUpdateAvailableVersion(''); }}><Icon name="close" /></button></div>}
       <div className={`workspace-body ${browserOpen ? 'with-browser' : ''} ${inspector === 'git' ? 'with-git-inspector' : ''} ${inspector === 'jira' ? 'with-jira-inspector' : ''}`}>
-        <main id="agent-conversation" className="conversation" tabIndex={-1} aria-label="Agent 会话">
+        <main id="agent-conversation" className="conversation" tabIndex={-1} aria-label="Agent 会话" style={conversationStyle}>
           {session ? <>
 
             {mode === 'development' && requiresRequirementAdmission(session.jiraIssue) && <RequirementAdmissionPanel admission={session.requirementAdmission} historyHint={session.imported ? '导入会话无准入快照；不会补造历史结论' : '历史任务/尚未执行需求检查'} onRefresh={() => refreshRequirementAdmission()} refreshing={requirementBusy} disabled={running || !!busy || requirementBusy} resolveAvailable={session.requirementAdmission?.status !== 'stale' && session.requirementAdmission?.status !== 'error'} onResolve={(itemId, action, valueText, reason) => resolveRequirementItem(itemId, action, valueText, reason)} />}

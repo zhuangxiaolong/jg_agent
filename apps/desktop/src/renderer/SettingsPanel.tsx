@@ -1,10 +1,12 @@
 import './jira-password.css';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
+import { CONVERSATION_FONT_SIZE, type SystemFont } from '../../../../packages/domain/src/conversation-typography';
 import type { CompletionSound, DesktopApi, JiraConnectionResult, ManagedDocument, Memory, MemoryCategory, MemoryStatus, Preferences, ProductSystem, Project, ProviderModel, ProviderProfile, RuntimeHealth, RuntimeKind, Session, SettingsSnapshot, UpdateStatus, UserProfile, WorkMode } from '../../../../packages/domain/src';
 import { Icon } from './ui';
 import { DictionaryPreview } from './DictionaryPreview';
 import { readableError } from './dictionary-index';
 import { playCompletionSound } from './completion-sound';
+import { conversationTypographyStyle } from './conversation-typography';
 import { RequirementsSyncPanel } from './RequirementsSyncPanel';
 import { PluginManagerPanel } from './PluginManagerPanel';
 import { SessionDataSettings } from './SessionDataSettings';
@@ -300,6 +302,58 @@ function Providers({ profiles, pending, act, api, onSaved }: Operations & { prof
   </section>;
 }
 
+const conversationFontSizes = Array.from(
+  { length: CONVERSATION_FONT_SIZE.max - CONVERSATION_FONT_SIZE.min + 1 },
+  (_, index) => CONVERSATION_FONT_SIZE.min + index
+);
+
+function ConversationTypography({ preferences, api, pending, act }: Operations & { preferences: Preferences }) {
+  const { conversationFont, conversationFontSize } = preferences;
+  const [fonts, setFonts] = useState<SystemFont[]>();
+  const [fontError, setFontError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void api.listSystemFonts().then(items => {
+      if (active) setFonts(items);
+    }).catch(reason => {
+      if (active) setFontError(failure(reason));
+    });
+    return () => { active = false; };
+  }, [api]);
+  function save(font: string | undefined, size: number | undefined, notice = '会话字体与字号已保存。') {
+    return act(() => api.savePreferences({ ...preferences, conversationFont: font, conversationFontSize: size }), notice);
+  }
+  const savedFontMissing = conversationFont && !fonts?.some(font => font.family === conversationFont);
+  return <div role="group" aria-labelledby="conversation-typography-heading">
+    <h4 id="conversation-typography-heading">会话字体与字号</h4>
+    <div className="conversation-typography-controls">
+      <div>
+        <label htmlFor="conversation-font">字体</label>
+        <select id="conversation-font" value={conversationFont ?? ''} disabled={pending || !fonts?.length}
+          onChange={event => { void save(event.currentTarget.value || undefined, conversationFontSize); }}>
+          <option value="">{fonts ? '默认字体' : fontError ? '字体列表不可用' : '正在加载系统字体…'}</option>
+          {savedFontMissing && <option value={conversationFont}>{conversationFont}{fonts ? '（当前不可用）' : ''}</option>}
+          {fonts?.map(font => <option key={font.family} value={font.family}>{font.label === font.family ? font.family : `${font.label}（${font.family}）`}</option>)}
+        </select>
+      </div>
+      <div>
+        <label htmlFor="conversation-font-size">字号</label>
+        <select id="conversation-font-size" value={conversationFontSize ?? ''} disabled={pending} onChange={event => {
+          const size = event.currentTarget.value;
+          void save(conversationFont, size === '' ? undefined : Number(size));
+        }}>
+          <option value="">默认字号</option>
+          {conversationFontSizes.map(size => <option key={size} value={size}>{size} px</option>)}
+        </select>
+      </div>
+      <button type="button" className="secondary-button" disabled={pending || (!conversationFont && conversationFontSize === undefined)}
+        onClick={() => { void save(undefined, undefined, '会话字体与字号已恢复默认。'); }}>恢复默认</button>
+    </div>
+    {fontError && <p className="field-hint" role="status">{fontError}</p>}
+    <p className="conversation-typography-preview" style={conversationTypographyStyle(preferences)}>字体预览 · 精工 Agent 123</p>
+  </div>;
+}
+
 function Appearance({ preferences, api, pending, act }: Operations & { preferences: Preferences }) {
   const sounds: { value: CompletionSound; label: string; detail: string }[] = [
     { value: 'chime', label: '清脆提示', detail: '默认' },
@@ -320,6 +374,7 @@ function Appearance({ preferences, api, pending, act }: Operations & { preferenc
       })}
     </div>
     <p className="section-description">应用于助理回复的标题和粗体文字。</p>
+    <ConversationTypography preferences={preferences} api={api} pending={pending} act={act} />
     <h4>会话完成提示音</h4><div className="completion-sounds" aria-label="会话完成提示音">{sounds.map(sound => <button type="button" className={preferences.completionSound === sound.value ? 'selected' : ''} key={sound.value} aria-pressed={preferences.completionSound === sound.value} disabled={pending} onClick={() => act(() => api.savePreferences({ ...preferences, completionSound: sound.value }), '完成提示音已保存。')}><span><strong>{sound.label}</strong><small>{sound.detail}</small></span>{preferences.completionSound === sound.value && <Icon name="check" />}</button>)}</div><button type="button" className="secondary-button sound-preview" disabled={pending} onClick={() => playCompletionSound(preferences.completionSound)}>试听当前提示音</button><p className="section-description">偏好保存在本机，重新启动后仍然生效。提示音在会话完成时播放。</p></section>;
 }
 

@@ -20,3 +20,38 @@
 .dock-layout .brand strong { display: block; min-width: 0; overflow: hidden; color: var(--text); font-size: 14px; line-height: 1.1; white-space: nowrap; text-overflow: ellipsis; }
 .dock-layout .brand span:not(.version) { display: block; margin-top: 2px; overflow: hidden; color: var(--muted); font-size: 10px; line-height: 1.1; white-space: nowrap; text-overflow: ellipsis; }
 .dock-layout .brand .version { flex: 0 0 auto; padding: 3px 4px; font-size: 9px; }
+
+.conversation .message-text, .conversation .composer textarea, .conversation-typography-preview {
+  font-family: var(--conversation-font-family, inherit);
+}
+.conversation .message-text h1.markdown-heading { font-size: calc(19em / 12); }
+.conversation .message-text h2.markdown-heading { font-size: calc(16em / 12); }
+.conversation .message-text h3.markdown-heading { font-size: calc(14em / 12); }
+.conversation .message-text :is(h4, h5, h6).markdown-heading { font-size: 1em; }
+.conversation .message-text .markdown-warning-title > :not(.icon) {
+  font-size: calc(14em / 12);
+}
+
+.conversation-typography-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.conversation-typography-controls > div { display: grid; flex: 1 1 130px; gap: 5px; min-width: 0; }
+.conversation-typography-controls label { color: var(--text-secondary); font-size: 11px; }
+.conversation-typography-controls select {
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--text);
+}
+.conversation-typography-controls .secondary-button { min-height: 34px; }
+.conversation-typography-preview {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: var(--conversation-font-size, 12px);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}

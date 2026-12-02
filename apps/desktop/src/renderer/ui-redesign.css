@@ -131,7 +131,7 @@ html[data-style="jinggong"][data-theme="dark"] body { background: #0b1220; }
 .dock-layout .composer-container { padding: 14px 24px 10px; background: var(--surface-1); }
 .dock-layout .composer { border-color: var(--line); border-radius: 10px; background: var(--surface-2); box-shadow: 0 8px 22px var(--shadow); }
 .dock-layout .composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px #3b82f633; }
-.dock-layout .composer textarea { min-height: 86px; padding: 13px 14px 8px; color: var(--text); font-size: 14px; line-height: 1.6; }
+.dock-layout .composer textarea { min-height: 86px; padding: 13px 14px 8px; color: var(--text); font-size: var(--conversation-font-size, 14px); line-height: 1.6; }
 .dock-layout .composer textarea::placeholder { color: var(--muted); }
 .dock-layout .composer-toolbar { min-height: 38px; padding: 4px 10px 8px 14px; }
 .dock-layout .composer-toolbar button, .dock-layout .attachment-button { min-height: 30px; border-radius: 6px; color: var(--text-secondary); font-size: 12px; }
@@ -190,7 +190,7 @@ html[data-style="jinggong"][data-theme="dark"] body { background: #0b1220; }
 .dock-layout .message-meta { height: var(--message-avatar-size, 24px); gap: 6px; }
 .dock-layout .message-meta strong { font-size: 12px; }
 .dock-layout .message-meta time { font-size: 10px; }
-.dock-layout .message-text { margin-top: 3px; font-size: 9pt; line-height: 1.6; }
+.dock-layout .message-text { margin-top: 3px; font-size: var(--conversation-font-size, 9pt); line-height: 1.6; }
 .dock-layout .message.user .message-text { padding: 8px 11px; }
 .dock-layout .event-status { margin: 4px 0; font-size: 11px; }
 .dock-layout .user-avatar { overflow: hidden; background: var(--accent-bg); color: var(--accent-text); }

@@ -79,6 +79,7 @@ import { hasManualVersionConflict, isManualQuery, manualProductScope, type Manua
 import { RuntimeEventBatcher } from './runtime-event-batcher';
 import { quickChatHistory, streamQuickChat, type QuickChatBackend } from './quick-chat';
 import { lookupWeatherForecast, parseWeatherQuery } from './weather-query';
+import { listSystemFonts } from './system-fonts';
 import { recommendTests, type RegisteredTestCommand } from '../../../../packages/performance/src';
 import { registerTaskGovernanceIpc } from './task-governance-ipc';
 import { registerIterationIpc, assembleProjectContext } from './iteration-ipc';
@@ -2692,6 +2693,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     }
   });
   handle('settings:runtime-access', (value: unknown) => store.setRuntimeAccess(z.enum(['full', 'confirm']).parse(value)));
+  handle('settings:system-fonts', () => listSystemFonts());
   handle('settings:preferences', (value: unknown) => {
     const next = settings.savePreferences(value);
     configureUpdaterMode(next.updateMode);

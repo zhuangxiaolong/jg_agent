@@ -5,6 +5,7 @@ import type { LearningCandidate, LearningFeedback } from '../../domain/src/learn
 import { constants, copyFileSync, existsSync, mkdirSync, openSync, readSync, closeSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { CONVERSATION_FONT_SIZE, isFontFamily } from '../../domain/src/conversation-typography';
 import type { AgentEvent, AgentTask, AgentTaskEvent, AgentRunCheckpoint, AgentRunEvent, AgentRunRecord, AgentRunStatus, ClaudeRuntimeSettings, DeliveryTaskProject, JiraAttachment, JiraIssue, JiraSavedQuery, JiraSearchInput, JiraSearchPage, JiraSettings, LayoutPreferences, ManagedDocument, Memory, MemorySettings, ModelRoutingPolicy, PluginAuditAction, PluginAuditRecord, PluginMcpConfigRedacted, PluginMcpHealthStatus, PluginMcpServerRecord, PluginRecord, PluginSkillRecord, PluginSourceType, PluginStatus, PluginTrustStatus, PluginVersionRecord, Preferences, Project, ProviderProfile, ProviderSettings, RequirementsSync, RuntimeAccess, RuntimeApproval, RuntimeCapabilityCertification, RuntimeKind, RuntimePluginBindingRecord, RuntimePluginInstallState, Session, SessionPluginSnapshot, ProjectWorkspaceContext, ProjectResourceLink, ProjectFact, ProjectDecision, ProjectContextSnapshot, MappingJob, MappingRuleSet, MappingRun, MappingValidationIssue, TaskPlan, TaskPlanStep, TaskCheckpoint, ImpactReport, ReviewRun, ReviewFinding, DeliveryPackageRecord, JiraWritebackRecord, SkillScopeRecord, SkillUsageEvent, KnowledgeSource, KnowledgeDocument, KnowledgeChunk, CodeIndexSymbol, KnowledgeRelation, ProjectKnowledgeItem, KnowledgeIndexJob, DiagnosticCase, DiagnosticRun, DiagnosticStep, DiagnosticEvidence, DiagnosticHypothesis, DiagnosticResolution, DiagnosticKnowledgeCase, DiagnosticEvent, DiagnosticListInput, DiagnosticLegacyProject, DiagnosticLegacyIssue } from '../../domain/src/index';
 import type { WeComDeliveryRecord, WeComDeliveryStatus } from '../../wecom-notification/src/desktop-service';
 import { assertDocumentTextSize } from '../../knowledge/src/limits';
@@ -1898,6 +1899,11 @@ export class LocalStore {
     if (value?.conversationTextTheme === 'blue' || value?.conversationTextTheme === 'plain') {
       preferences.conversationTextTheme = value.conversationTextTheme;
     }
+    if (isFontFamily(value?.conversationFont)) preferences.conversationFont = value.conversationFont;
+    const fontSize = value?.conversationFontSize;
+    if (typeof fontSize === 'number' && Number.isInteger(fontSize) && fontSize >= CONVERSATION_FONT_SIZE.min && fontSize <= CONVERSATION_FONT_SIZE.max) {
+      preferences.conversationFontSize = fontSize;
+    }
     if (profile) preferences.userProfile = {
       name: typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim().slice(0, 40) : '您',
       avatar,
@@ -1924,6 +1930,8 @@ export class LocalStore {
       updateMode: preferences.updateMode === 'manual' ? 'manual' : 'automatic'
     };
     if (preferences.conversationTextTheme) value.conversationTextTheme = preferences.conversationTextTheme;
+    if (preferences.conversationFont !== undefined) value.conversationFont = preferences.conversationFont;
+    if (preferences.conversationFontSize !== undefined) value.conversationFontSize = preferences.conversationFontSize;
     if (profile) value.userProfile = {
       name: profile.name?.trim() || '您',
       avatar: profile.avatar || 'preset-green',

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CONVERSATION_FONT_SIZE, isFontFamily } from '../../../../packages/domain/src/conversation-typography';
 import { MODEL_ROUTE_TASKS } from '../../../../packages/domain/src/model-routing';
 import { normalizeJiraUrl } from '../../../../packages/jira-connector/src';
 export const idSchema = z.string().uuid();
@@ -40,6 +41,8 @@ export const preferencesSchema = z.object({
   theme: z.enum(['dark', 'light', 'system', 'purple', 'black', 'sky', 'grass']),
   style: z.enum(['jinggong', 'minimal']),
   conversationTextTheme: z.enum(['blue', 'plain']).optional(),
+  conversationFont: z.string().trim().refine(isFontFamily, '字体名称无效').optional(),
+  conversationFontSize: z.number().int().min(CONVERSATION_FONT_SIZE.min).max(CONVERSATION_FONT_SIZE.max).optional(),
   completionSound: z.enum(['chime', 'bright', 'soft', 'off']).default('chime'),
   updateMode: z.enum(['automatic', 'manual']).default('automatic'),
   userProfile: z.object({ name: z.string().trim().min(1).max(40), avatar: avatarSchema, profession: z.string().trim().max(100) }).strict().optional()

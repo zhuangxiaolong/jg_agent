@@ -250,6 +250,7 @@ const api: DesktopApi = {
   bindSessionProject: (id, projectId, baseBranch) => invoke('session:bind-project', id, { projectId, baseBranch }),
   bindSessionDeliveryProject: (id, projectId) => invoke('session:bind-delivery-project', id, projectId),
   getSettings: mode => invoke('settings:get', mode),
+  listSystemFonts: () => invoke('settings:system-fonts'),
   setRuntimeAccess: mode => invoke('settings:runtime-access', mode),
   savePreferences: input => invoke('settings:preferences', input),
   checkRuntime: kind => invoke('runtime:check', kind),
