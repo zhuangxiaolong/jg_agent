@@ -161,6 +161,29 @@ test('真实 XLSX 解析工作表关系、共享字符串、富文本、内联�
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('会话附件可读取超过 4 MiB 的 XLSX 工作表并跳过样式空单元格', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jinggong-attachment-xlsx-'));
+  try {
+    const filename = join(root, '设备台账.xlsx');
+    const rows = ['<row r="1"><c r="A1" t="inlineStr"><is><t>设备名称</t></is></c></row>'];
+    for (let row = 2; row <= 50000; row++) {
+      const cells = ['A', 'B', 'C'].map(column => `<c r="${column}${row}" s="1" t="s"/>`).join('');
+      rows.push(`<row r="${row}">${cells}</row>`);
+    }
+    rows.push('<row r="50001"><c r="A50001"><f>1-1</f><v>0</v></c></row>');
+    const worksheet = `<worksheet><sheetData>${rows.join('')}</sheetData></worksheet>`;
+    assert.ok(Buffer.byteLength(worksheet) > 4 * 1024 * 1024);
+    await writeFile(filename, zip({
+      'xl/workbook.xml': '<workbook><sheets><sheet name="台账" id="x"/></sheets></workbook>',
+      'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="x" Target="worksheets/sheet1.xml"/></Relationships>',
+      'xl/worksheets/sheet1.xml': worksheet,
+    }));
+    await assert.rejects(readDocumentTextFile(filename), /解压容量超过限制/);
+    const snapshot = await readDocumentTextFile(filename, { purpose: 'conversation-attachment', maxCharacters: 60000 });
+    assert.equal(snapshot.content, '[工作表：台账]\nA1\t设备名称\nA50001\t[公式：1-1；缓存值：0]');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test('Office 缺失工作表、DTD实体、路径逃逸、压缩炸弹及损坏文件均拒绝且不截断', async () => {
   const root = await mkdtemp(join(tmpdir(), 'jinggong-office-deny-'));
   try {
