@@ -1,12 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { DeliveryTaskProject, DesktopApi, RuntimeKind, SessionStatus } from '../../../../packages/domain/src';
-import type { DeliveryScheduleInput, DeliveryScheduleTime, DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
+import { deliveryScheduleRuntimes, isDeliveryScheduleRuntime, type DeliveryScheduleInput, type DeliveryScheduleRuntime, type DeliveryScheduleTime, type DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
 import { Icon } from './ui';
 import './delivery-schedules.css';
 
 const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-const runtimes: Partial<Record<RuntimeKind, string>> = {
-  claude_agent_sdk: 'Claude Runtime', codex: 'Codex Runtime', grok_build_acp: 'Grok Runtime', jinggong: '精工 Runtime',
+const runtimes: Record<DeliveryScheduleRuntime, string> = {
+  claude_agent_sdk: 'Claude Runtime', codex: 'Codex Runtime',
 };
 const statuses: Record<SessionStatus | 'starting', string> = {
   idle: '待开始', starting: '正在启动', running: '运行中', 'waiting-approval': '等待审批',
@@ -31,7 +31,7 @@ interface Draft {
   name: string;
   prompt: string;
   projectId: string;
-  runtimeKind: RuntimeKind;
+  runtimeKind: DeliveryScheduleRuntime | '';
   frequency: DeliveryScheduleTime['frequency'];
   dateTime: string;
   time: string;
@@ -70,10 +70,12 @@ export function DeliverySchedulesPage({ api, projects, defaultRuntime, onOpenSes
 
   function edit(task?: DeliveryScheduleView) {
     const schedule = task?.schedule;
+    const runtime = task?.runtimeKind ?? defaultRuntime;
+    const runtimeKind = isDeliveryScheduleRuntime(runtime) ? runtime : task ? '' : 'claude_agent_sdk';
     setActionError('');
     setDraft({
       id: task?.id, name: task?.name ?? '', prompt: task?.prompt ?? '', projectId: task?.deliveryProjectId ?? '',
-      runtimeKind: task?.runtimeKind ?? defaultRuntime, frequency: schedule?.frequency ?? 'daily',
+      runtimeKind, frequency: schedule?.frequency ?? 'daily',
       dateTime: schedule?.frequency === 'once' ? schedule.dateTime : '',
       time: schedule && schedule.frequency !== 'once' ? schedule.time : '09:00',
       weekday: schedule?.frequency === 'weekly' ? schedule.weekday : 1,
@@ -90,7 +92,7 @@ export function DeliverySchedulesPage({ api, projects, defaultRuntime, onOpenSes
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!draft || busy) return;
+    if (!draft || !draft.runtimeKind || busy) return;
     const schedule: DeliveryScheduleTime = draft.frequency === 'once'
       ? { frequency: 'once', dateTime: draft.dateTime }
       : draft.frequency === 'daily'
@@ -121,8 +123,9 @@ export function DeliverySchedulesPage({ api, projects, defaultRuntime, onOpenSes
           <option value="">未归属项目</option>
           {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
         </select></label>
-        <label><span>运行引擎</span><select aria-label="运行引擎" value={draft.runtimeKind} onChange={event => setDraft({ ...draft, runtimeKind: event.target.value as RuntimeKind })}>
-          {Object.entries(runtimes).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        <label><span>运行引擎</span><select aria-label="运行引擎" required value={draft.runtimeKind} onChange={event => setDraft({ ...draft, runtimeKind: event.target.value as DeliveryScheduleRuntime })}>
+          {!draft.runtimeKind && <option value="" disabled>请选择运行引擎</option>}
+          {deliveryScheduleRuntimes.map(id => <option key={id} value={id}>{runtimes[id]}</option>)}
         </select></label>
         <label><span>执行频率</span><select aria-label="执行频率" value={draft.frequency} onChange={event => setDraft({ ...draft, frequency: event.target.value as Draft['frequency'] })}>
           <option value="once">一次性</option><option value="daily">每天</option><option value="weekly">每周</option>
@@ -136,7 +139,7 @@ export function DeliverySchedulesPage({ api, projects, defaultRuntime, onOpenSes
       </fieldset>
       <div className="task-workbench-actions">
         <button type="button" className="secondary-button" disabled={busy} onClick={() => { setDraft(undefined); setActionError(''); }}>取消</button>
-        <button type="submit" className="primary-button" disabled={busy || !draft.name.trim() || !draft.prompt.trim()}>保存任务</button>
+        <button type="submit" className="primary-button" disabled={busy || !draft.name.trim() || !draft.prompt.trim() || !draft.runtimeKind}>保存任务</button>
       </div>
     </form>}
     {!tasks && !loadError && <p role="status">正在读取定时任务…</p>}
@@ -144,10 +147,11 @@ export function DeliverySchedulesPage({ api, projects, defaultRuntime, onOpenSes
     {tasks?.map(task => {
       const active = task.runStatus && ['starting', 'running', 'waiting-approval'].includes(task.runStatus);
       const project = projects.find(item => item.id === task.deliveryProjectId);
+      const runtimeLabel = isDeliveryScheduleRuntime(task.runtimeKind) ? runtimes[task.runtimeKind] : undefined;
       const scheduleStatus = task.enabled ? '已启用' : '已停用';
       return <article className="delivery-schedule-card" key={task.id}>
         <header>
-          <div><h2>{task.name}</h2><p>{scheduleLabel(task.schedule)} · {project?.name ?? '未归属项目'} · {runtimes[task.runtimeKind]}</p></div>
+          <div><h2>{task.name}</h2><p>{scheduleLabel(task.schedule)} · {project?.name ?? '未归属项目'} · {runtimeLabel ?? '请编辑任务并重新选择运行引擎'}</p></div>
           <span className={task.enabled ? 'delivery-schedule-enabled' : ''}>{scheduleStatus}</span>
         </header>
         <p className="delivery-schedule-prompt">{task.prompt}</p>
@@ -158,9 +162,9 @@ export function DeliverySchedulesPage({ api, projects, defaultRuntime, onOpenSes
         {task.lastRun?.error && <p className="form-error">{task.lastRun.error}</p>}
         <div className="task-workbench-actions">
           {task.resultSessionId && task.runStatus !== 'starting' && <button type="button" className="primary-button" disabled={busy} onClick={() => void act(() => onOpenSession(task.resultSessionId!))}>打开执行会话</button>}
-          <button type="button" className="secondary-button" disabled={busy || !!draft || !!active} onClick={() => void act(() => api.deliverySchedules.runNow(task.id))}>立即运行</button>
+          <button type="button" className="secondary-button" disabled={busy || !!draft || !!active || !runtimeLabel} onClick={() => void act(() => api.deliverySchedules.runNow(task.id))}>立即运行</button>
           <button type="button" className="secondary-button" disabled={busy || !!draft} onClick={() => edit(task)}>编辑</button>
-          <button type="button" className="secondary-button" disabled={busy || !!draft} onClick={() => void act(() => api.deliverySchedules.setEnabled(task.id, !task.enabled))}>{task.enabled ? '暂停' : '启用'}</button>
+          <button type="button" className="secondary-button" disabled={busy || !!draft || !runtimeLabel} onClick={() => void act(() => api.deliverySchedules.setEnabled(task.id, !task.enabled))}>{task.enabled ? '暂停' : '启用'}</button>
           <button type="button" className="text-button" disabled={busy || !!draft || !!active} onClick={() => {
             if (window.confirm(`删除定时任务“${task.name}”？已有执行会话会保留。`)) void act(() => api.deliverySchedules.remove(task.id));
           }}>删除</button>

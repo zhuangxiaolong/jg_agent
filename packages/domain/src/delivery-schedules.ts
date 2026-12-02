@@ -1,5 +1,12 @@
 import type { RuntimeKind, SessionStatus } from './index';
 
+export const deliveryScheduleRuntimes = ['claude_agent_sdk', 'codex'] as const;
+export type DeliveryScheduleRuntime = typeof deliveryScheduleRuntimes[number];
+
+export function isDeliveryScheduleRuntime(kind: RuntimeKind | undefined): kind is DeliveryScheduleRuntime {
+  return kind === 'claude_agent_sdk' || kind === 'codex';
+}
+
 export type DeliveryScheduleTime =
   | { frequency: 'once'; dateTime: string }
   | { frequency: 'daily'; time: string }
@@ -9,12 +16,13 @@ export interface DeliveryScheduleInput {
   name: string;
   prompt: string;
   deliveryProjectId?: string;
-  runtimeKind: RuntimeKind;
+  runtimeKind: DeliveryScheduleRuntime;
   schedule: DeliveryScheduleTime;
 }
 
-export interface DeliverySchedule extends DeliveryScheduleInput {
+export interface DeliverySchedule extends Omit<DeliveryScheduleInput, 'runtimeKind'> {
   id: string;
+  runtimeKind: RuntimeKind;
   enabled: boolean;
   nextRunAt?: string;
   lastRun?: { startedAt: string; sessionId?: string; error?: string };

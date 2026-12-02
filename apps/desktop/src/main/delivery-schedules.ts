@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { Session } from '../../../../packages/domain/src';
 import type { DeliverySchedule, DeliveryScheduleTime, DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
+import { deliveryScheduleRuntimes, isDeliveryScheduleRuntime } from '../../../../packages/domain/src/delivery-schedules';
 import type { LocalStore } from '../../../../packages/storage/src';
 import { idSchema, promptSchema, sessionAliasSchema } from './security';
 
@@ -10,7 +11,7 @@ const inputSchema = z.object({
   name: sessionAliasSchema.refine(value => !!value, '请输入任务名称'),
   prompt: promptSchema,
   deliveryProjectId: idSchema.optional(),
-  runtimeKind: z.enum(['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp']),
+  runtimeKind: z.enum(deliveryScheduleRuntimes, '请选择 Claude Runtime 或 Codex Runtime'),
   schedule: z.discriminatedUnion('frequency', [
     z.object({ frequency: z.literal('once'), dateTime: z.string().regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/, '请选择执行日期和时间') }).strict(),
     z.object({ frequency: z.literal('daily'), time: timeSchema }).strict(),
@@ -62,6 +63,7 @@ export class DeliverySchedules {
     handle('delivery-schedule:enable', (idValue: unknown, enabledValue: unknown) => {
       const task = this.get(idValue);
       const enabled = z.boolean().parse(enabledValue);
+      if (enabled && !isDeliveryScheduleRuntime(task.runtimeKind)) throw new Error('请先编辑任务并选择受支持的运行引擎');
       if (task.enabled === enabled) return;
       const nextRunAt = enabled ? nextDeliveryRun(task.schedule, new Date()) : undefined;
       if (enabled && !nextRunAt) throw new Error('请编辑任务并选择将来的执行时间');
@@ -75,6 +77,7 @@ export class DeliverySchedules {
     });
     handle('delivery-schedule:run', (idValue: unknown) => {
       const task = this.get(idValue);
+      if (!isDeliveryScheduleRuntime(task.runtimeKind)) throw new Error('请先编辑任务并选择受支持的运行引擎');
       if (this.active(task)) throw new Error('此任务仍在运行，请等待当前执行结束');
       if (!deps.canStart()) throw new Error('暂时无法创建会话，请稍后重试');
       this.launch(task, new Date(), false);
@@ -97,7 +100,7 @@ export class DeliverySchedules {
     try {
       const now = new Date();
       const task = this.deps.store.listDeliverySchedules().find(item =>
-        item.enabled && item.nextRunAt && Date.parse(item.nextRunAt) <= now.getTime() && !this.active(item));
+        item.enabled && isDeliveryScheduleRuntime(item.runtimeKind) && item.nextRunAt && Date.parse(item.nextRunAt) <= now.getTime() && !this.active(item));
       if (task) this.launch(task, now, true);
     } catch (error) {
       console.warn('[delivery-schedule]', this.errorMessage(error));
@@ -122,7 +125,7 @@ export class DeliverySchedules {
     const scheduleChanged = !existing || JSON.stringify(existing.schedule) !== JSON.stringify(input.schedule);
     const upcoming = scheduleChanged ? nextDeliveryRun(input.schedule, new Date()) : existing?.nextRunAt;
     if (scheduleChanged && !upcoming) throw new Error('请选择有效且尚未到达的执行时间');
-    const enabled = existing?.enabled ?? true;
+    const enabled = existing ? existing.enabled && isDeliveryScheduleRuntime(existing.runtimeKind) : true;
     this.update({
       ...existing, ...input, id: existing?.id ?? randomUUID(), enabled, deliveryProjectId: input.deliveryProjectId,
       nextRunAt: enabled ? upcoming : undefined,
@@ -144,6 +147,7 @@ export class DeliverySchedules {
   }
 
   private view(task: DeliverySchedule): DeliveryScheduleView {
+    if (!isDeliveryScheduleRuntime(task.runtimeKind)) task = { ...task, enabled: false, nextRunAt: undefined };
     if (!task.lastRun) return task;
     const session = task.lastRun.sessionId ? this.deps.store.getSession(task.lastRun.sessionId) : undefined;
     const runStatus = task.lastRun.error ? 'failed' : this.starting.has(task.id) && (!session || session.status === 'idle')

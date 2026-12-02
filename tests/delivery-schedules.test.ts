@@ -44,11 +44,23 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     clean: value => value,
   });
   try {
+    const legacyId = '2dc5ad17-a474-40ad-8948-d618a392492a';
+    const legacy: DeliverySchedule = {
+      id: legacyId, name: '旧任务', prompt: '汇总交付进展', runtimeKind: 'grok_build_acp', enabled: true,
+      schedule: { frequency: 'daily', time: '08:00' }, nextRunAt: new Date(2026, 11, 2, 8).toISOString(),
+    };
+    tasks.push(legacy);
+    assert.throws(() => handlers.get('delivery-schedule:save')!({ name: legacy.name, prompt: legacy.prompt, runtimeKind: 'jinggong', schedule: legacy.schedule }), /Claude Runtime 或 Codex Runtime/);
+    assert.throws(() => handlers.get('delivery-schedule:run')!(legacyId), /受支持的运行引擎/);
     handlers.get('delivery-schedule:save')!({
       name: '到点执行', prompt: '汇总交付进展', runtimeKind: 'codex',
       schedule: { frequency: 'once', dateTime: '2026-12-02T09:00' },
     });
     scheduler.start();
+    const legacyView = (handlers.get('delivery-schedule:list')!() as DeliveryScheduleView[]).find(task => task.id === legacyId);
+    assert.equal(legacyView?.enabled, false);
+    assert.equal(legacyView?.nextRunAt, undefined);
+    assert.deepEqual(dispatched, []);
     assert.equal(JSON.stringify(tasks[0].lastRun), undefined);
     t.mock.timers.tick(5000);
     await Promise.resolve();
@@ -64,6 +76,12 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     const [result] = handlers.get('delivery-schedule:list')!() as DeliveryScheduleView[];
     assert.equal(result.runStatus, 'completed');
     assert.equal(result.resultSessionId, createdSessionId);
+
+    handlers.get('delivery-schedule:save')!({ name: legacy.name, prompt: legacy.prompt, runtimeKind: 'claude_agent_sdk', schedule: legacy.schedule }, legacyId);
+    assert.equal(tasks[1].enabled, false);
+    handlers.get('delivery-schedule:enable')!(legacyId, true);
+    assert.equal(tasks[1].enabled, true);
+    assert.equal(tasks[1].nextRunAt, new Date(2026, 11, 3, 8).toISOString());
   } finally {
     scheduler.stop();
   }
