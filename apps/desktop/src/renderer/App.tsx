@@ -233,7 +233,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const [updateDownloadedVersion, setUpdateDownloadedVersion] = useState('');
   const [updateAvailableVersion, setUpdateAvailableVersion] = useState('');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('providers');
-  const [inspector, setInspector] = useState<'jira' | 'context' | 'git' | 'files' | 'agents' | 'performance' | 'iteration' | 'knowledge' | 'manuals'>(mode === 'delivery' ? 'knowledge' : 'jira');
+  const [inspector, setInspector] = useState<'jira' | 'context' | 'git' | 'files' | 'agents' | 'performance' | 'iteration' | 'knowledge' | 'manuals'>(mode === 'delivery' ? 'context' : 'jira');
   const [expandedProjectSessions, setExpandedProjectSessions] = useState<Record<string, boolean>>({});
   const [layout, setLayout] = useState<LayoutPreferences>(defaultLayout);
   const [activityTab, setActivityTab] = useState<'output' | 'tools'>('output');
@@ -1101,7 +1101,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
       if (sequence !== modeSwitchSequence.current) return;
       applyModeSnapshot(snapshot, next);
       setSchedulesOpen(false);
-      setInspector(next === 'delivery' ? 'agents' : 'jira');
+      setInspector(next === 'delivery' ? 'context' : 'jira');
       onModeChange(next);
       if (transitionMs) await new Promise(resolve => window.requestAnimationFrame(() => resolve(undefined)));
       if (sequence === modeSwitchSequence.current) {
@@ -1553,7 +1553,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
         </aside>}
         {mode === 'delivery' && <aside id="right-panel" className="inspector" aria-label="右侧信息面板" hidden={!layout.rightVisible}>
        <button type="button" className="panel-resize-handle inspector-resize-handle" role="separator" aria-label="调整右侧面板宽度" aria-orientation="vertical" aria-valuemin={320} aria-valuemax={840} aria-valuenow={Math.min(layout.rightWidth ?? 420, 840)} title="拖动调整右侧面板宽度" onPointerDown={event => beginResize('right', event)} onKeyDown={event => adjustResize('right', event)} onDoubleClick={() => changeLayout({ rightWidth: 420 })} />
-          <div className="inspector-tabs" role="group" aria-label="右侧面板分类"><button id="knowledge-panel-tab" className={currentInspector === 'knowledge' ? 'active' : ''} aria-pressed={currentInspector === 'knowledge'} aria-controls="knowledge-panel" onClick={() => setInspector('knowledge')}>知识中心</button><button id="context-panel-tab" className={currentInspector === 'context' ? 'active' : ''} aria-pressed={currentInspector === 'context'} aria-controls="context-panel" onClick={() => setInspector('context')}>会话与数据</button><button id="manuals-panel-tab" className={currentInspector === 'manuals' ? 'active' : ''} aria-pressed={currentInspector === 'manuals'} aria-controls="manuals-panel" onClick={() => setInspector('manuals')}>产品手册</button><button id="performance-panel-tab" className={currentInspector === 'performance' ? 'active' : ''} aria-pressed={currentInspector === 'performance'} aria-controls="performance-panel" onClick={() => setInspector('performance')}>执行监控</button></div>
+          <div className="inspector-tabs" role="group" aria-label="右侧面板分类"><button id="context-panel-tab" className={currentInspector === 'context' ? 'active' : ''} aria-pressed={currentInspector === 'context'} aria-controls="context-panel" onClick={() => setInspector('context')}>会话与数据</button><button id="performance-panel-tab" className={currentInspector === 'performance' ? 'active' : ''} aria-pressed={currentInspector === 'performance'} aria-controls="performance-panel" onClick={() => setInspector('performance')}>执行监控</button><button id="knowledge-panel-tab" className={currentInspector === 'knowledge' ? 'active' : ''} aria-pressed={currentInspector === 'knowledge'} aria-controls="knowledge-panel" onClick={() => setInspector('knowledge')}>知识中心</button><button id="manuals-panel-tab" className={currentInspector === 'manuals' ? 'active' : ''} aria-pressed={currentInspector === 'manuals'} aria-controls="manuals-panel" onClick={() => setInspector('manuals')}>产品手册</button></div>
           <div id="knowledge-panel" className="inspector-panel" role="region" aria-labelledby="knowledge-panel-tab" hidden={currentInspector !== 'knowledge'}><div className="inspector-empty"><div className="empty-icon"><Icon name="layers" /></div><strong>知识中心</strong><p>管理产品与开发知识库</p></div></div>
           <div id="context-panel" className="inspector-panel" role="region" aria-labelledby="context-panel-tab" hidden={currentInspector !== 'context'}>
             {currentInspector === 'context' && layout.rightVisible && !showSettings && (session && data
