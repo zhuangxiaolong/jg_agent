@@ -1895,6 +1895,9 @@ export class LocalStore {
       completionSound: value?.completionSound ?? 'chime',
       updateMode: value?.updateMode === 'manual' ? 'manual' : 'automatic'
     };
+    if (value?.conversationTextTheme === 'blue' || value?.conversationTextTheme === 'plain') {
+      preferences.conversationTextTheme = value.conversationTextTheme;
+    }
     if (profile) preferences.userProfile = {
       name: typeof profile.name === 'string' && profile.name.trim() ? profile.name.trim().slice(0, 40) : '您',
       avatar,
@@ -1920,6 +1923,7 @@ export class LocalStore {
       completionSound: preferences.completionSound ?? 'chime',
       updateMode: preferences.updateMode === 'manual' ? 'manual' : 'automatic'
     };
+    if (preferences.conversationTextTheme) value.conversationTextTheme = preferences.conversationTextTheme;
     if (profile) value.userProfile = {
       name: profile.name?.trim() || '您',
       avatar: profile.avatar || 'preset-green',

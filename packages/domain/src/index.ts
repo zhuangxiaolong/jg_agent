@@ -257,7 +257,7 @@ export type CompletionSound = 'chime' | 'bright' | 'soft' | 'off';
 export type UpdateMode = 'automatic' | 'manual';
 export type UpdateState = 'disabled' | 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'not-available' | 'error';
 export interface UserProfile { name: string; avatar: string; profession: string }
-export interface Preferences { theme: 'dark' | 'light' | 'system' | 'purple' | 'black' | 'sky' | 'grass'; style: 'jinggong' | 'minimal'; completionSound: CompletionSound; updateMode?: UpdateMode; userProfile?: UserProfile }
+export interface Preferences { theme: 'dark' | 'light' | 'system' | 'purple' | 'black' | 'sky' | 'grass'; style: 'jinggong' | 'minimal'; conversationTextTheme?: 'blue' | 'plain'; completionSound: CompletionSound; updateMode?: UpdateMode; userProfile?: UserProfile }
 export interface LayoutPreferences {
   leftVisible: boolean;
   rightVisible: boolean;

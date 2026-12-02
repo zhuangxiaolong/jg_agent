@@ -39,6 +39,7 @@ const avatarSchema = z.string().refine(value => value.startsWith('preset-') || /
 export const preferencesSchema = z.object({
   theme: z.enum(['dark', 'light', 'system', 'purple', 'black', 'sky', 'grass']),
   style: z.enum(['jinggong', 'minimal']),
+  conversationTextTheme: z.enum(['blue', 'plain']).optional(),
   completionSound: z.enum(['chime', 'bright', 'soft', 'off']).default('chime'),
   updateMode: z.enum(['automatic', 'manual']).default('automatic'),
   userProfile: z.object({ name: z.string().trim().min(1).max(40), avatar: avatarSchema, profession: z.string().trim().max(100) }).strict().optional()

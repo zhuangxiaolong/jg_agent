@@ -577,6 +577,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     function apply() {
       document.documentElement.dataset.theme = !preferences ? 'dark' : preferences.theme === 'system' ? query.matches ? 'dark' : 'light' : preferences.theme;
       document.documentElement.dataset.style = preferences?.style || 'jinggong';
+      document.documentElement.dataset.conversationTextTheme = preferences?.conversationTextTheme ?? 'blue';
     }
     apply(); query.addEventListener('change', apply);
     return () => query.removeEventListener('change', apply);

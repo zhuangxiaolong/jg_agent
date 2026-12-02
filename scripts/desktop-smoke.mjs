@@ -531,8 +531,10 @@ try {
   await app.evaluate(({ BrowserWindow }, sessionId) => BrowserWindow.getAllWindows()[0].webContents.send('agent:event', { id: 'smoke-internal-note', sessionId, type: 'status', text: '工具链已更新：内部兼容说明', createdAt: new Date().toISOString() }), session.id);
   await expect(page.getByText('工具链已更新：内部兼容说明', { exact: true })).toHaveCount(0);
   await expect(page.getByText('仅允许读取应用管理的隔离工作区。', { exact: true })).toHaveCount(0);
-  await page.getByRole('heading', { name: '格式化验收', exact: true }).waitFor();
-  assert.equal(await page.locator('.markdown-content strong').filter({ hasText: '检查通过' }).count(), 1);
+  const replyHeading = page.locator('.message.agent .markdown-heading').filter({ hasText: '格式化验收' });
+  const replyEmphasis = page.locator('.message.agent .markdown-content strong').filter({ hasText: '检查通过' });
+  await expect(replyHeading).toHaveCSS('color', 'rgb(22, 141, 255)');
+  await expect(replyEmphasis).toHaveCSS('color', 'rgb(22, 141, 255)');
   assert.equal(await page.locator('.markdown-path').filter({ hasText: 'apps/desktop/src/App.tsx' }).count(), 1);
   assert.equal(await page.locator('.markdown-code').count(), 1);
   await app.evaluate(async ({ clipboard, ClipboardItem }) => {
@@ -723,8 +725,21 @@ try {
   checks.push('已知凭据误粘贴到任务、记忆标题或提交说明时，在Runtime持久化前拒绝');
   await page.getByRole('button', { name: '全局设置', exact: true }).click();
   await page.getByRole('button', { name: '外观', exact: true }).click();
+  const conversationColors = page.getByRole('group', { name: '会话文字颜色' });
+  await expect(conversationColors.getByRole('button', { name: '蓝色强调' })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: '黑色', exact: true }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'black');
+  await expect(replyHeading).toHaveCSS('color', 'rgb(22, 141, 255)');
+  await expect(replyEmphasis).toHaveCSS('color', 'rgb(22, 141, 255)');
+  await conversationColors.getByRole('button', { name: '与正文同色' }).click();
+  const replyBodyColor = () => replyHeading.evaluate(element => getComputedStyle(element.closest('.message-text')).color);
+  await expect(replyHeading).toHaveCSS('color', await replyBodyColor());
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'black');
   await page.getByRole('button', { name: '浅色', exact: true }).click();
   await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+  await expect(conversationColors.getByRole('button', { name: '与正文同色' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(replyEmphasis).toHaveCSS('color', await replyBodyColor());
+  checks.push('会话标题和粗体在深色与黑色界面保留蓝色，独立切换为与正文同色后跨界面主题保留');
   await page.getByRole('button', { name: /明亮提示/ }).click();
   assert.equal((await page.evaluate(() => window.jinggong.getSettings())).preferences.completionSound, 'bright');
   const soundsBeforePreview = await page.evaluate(() => globalThis.__completionToneCount);
@@ -854,6 +869,7 @@ try {
   assert.ok(saved.length >= events.length);
   const settingsAfterRestart = await page.evaluate(() => window.jinggong.getSettings());
   assert.equal(settingsAfterRestart.preferences.theme, 'light'); assert.equal(settingsAfterRestart.preferences.style, 'minimal');
+  assert.equal(settingsAfterRestart.preferences.conversationTextTheme, 'plain');
   assert.equal(settingsAfterRestart.updateUrl, 'https://updates.example.invalid/agent/');
   assert.equal(recovered.layout.composerHeight, 150);
   assert.equal(recovered.projects[0].collapsed, false);

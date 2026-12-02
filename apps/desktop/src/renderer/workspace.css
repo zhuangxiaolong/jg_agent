@@ -437,6 +437,16 @@ html[data-style="minimal"] .brand-mark { opacity: .8; }
 .markdown-content h3 { font-size: 14px; }
 .markdown-content h4,.markdown-content h5,.markdown-content h6 { font-size: 12px; }
 .markdown-content strong { color: var(--accent, #a5dcc4); font-weight: 650; }
+.conversation .message.agent .message-text { --conversation-text-accent: #168dff; }
+html:is([data-theme="light"], [data-theme="sky"], [data-theme="grass"]) .conversation .message.agent .message-text {
+  --conversation-text-accent: #005eb8;
+}
+html[data-conversation-text-theme="plain"] .conversation .message.agent .message-text {
+  --conversation-text-accent: var(--text);
+}
+:where(.conversation .message.agent .message-text) .markdown-content :is(.markdown-heading, strong) {
+  color: var(--conversation-text-accent);
+}
 .markdown-content em { color: #c6b7ed; }
 .markdown-content a { color: #8ac6ee; text-decoration: underline; text-underline-offset: 2px; }
 .markdown-content code:not(.markdown-code code) { color: #e5c98c; background: #282b26; border: 1px solid #373a32; border-radius: 4px; padding: 1px 4px; font-size: .92em; }
