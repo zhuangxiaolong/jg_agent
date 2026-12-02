@@ -1,0 +1,52 @@
+.delivery-schedules .task-workbench-header { flex-wrap: wrap; }
+.delivery-schedules h2 { margin: 0; font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+.delivery-schedule-form, .delivery-schedule-card {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.delivery-schedule-form fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 12px;
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.delivery-schedule-form label { display: grid; gap: 6px; min-width: 0; font-size: 12px; }
+.schedule-field-wide { grid-column: 1 / -1; }
+.delivery-schedule-form :is(input, textarea, select) {
+  min-width: 0;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--surface-1);
+  font: inherit;
+}
+.delivery-schedule-form textarea { resize: vertical; }
+.delivery-schedule-card header { display: flex; align-items: start; justify-content: space-between; gap: 12px; }
+.delivery-schedule-card header span { flex: 0 0 auto; }
+.delivery-schedule-card header p, .delivery-schedule-card header span, .delivery-schedule-card dt { color: var(--muted); font-size: 11px; }
+.delivery-schedule-card header p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.delivery-schedule-card header .delivery-schedule-enabled { color: var(--accent); }
+.delivery-schedule-prompt {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.delivery-schedule-card dl { display: flex; flex-wrap: wrap; gap: 12px 24px; margin: 0; }
+.delivery-schedule-card dd { margin: 4px 0 0; font-size: 12px; }
+.delivery-schedules .task-workbench-actions { flex-wrap: wrap; }

@@ -85,6 +85,7 @@ import { registerTaskGovernanceIpc } from './task-governance-ipc';
 import { registerIterationIpc, assembleProjectContext } from './iteration-ipc';
 import { registerImpactAnalysisIpc } from './impact-analysis-ipc';
 import { registerDeliveryIpc } from './delivery-ipc';
+import { DeliverySchedules } from './delivery-schedules';
 import { registerDiagnosticsIpc } from './diagnostics-ipc';
 import { KnowledgeEngine } from './knowledge-engine';
 
@@ -127,6 +128,7 @@ const runtimes = new SessionRuntimes();
 let runtimePrewarm: RuntimePrewarmService | undefined;
 let codexAppServerPrewarm: CodexAppServerPrewarm | undefined;
 let agentTaskRunner: AgentTaskRunner | undefined;
+let deliverySchedules: DeliverySchedules | undefined;
 let performanceService: DesktopPerformanceService | undefined;
 let operationManualLibrary: OperationManualLibrary | undefined;
 let knowledgeEngine: KnowledgeEngine | undefined;
@@ -1756,7 +1758,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     store.saveSession(updated);
     return updated;
   });
-  handle('session:create', async (value: unknown) => {
+  async function createSession(value: unknown): Promise<Session> {
     const input = sessionCreateSchema.parse(value);
     if (input.workspaceId) workspaceService.getById(input.workspaceId);
     const selectedPluginIds = input.workMode === 'development' && input.pluginIds === undefined && input.runtimeKind === 'codex'
@@ -1843,7 +1845,8 @@ if (primaryInstance) app.whenReady().then(async () => {
         try { await rmdir(conversationWorkspace); } catch { /* 仅清理本次新建且仍为空的会话目录 */ }
       }
     }
-  });
+  }
+  handle('session:create', createSession);
   handle('session:requirement-refresh', async (value: unknown) => {
     assertIdle();
     const session = sessionById(value);
@@ -2577,6 +2580,24 @@ if (primaryInstance) app.whenReady().then(async () => {
     }
   };
   handle('session:send', sendSessionTurn);
+  deliverySchedules = new DeliverySchedules({
+    store,
+    handle,
+    createSession: task => createSession({
+      workMode: 'delivery', deliveryProjectId: task.deliveryProjectId, alias: task.name, runtimeKind: task.runtimeKind,
+    }),
+    sendTurn: (sessionId, prompt) => sendSessionTurn(sessionId, prompt),
+    canStart: () => !quitting && !agentStartBlocked(),
+    isSessionRunning: id => !!runs.get(id) || quickChatControllers.has(id) || runtimes.hasActive(id) || terminalSessions.has(id),
+    onSessionCreated: session => {
+      if (!window.isDestroyed()) window.webContents.send('delivery-schedule:session-created', session);
+    },
+    onChanged: () => {
+      if (!window.isDestroyed()) window.webContents.send('delivery-schedule:changed');
+    },
+    assertCleanText: value => settings.assertCleanText(value),
+    clean,
+  });
   handle('session:cancel', async (value: unknown) => {
     const session = sessionById(value);
     const quickChatController = quickChatControllers.get(session.id);
@@ -3222,6 +3243,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   });
   await window.loadFile(rendererFile);
   runtimePrewarm.start(store.getRuntimeKind());
+  deliverySchedules.start();
   if (app.isPackaged) {
     const updateConfig = path.join(process.resourcesPath, 'app-update.yml');
     const updateConfigText = existsSync(updateConfig) ? readFileSync(updateConfig, 'utf8') : '';
@@ -3251,6 +3273,7 @@ if (primaryInstance) app.whenReady().then(async () => {
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', event => {
   if (!primaryInstance) return;
+  deliverySchedules?.stop();
   if (installingUpdate) return;
   if (updateDownloaded) {
     event.preventDefault(); quitting = true; installingUpdate = true; shutdownStarted = true;

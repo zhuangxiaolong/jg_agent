@@ -14,6 +14,7 @@ export * from './model-routing';
 import type { ModelRouteTaskType, ModelRoutingPolicy } from './model-routing';
 import type { KnowledgeApi } from './knowledge';
 import type { DeliveryApi } from './delivery';
+import type { DeliverySchedulesApi } from './delivery-schedules';
 import type { ImpactReviewApi } from '../../impact-analysis/src/contracts';
 import type { RecoveryStatus, TaskCheckpoint, TaskPlan, TaskPlanStep, TaskPlanStepStatus } from './iteration-governance';
 import type { FieldMapping, MappingConversionResult, MappingJobSelection, MappingJobView, MappingSourcePreview, MappingSuggestion, ProjectContextSnapshot, ProjectDecision, ProjectFact, ProjectResourceLink, ProjectWorkspaceContext } from './iteration-07';
@@ -457,6 +458,8 @@ export interface DesktopApi {
   setProjectCollapsed(id: string, collapsed: boolean): Promise<Project>;
   deleteProject(id: string): Promise<void>;
   createDeliveryProject(name: string): Promise<DeliveryTaskProject>;
+  deliverySchedules: DeliverySchedulesApi;
+  onScheduledDeliverySession(listener: (session: Session) => void): () => void;
   setDeliveryProjectCollapsed(id: string, collapsed: boolean): Promise<DeliveryTaskProject>;
   bindSessionDeliveryProject(id: string, deliveryProjectId: string): Promise<Session>;
   createSession(input: { workMode?: WorkMode; workspaceId?: string; projectId?: string; deliveryProjectId?: string; jiraIssueKey?: string; jiraProjectKey?: string; baseBranch?: string; runtimeKind?: RuntimeKind; delegationMode?: AgentDelegationMode; pluginIds?: string[]; alias?: string } | string, jiraIssueKey?: string, jiraProjectKey?: string, baseBranch?: string): Promise<Session>;

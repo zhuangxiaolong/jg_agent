@@ -27,6 +27,7 @@ import { SessionRow } from './SessionRow';
 import { AgentTasksPanel } from './AgentTasksPanel';
 import { TaskWorkbench } from './TaskWorkbench';
 import { DeliveryTaskWorkbench } from './DeliveryTaskWorkbench';
+import { DeliverySchedulesPage } from './DeliverySchedulesPage';
 import { IterationWorkbench } from './IterationWorkbench';
 import { agentTasksToReveal } from './agent-task-state';
 import { useSessionAgentTasks } from './use-session-agent-tasks';
@@ -173,7 +174,13 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const visibleSessionIds = useRef(new Set<string>());
   const [projectId, setProjectId] = useState('');
   const [jiraLocalProjectId, setJiraLocalProjectId] = useState('');
-  const [sessionId, setSessionId] = useState('');
+  const [sessionId, selectSessionId] = useState('');
+  const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const showSchedules = mode === 'delivery' && schedulesOpen && !sessionId;
+  function setSessionId(id: string) {
+    if (id) setSchedulesOpen(false);
+    selectSessionId(id);
+  }
   const [events, setEvents] = useState<Record<string, AgentEvent[]>>({});
   const [statuses, setStatuses] = useState<Record<string, SessionStatus>>({});
   const [diffs, setDiffs] = useState<FileDiff[]>([]);
@@ -382,6 +389,14 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     const next = await loadModeSnapshot(mode);
     setData(next);
     return next;
+  }
+  async function openScheduledSession(id: string) {
+    const next = await refresh();
+    const target = next.sessions.find(item => item.id === id);
+    if (!target) throw new Error('执行会话已删除');
+    readSession(id);
+    setProjectId(target.deliveryProjectId ?? '');
+    setSessionId(id);
   }
   function loadModeSnapshot(targetMode: WorkMode): Promise<Bootstrap> {
     const active = modeBootstrapRequests.current[targetMode];
@@ -909,6 +924,12 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
       if (!visibleSessionIds.current.has(updated.id)) return;
       setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === updated.id ? { ...item, title: updated.title, titleSource: updated.titleSource } : item) } : current);
     });
+    const offScheduledSession = api.onScheduledDeliverySession?.(created => {
+      if (!alive || mode !== 'delivery') return;
+      visibleSessionIds.current.add(created.id);
+      setData(current => current?.mode === 'delivery' && !current.sessions.some(item => item.id === created.id)
+        ? { ...current, sessions: [created, ...current.sessions] } : current);
+    });
     const offReadAccess = api.onSessionReadAccessChanged?.(updated => {
       if (!alive) return;
       if (!visibleSessionIds.current.has(updated.id)) return;
@@ -924,7 +945,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
       alive = false;
       pendingEvents = [];
       if (frame !== undefined) window.cancelAnimationFrame(frame);
-      off(); offTitle(); offReadAccess?.(); offRuntime?.(); offUpdate();
+      off(); offTitle(); offScheduledSession?.(); offReadAccess?.(); offRuntime?.(); offUpdate();
     };
   }, [api, mode]);
 
@@ -1079,6 +1100,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
       if (transitionMs) await new Promise(resolve => window.setTimeout(resolve, transitionMs));
       if (sequence !== modeSwitchSequence.current) return;
       applyModeSnapshot(snapshot, next);
+      setSchedulesOpen(false);
       setInspector(next === 'delivery' ? 'agents' : 'jira');
       onModeChange(next);
       if (transitionMs) await new Promise(resolve => window.requestAnimationFrame(() => resolve(undefined)));
@@ -1394,7 +1416,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     <aside id="project-sidebar" className="sidebar" aria-label="项目和会话" hidden={!layout.leftVisible} inert={showSettings} aria-hidden={showSettings || undefined}>
        <div className="brand"><Mark /><div><strong>精工Agent</strong><span>{mode === 'delivery' ? '交付助手' : '研发助手'}</span></div><span className="version">v{data?.settings.appVersion || "…"}</span></div>
         <div className="work-mode-switch" role="group" aria-label="工作模式"><button type="button" className={mode === 'delivery' ? 'active' : ''} aria-pressed={mode === 'delivery'} onClick={() => switchWorkMode('delivery')}>交付模式</button><button type="button" className={mode === 'development' ? 'active' : ''} aria-pressed={mode === 'development'} onClick={() => switchWorkMode('development')}>开发模式</button></div>
-        <div className="sidebar-section top-nav"><button ref={newSessionButtonRef} className="nav-item" disabled={!data || !!busy} onContextMenu={(event: ReactMouseEvent<HTMLButtonElement>) => { event.preventDefault(); event.stopPropagation(); setNewSessionMenu({ x: event.clientX, y: event.clientY }); }} onClick={() => { setSessionSettingsOpen(false); openCreateSession(); }} title="新建会话 (Ctrl+N)" aria-keyshortcuts="Control+N"><Icon name="plus" />新建会话</button><button type="button" className={`nav-item ${!session ? 'active' : ''}`} disabled={!data || !!busy} onClick={() => { setSessionSettingsOpen(false); setSessionId(''); }}><Icon name="layers" />{mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</button></div>
+        <div className="sidebar-section top-nav"><button ref={newSessionButtonRef} className="nav-item" disabled={!data || !!busy} onContextMenu={(event: ReactMouseEvent<HTMLButtonElement>) => { event.preventDefault(); event.stopPropagation(); setNewSessionMenu({ x: event.clientX, y: event.clientY }); }} onClick={() => { setSessionSettingsOpen(false); openCreateSession(); }} title="新建会话 (Ctrl+N)" aria-keyshortcuts="Control+N"><Icon name="plus" />新建会话</button><button type="button" className={`nav-item ${!session && !showSchedules ? 'active' : ''}`} disabled={!data || !!busy} onClick={() => { setSessionSettingsOpen(false); setSchedulesOpen(false); setSessionId(''); }}><Icon name="layers" />{mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</button>{mode === 'delivery' && <button type="button" className={`nav-item ${showSchedules ? 'active' : ''}`} aria-current={showSchedules ? 'page' : undefined} disabled={!data || !!busy} onClick={() => { setSessionSettingsOpen(false); setSessionId(''); setSchedulesOpen(true); }}><Icon name="clock" />定时任务</button>}</div>
       {newSessionMenu && <div ref={newSessionMenuRef} className="new-session-menu" role="menu" aria-label="新建会话方式" style={{ left: newSessionMenu.x, top: newSessionMenu.y }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}><button type="button" role="menuitem" disabled={!data || !!busy} onClick={openIndependentSession}><Icon name="chat" />新建独立会话</button>{projectId && <button type="button" role="menuitem" disabled={!data || !!busy} onClick={() => { setNewSessionMenu(null); openCreateSession(projectId); }}><Icon name="folder" />新建项目会话</button>}</div>}
       <div className="project-list">
         <div className="sidebar-section projects-heading"><span>{mode === 'delivery' ? '交付项目' : '本地项目'}</span><button className="icon-button" onClick={() => { if (mode === 'delivery') openDeliveryProjectDialog(); else void addProject(); }} disabled={!!busy} title={mode === 'delivery' ? '新建交付项目' : '添加 Git 项目'} aria-label={mode === 'delivery' ? '新建交付项目' : '添加 Git 项目'}><Icon name="plus" /></button></div>
@@ -1413,13 +1435,13 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
 
     <div className="workspace" inert={showSettings} aria-hidden={showSettings || undefined}>
       <header className="workspace-header">
-        <div className="breadcrumbs"><strong>{session ? mode === 'delivery' ? deliveryProject?.name || '未归属交付项目' : project?.name || '独立会话' : mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</strong>{session && <><Icon name="chevron" /><span className="breadcrumb-session">{sessionTitle}</span></>}</div>
+        <div className="breadcrumbs"><strong>{session ? mode === 'delivery' ? deliveryProject?.name || '未归属交付项目' : project?.name || '独立会话' : showSchedules ? '定时任务' : mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</strong>{session && <><Icon name="chevron" /><span className="breadcrumb-session">{sessionTitle}</span></>}</div>
         <div className="header-actions">{mode === 'development' && <button className={`icon-button ${browserOpen ? 'panel-visible' : ''}`} title="打开会话浏览器" aria-label="打开会话浏览器" aria-controls="browser-panel" aria-expanded={browserOpen} disabled={!session} onClick={() => { if (session) void api.openBrowser(session.id).catch(error => setError(message(error))); }}><Icon name="box" /></button>}<div className="panel-toggles" role="group" aria-label="面板显示"><button className={`icon-button ${layout.leftVisible ? 'panel-visible' : ''}`} aria-label={layout.leftVisible ? '隐藏项目侧栏' : '显示项目侧栏'} title={layout.leftVisible ? '隐藏项目侧栏' : '显示项目侧栏'} aria-controls="project-sidebar" aria-expanded={layout.leftVisible} disabled={!data} onClick={() => changeLayout({ leftVisible: !layoutRef.current.leftVisible })}><Icon name="panel-left" /></button>{(mode === 'development' || mode === 'delivery') && <button className={`icon-button ${layout.rightVisible || browserOpen ? 'panel-visible' : ''}`} aria-label={browserOpen ? '隐藏浏览器面板' : layout.rightVisible ? '隐藏右侧面板' : '显示右侧面板'} title={browserOpen ? '隐藏浏览器面板' : layout.rightVisible ? '隐藏右侧面板' : '显示右侧面板'} aria-controls={browserOpen ? 'browser-panel' : 'right-panel'} aria-expanded={layout.rightVisible || browserOpen} disabled={!data} onClick={() => { if (browserOpen) void closeBrowser(); else changeLayout({ rightVisible: !layoutRef.current.rightVisible }); }}><Icon name="panel-right" /></button>}<button className={`icon-button ${layout.bottomVisible ? 'panel-visible' : ''}`} aria-label={layout.bottomVisible ? '隐藏底部面板' : '显示底部面板'} title={layout.bottomVisible ? '隐藏底部面板' : '显示底部面板'} aria-controls="bottom-panel" aria-expanded={layout.bottomVisible} disabled={!data} onClick={() => changeLayout({ bottomVisible: !layoutRef.current.bottomVisible })}><Icon name="panel-bottom" /></button></div></div>
       </header>
       {(error || notice) && <div className={`banner ${error ? 'error' : 'notice'}`} role={error ? 'alert' : 'status'}><Icon name={error ? 'alert' : 'check'} /><span>{error || notice}</span>{updateAvailableVersion && !updateDownloadedVersion && <button className="secondary-button update-restart" onClick={() => { void api.downloadUpdate().then(status => { if (status.state === 'error') setError(status.message ?? '更新下载失败'); }).catch(reason => setError(message(reason))); }}>下载更新</button>}{updateDownloadedVersion && notice.includes('更新已下载') && <button className="secondary-button update-restart" onClick={() => { void restartToUpdate(); }}>重启并更新</button>}<button className="icon-button" aria-label="关闭提示" onClick={() => { setError(''); setNotice(''); setUpdateAvailableVersion(''); }}><Icon name="close" /></button></div>}
       <div className={`workspace-body ${browserOpen ? 'with-browser' : ''} ${inspector === 'git' ? 'with-git-inspector' : ''} ${inspector === 'jira' ? 'with-jira-inspector' : ''}`}>
         <main id="agent-conversation" className="conversation" tabIndex={-1} aria-label="Agent 会话" style={conversationStyle}>
-          {session ? <>
+          {showSchedules && data ? <DeliverySchedulesPage api={api} projects={data.deliveryProjects ?? []} defaultRuntime={runtimeForSelectedModel(defaultProvider?.models.find(model => model.enabled)?.id ?? '') ?? data.sessions[0]?.runtimeKind ?? 'claude_agent_sdk'} onOpenSession={openScheduledSession} /> : session ? <>
 
             {mode === 'development' && requiresRequirementAdmission(session.jiraIssue) && <RequirementAdmissionPanel admission={session.requirementAdmission} historyHint={session.imported ? '导入会话无准入快照；不会补造历史结论' : '历史任务/尚未执行需求检查'} onRefresh={() => refreshRequirementAdmission()} refreshing={requirementBusy} disabled={running || !!busy || requirementBusy} resolveAvailable={session.requirementAdmission?.status !== 'stale' && session.requirementAdmission?.status !== 'error'} onResolve={(itemId, action, valueText, reason) => resolveRequirementItem(itemId, action, valueText, reason)} />}
             <RunRecoveryPanel api={api} session={session} disabled={running || !!busy} onError={reason => setError(message(reason))} />

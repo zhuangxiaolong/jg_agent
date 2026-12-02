@@ -1,0 +1,190 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import type { Session } from '../../../../packages/domain/src';
+import type { DeliverySchedule, DeliveryScheduleTime, DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
+import type { LocalStore } from '../../../../packages/storage/src';
+import { idSchema, promptSchema, sessionAliasSchema } from './security';
+
+const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '请输入有效的执行时间');
+const inputSchema = z.object({
+  name: sessionAliasSchema.refine(value => !!value, '请输入任务名称'),
+  prompt: promptSchema,
+  deliveryProjectId: idSchema.optional(),
+  runtimeKind: z.enum(['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp']),
+  schedule: z.discriminatedUnion('frequency', [
+    z.object({ frequency: z.literal('once'), dateTime: z.string().regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/, '请选择执行日期和时间') }).strict(),
+    z.object({ frequency: z.literal('daily'), time: timeSchema }).strict(),
+    z.object({ frequency: z.literal('weekly'), time: timeSchema, weekday: z.number().int().min(0).max(6) }).strict(),
+  ]),
+}).strict();
+
+export function nextDeliveryRun(schedule: DeliveryScheduleTime, now: Date): string | undefined {
+  if (schedule.frequency === 'once') {
+    const at = new Date(schedule.dateTime);
+    if (!Number.isFinite(at.getTime())) return undefined;
+    const roundTrip = new Date(at.getTime() - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+    return roundTrip === schedule.dateTime && at > now ? at.toISOString() : undefined;
+  }
+  const [hours, minutes] = schedule.time.split(':').map(Number);
+  const offset = schedule.frequency === 'daily' ? 0 : (schedule.weekday - now.getDay() + 7) % 7;
+  const next = new Date(now);
+  next.setDate(now.getDate() + offset);
+  next.setHours(hours, minutes, 0, 0);
+  if (next <= now) {
+    next.setDate(next.getDate() + (schedule.frequency === 'daily' ? 1 : 7));
+    next.setHours(hours, minutes, 0, 0);
+  }
+  return next.toISOString();
+}
+
+interface Dependencies {
+  store: Pick<LocalStore, 'listDeliverySchedules' | 'saveDeliverySchedules' | 'listDeliveryTaskProjects' | 'getSession'>;
+  handle: (channel: string, fn: (...args: any[]) => unknown) => void;
+  createSession: (task: DeliverySchedule) => Promise<Session>;
+  sendTurn: (sessionId: string, prompt: string) => Promise<unknown>;
+  canStart: () => boolean;
+  isSessionRunning: (sessionId: string) => boolean;
+  onSessionCreated: (session: Session) => void;
+  onChanged: () => void;
+  assertCleanText: (value: string) => void;
+  clean: (value: string) => string;
+}
+
+export class DeliverySchedules {
+  private readonly starting = new Set<string>();
+  private timer?: ReturnType<typeof setInterval>;
+  private stopped = false;
+
+  constructor(private readonly deps: Dependencies) {
+    const { handle, store } = deps;
+    handle('delivery-schedule:list', () => store.listDeliverySchedules().map(task => this.view(task)));
+    handle('delivery-schedule:save', (value: unknown, idValue: unknown) => this.save(value, idValue));
+    handle('delivery-schedule:enable', (idValue: unknown, enabledValue: unknown) => {
+      const task = this.get(idValue);
+      const enabled = z.boolean().parse(enabledValue);
+      if (task.enabled === enabled) return;
+      const nextRunAt = enabled ? nextDeliveryRun(task.schedule, new Date()) : undefined;
+      if (enabled && !nextRunAt) throw new Error('请编辑任务并选择将来的执行时间');
+      this.update({ ...task, enabled, nextRunAt });
+    });
+    handle('delivery-schedule:remove', (idValue: unknown) => {
+      const task = this.get(idValue);
+      if (this.active(task)) throw new Error('请等待当前执行结束后再删除定时任务');
+      store.saveDeliverySchedules(store.listDeliverySchedules().filter(item => item.id !== task.id));
+      deps.onChanged();
+    });
+    handle('delivery-schedule:run', (idValue: unknown) => {
+      const task = this.get(idValue);
+      if (this.active(task)) throw new Error('此任务仍在运行，请等待当前执行结束');
+      if (!deps.canStart()) throw new Error('暂时无法创建会话，请稍后重试');
+      this.launch(task, new Date(), false);
+    });
+  }
+
+  start(): void {
+    if (this.timer || this.stopped) return;
+    this.timer = setInterval(() => this.tick(), 5_000);
+    this.tick();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    clearInterval(this.timer);
+  }
+
+  private tick(): void {
+    if (this.stopped || !this.deps.canStart()) return;
+    try {
+      const now = new Date();
+      const task = this.deps.store.listDeliverySchedules().find(item =>
+        item.enabled && item.nextRunAt && Date.parse(item.nextRunAt) <= now.getTime() && !this.active(item));
+      if (task) this.launch(task, now, true);
+    } catch (error) {
+      console.warn('[delivery-schedule]', this.errorMessage(error));
+    }
+  }
+
+  private get(value: unknown): DeliverySchedule {
+    const id = z.string().uuid().parse(value);
+    const task = this.deps.store.listDeliverySchedules().find(item => item.id === id);
+    if (!task) throw new Error('定时任务不存在');
+    return task;
+  }
+
+  private save(value: unknown, idValue: unknown): void {
+    const input = inputSchema.parse(value);
+    const existing = idValue === undefined ? undefined : this.get(idValue);
+    this.deps.assertCleanText(input.name);
+    this.deps.assertCleanText(input.prompt);
+    if (input.deliveryProjectId && !this.deps.store.listDeliveryTaskProjects().some(item => item.id === input.deliveryProjectId)) {
+      throw new Error('交付项目不存在');
+    }
+    const scheduleChanged = !existing || JSON.stringify(existing.schedule) !== JSON.stringify(input.schedule);
+    const upcoming = scheduleChanged ? nextDeliveryRun(input.schedule, new Date()) : existing?.nextRunAt;
+    if (scheduleChanged && !upcoming) throw new Error('请选择有效且尚未到达的执行时间');
+    const enabled = existing?.enabled ?? true;
+    this.update({
+      ...existing, ...input, id: existing?.id ?? randomUUID(), enabled, deliveryProjectId: input.deliveryProjectId,
+      nextRunAt: enabled ? upcoming : undefined,
+    });
+  }
+
+  private update(task: DeliverySchedule): void {
+    const { store, onChanged } = this.deps;
+    const tasks = store.listDeliverySchedules();
+    const index = tasks.findIndex(item => item.id === task.id);
+    if (index === -1) tasks.unshift(task);
+    else tasks[index] = task;
+    store.saveDeliverySchedules(tasks);
+    onChanged();
+  }
+
+  private active(task: DeliverySchedule): boolean {
+    return this.starting.has(task.id) || !!(task.lastRun?.sessionId && this.deps.isSessionRunning(task.lastRun.sessionId));
+  }
+
+  private view(task: DeliverySchedule): DeliveryScheduleView {
+    if (!task.lastRun) return task;
+    const session = task.lastRun.sessionId ? this.deps.store.getSession(task.lastRun.sessionId) : undefined;
+    const runStatus = task.lastRun.error ? 'failed' : this.starting.has(task.id) && (!session || session.status === 'idle')
+      ? 'starting' : session && session.status !== 'idle' ? session.status : 'interrupted';
+    return { ...task, runStatus, resultSessionId: session?.id };
+  }
+
+  private launch(task: DeliverySchedule, now: Date, scheduled: boolean): void {
+    // 先保存本次领取时间与下次执行时间，避免重启后重复提交同一轮任务。
+    const nextRunAt = scheduled
+      ? task.schedule.frequency === 'once' ? undefined : nextDeliveryRun(task.schedule, now)
+      : task.nextRunAt;
+    this.starting.add(task.id);
+    try {
+      this.update({ ...task, nextRunAt, enabled: scheduled ? !!nextRunAt : task.enabled, lastRun: { startedAt: now.toISOString() } });
+    } catch (error) {
+      this.starting.delete(task.id);
+      throw error;
+    }
+    void this.dispatch(task).catch(error => console.warn('[delivery-schedule]', this.errorMessage(error)));
+  }
+
+  private async dispatch(task: DeliverySchedule): Promise<void> {
+    try {
+      const session = await this.deps.createSession(task);
+      if (this.stopped) return;
+      const current = this.get(task.id);
+      this.update({ ...current, lastRun: { ...current.lastRun!, sessionId: session.id } });
+      this.deps.onSessionCreated(session);
+      await this.deps.sendTurn(session.id, task.prompt);
+    } catch (error) {
+      if (this.stopped) return;
+      const current = this.get(task.id);
+      this.update({ ...current, lastRun: { ...current.lastRun!, error: this.errorMessage(error) } });
+    } finally {
+      this.starting.delete(task.id);
+      if (!this.stopped) this.deps.onChanged();
+    }
+  }
+
+  private errorMessage(error: unknown): string {
+    return this.deps.clean(error instanceof Error ? error.message : String(error)).slice(0, 500);
+  }
+}

@@ -2,6 +2,7 @@ import { DatabaseSync, type SQLInputValue as SqlValue } from 'node:sqlite';
 import { applyTaskLifecycleTransition, assertTaskGraph, assertTaskSafeMetadata, executionStatusOf, legacyTaskStatus, reconcileTaskStates, taskContentHash, taskDependenciesSatisfied, validateTaskContract, validateTaskEvidence, verifyTaskLifecycleEventChain } from '../../agent-orchestrator/src';
 import type { TaskAuditAppend, TaskAuditSnapshot, TaskContract, TaskContractRecord, TaskEvidenceRecord, TaskLifecycleEvent, TaskLifecycleTransition, VerificationExecutionRecord } from '../../domain/src/engineering';
 import type { LearningCandidate, LearningFeedback } from '../../domain/src/learning';
+import type { DeliverySchedule } from '../../domain/src/delivery-schedules';
 import { constants, copyFileSync, existsSync, mkdirSync, openSync, readSync, closeSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1088,6 +1089,14 @@ export class LocalStore {
   listProjects(): Project[] { return this.rows<Project>('SELECT value FROM projects ORDER BY rowid'); }
 
   listDeliveryTaskProjects(): DeliveryTaskProject[] { return this.rows<DeliveryTaskProject>('SELECT value FROM work_delivery_projects ORDER BY rowid'); }
+
+  listDeliverySchedules(): DeliverySchedule[] {
+    return this.rows<DeliverySchedule[]>('SELECT value FROM settings WHERE key = ?', ['delivery-schedules'])[0] ?? [];
+  }
+
+  saveDeliverySchedules(schedules: DeliverySchedule[]): void {
+    this.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['delivery-schedules', JSON.stringify(schedules)]));
+  }
 
   createDeliveryTaskProject(name: string): DeliveryTaskProject {
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 100 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('交付项目名称必须为1至100字，且不能包含控制字符');

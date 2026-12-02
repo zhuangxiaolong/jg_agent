@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { Session } from '../packages/domain/src';
+import type { DeliverySchedule, DeliveryScheduleView } from '../packages/domain/src/delivery-schedules';
+import { DeliverySchedules, nextDeliveryRun } from '../apps/desktop/src/main/delivery-schedules';
+
+test('按本机日历计算下一次执行，拒绝无效的一次性日期', () => {
+  const now = new Date(2026, 11, 2, 9, 0);
+  assert.equal(nextDeliveryRun({ frequency: 'once', dateTime: '2026-12-02T10:00' }, now), new Date(2026, 11, 2, 10).toISOString());
+  assert.equal(nextDeliveryRun({ frequency: 'once', dateTime: '2026-11-31T09:00' }, now), undefined);
+  assert.equal(nextDeliveryRun({ frequency: 'daily', time: '09:00' }, now), new Date(2026, 11, 3, 9).toISOString());
+  assert.equal(nextDeliveryRun({ frequency: 'weekly', weekday: 3, time: '09:00' }, now), new Date(2026, 11, 9, 9).toISOString());
+});
+
+test('到点领取一次性任务后立即写入执行进度，同一任务不会重复启动', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: new Date(2026, 11, 2, 8, 59, 55) });
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  let tasks: DeliverySchedule[] = [];
+  let session: Session | undefined;
+  let createdSessionId = '';
+  let finish: (() => void) | undefined;
+  const dispatched: string[] = [];
+  const scheduler = new DeliverySchedules({
+    handle: (channel, fn) => handlers.set(channel, fn),
+    store: {
+      listDeliverySchedules: () => structuredClone(tasks),
+      saveDeliverySchedules: next => { tasks = structuredClone(next); },
+      listDeliveryTaskProjects: () => [],
+      getSession: id => session?.id === id ? session : undefined,
+    },
+    createSession: async task => {
+      assert.equal(tasks[0].enabled, false);
+      assert.equal(tasks[0].nextRunAt, undefined);
+      session = { id: 'session-1', workMode: 'delivery', title: task.name, status: 'idle', workspacePath: '', model: '', createdAt: new Date().toISOString() };
+      createdSessionId = session.id;
+      return session;
+    },
+    sendTurn: (_id, prompt) => new Promise<void>(resolve => { dispatched.push(prompt); finish = resolve; }),
+    canStart: () => true,
+    isSessionRunning: () => false,
+    onSessionCreated: () => {},
+    onChanged: () => {},
+    assertCleanText: () => {},
+    clean: value => value,
+  });
+  try {
+    handlers.get('delivery-schedule:save')!({
+      name: '到点执行', prompt: '汇总交付进展', runtimeKind: 'codex',
+      schedule: { frequency: 'once', dateTime: '2026-12-02T09:00' },
+    });
+    scheduler.start();
+    assert.equal(JSON.stringify(tasks[0].lastRun), undefined);
+    t.mock.timers.tick(5000);
+    await Promise.resolve();
+    assert.deepEqual(dispatched, ['汇总交付进展']);
+    assert.equal(tasks[0].lastRun?.sessionId, createdSessionId);
+    assert.throws(() => handlers.get('delivery-schedule:run')!(tasks[0].id), /仍在运行/);
+    t.mock.timers.tick(15_000);
+    assert.equal(dispatched.length, 1);
+
+    if (session) session.status = 'completed';
+    finish!();
+    await Promise.resolve();
+    const [result] = handlers.get('delivery-schedule:list')!() as DeliveryScheduleView[];
+    assert.equal(result.runStatus, 'completed');
+    assert.equal(result.resultSessionId, createdSessionId);
+  } finally {
+    scheduler.stop();
+  }
+});

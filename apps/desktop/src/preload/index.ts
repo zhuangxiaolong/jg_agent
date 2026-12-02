@@ -177,6 +177,23 @@ const api: DesktopApi = {
   setProjectCollapsed: (id, collapsed) => invoke('project:collapse', id, collapsed),
   deleteProject: id => invoke('project:delete', id),
   createDeliveryProject: name => invoke('delivery-project:create', name),
+  deliverySchedules: {
+    list: () => invoke('delivery-schedule:list'),
+    save: (input, id) => invoke('delivery-schedule:save', input, id),
+    setEnabled: (id, enabled) => invoke('delivery-schedule:enable', id, enabled),
+    remove: id => invoke('delivery-schedule:remove', id),
+    runNow: id => invoke('delivery-schedule:run', id),
+    onChanged: listener => {
+      const callback = () => listener();
+      ipcRenderer.on('delivery-schedule:changed', callback);
+      return () => { ipcRenderer.removeListener('delivery-schedule:changed', callback); };
+    },
+  },
+  onScheduledDeliverySession: listener => {
+    const callback = (_event: unknown, session: Parameters<typeof listener>[0]) => listener(session);
+    ipcRenderer.on('delivery-schedule:session-created', callback);
+    return () => { ipcRenderer.removeListener('delivery-schedule:session-created', callback); };
+  },
   setDeliveryProjectCollapsed: (id, collapsed) => invoke('delivery-project:collapse', id, collapsed),
   createSession: (input, jiraIssueKey, jiraProjectKey, baseBranch) => invoke('session:create', typeof input === 'string'
     ? { projectId: input, jiraIssueKey, jiraProjectKey, baseBranch }
