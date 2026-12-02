@@ -33,11 +33,7 @@ export interface DocumentTextReadOptions {
   purpose?: 'conversation-attachment';
 }
 
-export class OfficeArchiveSizeError extends Error {
-  constructor() {
-    super('Office 文档解压容量超过限制，请拆分文档。');
-  }
-}
+export class DocumentExtractionLimitError extends Error {}
 
 function decodeUtf8(bytes: Uint8Array): string {
   try {
@@ -91,7 +87,7 @@ function readOfficeArchive(bytes: Uint8Array, limits: DocumentLimits): OfficeArc
       names.add(name);
       total += file.originalSize;
       if (/^word\/media\//i.test(name)) embeddedImageCount += 1;
-      if (file.originalSize > limits.entryBytes || total > limits.archiveBytes || file.originalSize > Math.max(file.size, 1) * 500) throw new OfficeArchiveSizeError();
+      if (file.originalSize > limits.entryBytes || total > limits.archiveBytes || file.originalSize > Math.max(file.size, 1) * 500) throw new DocumentExtractionLimitError('Office 文档解压容量超过限制，请拆分文档。');
       return /\.xml$|\.rels$/i.test(name);
     } });
   } catch (error) {
@@ -104,6 +100,10 @@ function readOfficeArchive(bytes: Uint8Array, limits: DocumentLimits): OfficeArc
 }
 
 function array(value: any): any[] { return value === undefined || value === null ? [] : Array.isArray(value) ? value : [value]; }
+
+function assertExtractedTextLength(length: number, maximum: number): void {
+  if (length > maximum) throw new DocumentExtractionLimitError(`文档提取文本超过 ${maximum} 字符，未导入也未截断；请拆分文档后重试。`);
+}
 
 function paragraphHeadingLevel(nodes: any[], depth = 0): number | undefined {
   if (depth > 50) return undefined;
@@ -143,7 +143,7 @@ function orderedWordText(nodes: any[], limits: DocumentLimits, depth = 0): strin
         if (name === 'p' || name === 'tr') output += '\n';
         else if (name === 'tc') output += '\t';
       }
-      if (output.length > limits.characters) throw new Error(`文档提取文本超过 ${limits.characters} 字符，未导入也未截断；请拆分文档后重试。`);
+      assertExtractedTextLength(output.length, limits.characters);
     }
   }
   return output;
@@ -184,7 +184,8 @@ function extractXlsx(archive: Record<string, Uint8Array>, limits: DocumentLimits
   }
   const strings = archive['xl/sharedStrings.xml'] ? array(parseXml(archive['xl/sharedStrings.xml']).sst?.si).map(textRuns) : [];
   const sheets = array(workbook?.sheets?.sheet);
-  if (!sheets.length || sheets.length > limits.sheets) throw new Error(`XLSX 工作表数量为空或超过 ${limits.sheets}。`);
+  if (!sheets.length) throw new Error('XLSX 工作表数量为空。');
+  if (sheets.length > limits.sheets) throw new DocumentExtractionLimitError(`XLSX 工作表数量超过 ${limits.sheets}。`);
   const sections: string[] = [];
   let totalLength = 0;
   let cellCount = 0;
@@ -202,7 +203,7 @@ function extractXlsx(archive: Record<string, Uint8Array>, limits: DocumentLimits
         if (typeof ref !== 'string' || !/^[A-Z]{1,3}[1-9]\d{0,6}$/.test(ref)) throw new Error('XLSX 单元格坐标无效。');
         if (skipEmptyCells && cell.v === undefined && cell.is === undefined && cell.f === undefined) continue;
         cellCount += 1;
-        if (cellCount > limits.cells) throw new Error(`XLSX 单元格数量超过 ${limits.cells}，请拆分文档。`);
+        if (cellCount > limits.cells) throw new DocumentExtractionLimitError(`XLSX 单元格数量超过 ${limits.cells}，请拆分文档。`);
         let value: string;
         if (cell['@_t'] === 's') {
           const reference = textRuns(cell.v).trim();
@@ -216,13 +217,13 @@ function extractXlsx(archive: Record<string, Uint8Array>, limits: DocumentLimits
         else value = cell.v === undefined ? '' : textRuns(cell.v);
         if (cell.f !== undefined) value = `[公式：${textRuns(cell.f)}；缓存值：${value}]`;
         sectionLength += ref.length + value.length + 2;
-        if (totalLength + sectionLength > limits.characters) throw new Error(`文档提取文本超过 ${limits.characters} 字符，未导入也未截断；请拆分文档后重试。`);
+        assertExtractedTextLength(totalLength + sectionLength, limits.characters);
         values.push(`${ref}\t${value}`);
       }
       if (values.length) lines.push(values.join('\t'));
     }
     totalLength += sectionLength + 2;
-    if (totalLength - 2 > limits.characters) throw new Error(`文档提取文本超过 ${limits.characters} 字符，未导入也未截断；请拆分文档后重试。`);
+    assertExtractedTextLength(totalLength - 2, limits.characters);
     sections.push(lines.join('\n'));
   }
   if (!cellCount && !skipEmptyCells) throw new Error('XLSX 工作簿未包含可导入的单元格。');
@@ -260,7 +261,8 @@ function extractPptx(archive: Record<string, Uint8Array>, limits: DocumentLimits
   const presentation = element(parseXml(archive['ppt/presentation.xml'], false, false), 'presentation');
   const slideList = element(presentation, 'sldIdLst');
   const slideIds = array(element(slideList, 'sldId'));
-  if (!slideIds.length || slideIds.length > limits.sheets) throw new Error(`PPTX 幻灯片数量为空或超过 ${limits.sheets}。`);
+  if (!slideIds.length) throw new Error('PPTX 幻灯片数量为空。');
+  if (slideIds.length > limits.sheets) throw new DocumentExtractionLimitError(`PPTX 幻灯片数量超过 ${limits.sheets}。`);
   const byId = relations('ppt/_rels/presentation.xml.rels');
   const seenIds = new Set<string>(); const seenTargets = new Set<string>(); const seenSlideIds = new Set<string>();
   const slides = slideIds.map(slide => {
@@ -279,7 +281,7 @@ function extractPptx(archive: Record<string, Uint8Array>, limits: DocumentLimits
     const content = orderedWordText(parsed, limits).replace(/\t\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     if (content) sections.push(`[幻灯片：${slideIndex + 1}]\n${content}`);
     totalLength += content.length;
-    if (totalLength > limits.characters) throw new Error(`文档提取文本超过 ${limits.characters} 字符，未导入也未截断；请拆分文档后重试。`);
+    assertExtractedTextLength(totalLength, limits.characters);
     const slideRelations = relations(path.posix.join(path.posix.dirname(name), '_rels', path.posix.basename(name) + '.rels'));
     const notes = [...slideRelations.values()].filter(relation => /\/notesSlide$/.test(relation['@_Type']));
     if (notes.length > 1) throw new Error('PPTX 幻灯片包含重复的备注关系。');
@@ -300,7 +302,7 @@ async function extractPdf(bytes: Uint8Array, limits: DocumentLimits): Promise<st
   let document: any;
   try {
     document = await getDocument({ data: Uint8Array.from(bytes), useSystemFonts: true, isEvalSupported: false, disableFontFace: true, stopAtErrors: true }).promise;
-    if (document.numPages > limits.sheets) throw new Error(`PDF 页数超过 ${limits.sheets}，请拆分文档。`);
+    if (document.numPages > limits.sheets) throw new DocumentExtractionLimitError(`PDF 页数超过 ${limits.sheets}，请拆分文档。`);
     const pages: string[] = [];
     let total = 0;
     for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber += 1) {
@@ -309,7 +311,7 @@ async function extractPdf(bytes: Uint8Array, limits: DocumentLimits): Promise<st
       const line = content.items.filter((item: any) => typeof item.str === 'string').map((item: any) => item.str).join(' ').trim();
       if (line) pages.push(`[第 ${pageNumber} 页]\n${line}`);
       total += line.length;
-      if (total > limits.characters) throw new Error(`文档提取文本超过 ${limits.characters} 字符，未导入也未截断；请拆分文档后重试。`);
+      assertExtractedTextLength(total, limits.characters);
     }
     if (!pages.length) throw new Error('PDF 文档未包含可提取的文字，可能是扫描图片；请先进行 OCR。');
     return pages.join('\n\n');
@@ -345,7 +347,7 @@ async function extractDocumentContent(extension: string, bytes: Uint8Array, limi
 async function readFileSnapshot(filename: string, limits: DocumentLimits): Promise<{ bytes: Buffer; name: string; extension: string }> {
   const original = await lstat(filename);
   if (!original.isFile() || original.isSymbolicLink()) throw new Error('仅允许只读导入普通文件，不支持符号链接。');
-  if (original.size > limits.fileBytes) throw new Error(`文档文件超过 ${limits.fileBytes / 1024 / 1024} MiB，未导入；请拆分后重试。`);
+  if (original.size > limits.fileBytes) throw new DocumentExtractionLimitError(`文档文件超过 ${limits.fileBytes / 1024 / 1024} MiB，未导入；请拆分后重试。`);
   const canonical = await realpath(filename); const handle = await open(canonical, 'r');
   let bytes: Buffer;
   try {
@@ -368,7 +370,7 @@ export async function readDocumentTextFile(filename: string, options: DocumentTe
   const extracted = await extractDocumentContent(snapshot.extension, snapshot.bytes, limits, options.purpose === 'conversation-attachment');
   const content = extracted.content;
   if (!content.trim()) throw new Error('文档未包含可导入的文本。');
-  if (content.length > limits.characters) throw new Error(`文档提取文本超过 ${limits.characters} 字符，未导入也未截断；请拆分文档后重试。`);
+  assertExtractedTextLength(content.length, limits.characters);
   return { name: snapshot.name, extension: snapshot.extension, content, digest: createHash('sha256').update(snapshot.bytes).digest('hex'), size: snapshot.bytes.length, ...(extracted.embeddedImageCount ? { embeddedImageCount: extracted.embeddedImageCount } : {}) };
 }
 

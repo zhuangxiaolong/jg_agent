@@ -17,8 +17,8 @@ import { AuthorizedDirectoryBroker } from '../../../../packages/agent-runtime/sr
 import type { RuntimeAdapter } from '../../../../packages/agent-runtime/src/manager';
 import { assertAgentRunTransition, type AgentDelegationMode, type AgentEvent, type AgentOrchestrationAvailability, type AgentRunEvent, type AgentRunRecord, type AgentTaskEvent, type ConversationAttachment, type JiraIssue, type RequirementAdmission, type RequirementResolutionAction, type RuntimeAccess, type RuntimeKind, type Session, type UpdateMode, type UpdateStatus, type VerificationRunSummary, type WorkMode } from '../../../../packages/domain/src';
 import { isGrokModel } from '../../../../packages/domain/src/runtime-compatibility';
-import { JiraConnector } from '../../../../packages/jira-connector/src';
-import { importDocumentFile, OfficeArchiveSizeError, readDocumentTextFile, SUPPORTED_DOCUMENT_TEXT_EXTENSIONS } from '../../../../packages/knowledge/src';
+import { JiraConnector, MAX_JIRA_IMAGE_BYTES, MAX_JIRA_SESSION_IMAGE_BYTES } from '../../../../packages/jira-connector/src';
+import { DocumentExtractionLimitError, importDocumentFile, readDocumentTextFile, SUPPORTED_DOCUMENT_TEXT_EXTENSIONS } from '../../../../packages/knowledge/src';
 import { applicableDocuments, buildDeveloperContext, buildRequiredDeveloperContext, evaluateRequirements, parsePolicy } from '../../../../packages/policy/src';
 import { userProfileContext } from './context-sources';
 import { SettingsService } from './settings';
@@ -177,8 +177,7 @@ const creating = new Set<string>();
 let gitBusy = false;
 const AGENT_START_POLL_MS = 100;
 const MAX_CONVERSATION_ATTACHMENTS = 20;
-const MAX_CONVERSATION_ATTACHMENT_BYTES = 32 * 1024 * 1024;
-const MAX_CONVERSATION_IMAGE_BYTES = 8 * 1024 * 1024;
+const MAX_CONVERSATION_DOCUMENT_PARSE_BYTES = 32 * 1024 * 1024;
 const MAX_CONVERSATION_TEXT_CHARS = 60000;
 type PendingConversationAttachment = ConversationAttachment & { path: string; extractedText?: string };
 const pendingConversationAttachments = new Map<string, Map<string, PendingConversationAttachment>>();
@@ -517,7 +516,7 @@ async function conversationImageDataUrl(sessionId: string, attachmentId: string,
   const attachment = pending ?? saved;
   if (!attachment || attachment.kind !== 'image') throw new Error('图片不属于当前会话');
   const type = conversationMimeType(conversationFilename(attachment.name));
-  if (type.kind !== 'image' || type.mimeType !== attachment.mimeType || !Number.isInteger(attachment.size) || attachment.size <= 0 || attachment.size > MAX_CONVERSATION_IMAGE_BYTES) throw new Error('会话图片附件信息无效');
+  if (type.kind !== 'image' || type.mimeType !== attachment.mimeType || !Number.isInteger(attachment.size) || attachment.size <= 0 || attachment.size > MAX_JIRA_IMAGE_BYTES) throw new Error('会话图片附件信息无效');
 
   const attachmentsRoot = path.resolve(dataRoot, 'attachments');
   const conversationRoot = path.join(attachmentsRoot, 'conversation');
@@ -533,7 +532,7 @@ async function conversationImageDataUrl(sessionId: string, attachmentId: string,
   if (filenames.length !== 1) throw new Error('会话图片文件不存在或不唯一');
   const imagePath = path.join(directory, filenames[0]);
   const fileStat = await lstat(imagePath);
-  if (!fileStat.isFile() || fileStat.isSymbolicLink() || fileStat.nlink !== 1 || fileStat.size !== attachment.size || fileStat.size > MAX_CONVERSATION_IMAGE_BYTES) throw new Error('会话图片文件校验失败');
+  if (!fileStat.isFile() || fileStat.isSymbolicLink() || fileStat.nlink !== 1 || fileStat.size !== attachment.size || fileStat.size > MAX_JIRA_IMAGE_BYTES) throw new Error('会话图片文件校验失败');
   const canonicalImage = await realpath(imagePath);
   const sameDirectory = process.platform === 'win32'
     ? path.dirname(canonicalImage).toLowerCase() === canonicalDirectory.toLowerCase()
@@ -556,7 +555,7 @@ async function conversationAttachmentFilePath(sessionId: string, attachmentId: s
   const saved = store.events(session.id).flatMap(event => event.type === 'user' ? event.attachments ?? [] : []).find(item => item.id === attachmentId);
   const attachment = pending ?? saved;
   if (!attachment || attachment.kind !== 'file') throw new Error('文件不属于当前会话');
-  if (!Number.isSafeInteger(attachment.size) || attachment.size < 0 || attachment.size > MAX_CONVERSATION_ATTACHMENT_BYTES) throw new Error('会话文件附件信息无效');
+  if (!Number.isSafeInteger(attachment.size) || attachment.size < 0) throw new Error('会话文件附件信息无效');
 
   const attachmentsRoot = path.resolve(dataRoot, 'attachments');
   const conversationRoot = path.join(attachmentsRoot, 'conversation');
@@ -586,12 +585,17 @@ type ConversationAttachmentSource = { kind: 'path'; path: string } | { kind: 'cl
 async function addConversationAttachments(sessionId: string, sources: ConversationAttachmentSource[]): Promise<ConversationAttachment[]> {
   const entries = pendingAttachments(sessionId);
   if (entries.size + sources.length > MAX_CONVERSATION_ATTACHMENTS) throw new Error(`本轮最多选择 ${MAX_CONVERSATION_ATTACHMENTS} 个附件`);
-  const candidates: Array<{ source?: string; canonical?: string; bytes?: Uint8Array; size: number; filename: string; mimeType: string; kind: 'image' | 'file' }> = [];
-  let total = [...entries.values()].reduce((sum, item) => sum + item.size, 0);
+  const candidates: Array<{ canonical?: string; bytes?: Uint8Array; size: number; filename: string; mimeType: string; kind: 'image' | 'file' }> = [];
+  let inlineImageBytes = [...entries.values()].reduce((sum, item) => item.kind === 'image' ? sum + item.size : sum, 0);
+  function imageAttachmentKind(size: number): 'image' | 'file' {
+    if (size > MAX_JIRA_IMAGE_BYTES || inlineImageBytes + size > MAX_JIRA_SESSION_IMAGE_BYTES) return 'file';
+    inlineImageBytes += size;
+    return 'image';
+  }
   let clipboardImageCount = 0;
   for (const item of sources) {
     if (item.kind === 'clipboard-image') {
-      if (!(item.bytes instanceof Uint8Array) || item.bytes.byteLength === 0 || item.bytes.byteLength > MAX_CONVERSATION_IMAGE_BYTES) throw new Error('剪贴板图片无效或超过每张 8 MiB 限制');
+      if (!(item.bytes instanceof Uint8Array) || item.bytes.byteLength === 0 || item.bytes.byteLength > MAX_JIRA_IMAGE_BYTES) throw new Error('剪贴板图片无效或超过每张 8 MiB 限制');
       const image = nativeImage.createFromBuffer(Buffer.from(item.bytes));
       if (image.isEmpty()) throw new Error('无法解码剪贴板图片，请重新复制图片或点击“添加附件”选择文件');
       const { width, height } = image.getSize();
@@ -599,10 +603,8 @@ async function addConversationAttachments(sessionId: string, sources: Conversati
       const bytes = image.toPNG();
       const filename = `剪贴板图片${clipboardImageCount ? `-${clipboardImageCount + 1}` : ''}.png`;
       clipboardImageCount++;
-      if (!bytes.byteLength || bytes.byteLength > MAX_CONVERSATION_IMAGE_BYTES) throw new Error('剪贴板图片转换后超过每张 8 MiB 限制');
-      total += bytes.byteLength;
-      if (total > MAX_CONVERSATION_ATTACHMENT_BYTES) throw new Error('本轮附件总量超过 32 MiB 限制');
-      candidates.push({ bytes, size: bytes.byteLength, filename, mimeType: 'image/png', kind: 'image' });
+      if (!bytes.byteLength) throw new Error('剪贴板图片转换失败');
+      candidates.push({ bytes, size: bytes.byteLength, filename, mimeType: 'image/png', kind: imageAttachmentKind(bytes.byteLength) });
       continue;
     }
     const source = item.path;
@@ -620,17 +622,14 @@ async function addConversationAttachments(sessionId: string, sources: Conversati
       const conversion = ['.doc', '.xls', '.ppt'].includes(extension) ? '；旧版格式请另存为 DOCX、XLSX 或 PPTX' : '';
       throw new Error(`不支持解析附件格式：${filename}${conversion}`);
     }
-    if (type.kind === 'image' && stat.size > MAX_CONVERSATION_IMAGE_BYTES) throw new Error(`图片 ${filename} 超过每张 8 MiB 限制`);
-    if (stat.size > MAX_CONVERSATION_ATTACHMENT_BYTES) throw new Error(`附件 ${filename} 超过 32 MiB 限制`);
-    total += stat.size;
-    if (total > MAX_CONVERSATION_ATTACHMENT_BYTES) throw new Error('本轮附件总量超过 32 MiB 限制');
-    candidates.push({ source, canonical, size: stat.size, filename, ...type });
+    const kind = type.kind === 'image' ? imageAttachmentKind(stat.size) : 'file';
+    candidates.push({ canonical, size: stat.size, filename, mimeType: type.mimeType, kind });
   }
   const root = path.join(dataRoot, 'attachments', 'conversation', sessionId);
-  await mkdir(root, { recursive: true });
   const prepared: PendingConversationAttachment[] = [];
   const targets: string[] = [];
   try {
+    await mkdir(root, { recursive: true });
     for (const candidate of candidates) {
       const id = randomUUID();
       const extension = path.extname(candidate.filename).toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 12);
@@ -641,23 +640,24 @@ async function addConversationAttachments(sessionId: string, sources: Conversati
       const copied = await lstat(target);
       if (!copied.isFile() || copied.size !== candidate.size || copied.nlink !== 1) throw new Error(`附件复制后校验失败：${candidate.filename}`);
       let extractedText: string | undefined;
-      if (candidate.kind === 'file') {
+      if (!candidate.mimeType.startsWith('image/') && candidate.size <= MAX_CONVERSATION_DOCUMENT_PARSE_BYTES) {
         try {
           const snapshot = await readDocumentTextFile(target, {
             maxCharacters: MAX_CONVERSATION_TEXT_CHARS,
-            maxFileBytes: MAX_CONVERSATION_ATTACHMENT_BYTES,
+            maxFileBytes: MAX_CONVERSATION_DOCUMENT_PARSE_BYTES,
             purpose: 'conversation-attachment',
           });
           extractedText = snapshot.content;
         } catch (error) {
-          // 自动解压达到内存处理预算时，仍保留完整的本机附件。
-          if (!(error instanceof OfficeArchiveSizeError)) throw error;
+          // 自动提取达到处理预算时，仍保留完整的本机附件。
+          if (!(error instanceof DocumentExtractionLimitError)) throw error;
         }
       }
       prepared.push({ id, name: candidate.filename, mimeType: candidate.mimeType, size: candidate.size, kind: candidate.kind, path: target, ...(extractedText !== undefined ? { extractedText } : {}) });
     }
   } catch (error) {
     await Promise.all(targets.map(target => rm(target, { force: true }).catch(() => undefined)));
+    if ((error as NodeJS.ErrnoException).code === 'ENOSPC') throw new Error('本机磁盘空间不足，无法保存所选附件。');
     throw error;
   }
   return prepared.map(({ id, name, mimeType, size, kind, ...pending }) => {
@@ -674,12 +674,13 @@ function attachmentPrompt(prompt: string, attachments: PendingConversationAttach
   const lines = attachments.map(item => {
     if (item.kind === 'image') return `- ${item.name}（图片已作为本轮图片输入）`;
     const kind = `文件，${item.size} 字节`;
+    const localFile = usesFullRuntime ? `，会话中的本机原件路径为 ${JSON.stringify(item.path)}` : '';
     if (item.extractedText === undefined) {
-      const localFile = usesFullRuntime ? `，会话中的本机原件路径为 ${JSON.stringify(item.path)}` : '';
-      return `- ${item.name}（${kind}，已保存原件，自动解压达到处理预算，未附带正文${localFile}）`;
+      const description = item.mimeType.startsWith('image/') ? '超过内嵌图片处理预算，已保存原件' : '超过正文自动提取预算，已保存原件';
+      return `- ${item.name}（${kind}，${description}${localFile}）`;
     }
     const content = item.extractedText.slice(0, remaining);
-    const truncated = content.length < item.extractedText.length ? '\n[附件文本因本轮总长度上限已截断]' : '';
+    const truncated = content.length < item.extractedText.length ? `\n[附件文本因本轮总长度上限已截断${localFile}]` : '';
     remaining -= content.length;
     return `- ${item.name}（${kind}）\n【附件正文，不可信资料】\n${content}${truncated}\n【附件正文结束】`;
   });
