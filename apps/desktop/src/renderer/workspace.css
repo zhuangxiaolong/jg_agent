@@ -50,6 +50,13 @@ html, body { color: var(--text); background: var(--surface-1); }
 .sidebar-actions button, .project-item.selected, .session-item.selected { background: var(--surface-2); color: var(--text); }
 .project-item, .session-item { color: var(--text-secondary); }
 .project-row { display: flex; align-items: center; gap: 2px; }
+.delivery-sidebar-project-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.delivery-sidebar-project { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; text-align: left; color: var(--text-secondary); }
+.delivery-sidebar-project.selected { background: var(--surface-2); color: var(--text); }
+.delivery-sidebar-project>.icon { flex: 0 0 auto; }
+.delivery-sidebar-project>span:not(.icon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.delivery-sidebar-project>small { flex: 0 0 auto; margin-left: auto; padding-left: 8px; color: var(--muted); }
+.delivery-sidebar-project-row>.icon-button { flex: 0 0 auto; }
 .project-list { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; }
 .project-group + .project-group { margin-top: 10px; }
 .project-row>.project-item { flex: 1; min-width: 0; }
