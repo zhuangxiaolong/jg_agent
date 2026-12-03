@@ -43,6 +43,36 @@ async function launch() {
   await expect(page.locator('.top-nav').getByRole('button', { name: '新建会话', exact: true })).toBeEnabled({ timeout: 30000 });
   return page;
 }
+async function checkDeliveryMemorySettings(page) {
+  const settingsButton = page.getByRole('button', { name: '全局设置', exact: true });
+  const closeButton = page.getByRole('button', { name: '关闭设置', exact: true });
+  const memoryTab = page.getByRole('navigation', { name: '设置分类' }).getByRole('button', { name: '记忆', exact: true });
+  const memoryPanel = page.getByRole('region', { name: '记忆管理' });
+  const options = ['自动学习', '全局记忆注入', '项目上下文注入', '自动读取 Codex 记忆']
+    .map(name => memoryPanel.getByRole('checkbox', { name, exact: true }));
+  await page.getByRole('button', { name: '交付模式', exact: true }).click();
+  await settingsButton.click();
+  await memoryTab.click();
+  for (const option of options) {
+    await expect(option).toBeChecked();
+    await option.click();
+    await expect(option).toBeEnabled();
+    await expect(option).not.toBeChecked();
+  }
+  await closeButton.click();
+  await settingsButton.click();
+  await memoryTab.click();
+  for (const option of options) {
+    await expect(option).not.toBeChecked();
+    await option.click();
+    await expect(option).toBeEnabled();
+    await expect(option).toBeChecked();
+  }
+  await closeButton.click();
+  await page.getByRole('button', { name: '开发模式', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '研发任务工作台', exact: true })).toBeVisible();
+  checks.push('交付模式的四项本地记忆偏好默认开启，可独立关闭和开启，重新打开设置时正确回显');
+}
 async function checkDeliverySessionBinding(page) {
   await page.getByRole('button', { name: '交付模式', exact: true }).click();
   await page.locator('#project-sidebar').getByRole('button', { name: '新建交付项目', exact: true }).click();
@@ -99,6 +129,7 @@ try {
   await expect(page.getByRole('button', { name: '交付工作台', exact: true })).toHaveCount(0);
   assert.equal(await page.evaluate(() => 'deliveryWorkbench' in window.jinggong), false);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900));
+  await checkDeliveryMemorySettings(page);
   await checkDeliverySessionBinding(page);
   await page.getByRole('button', { name: '现场问题诊断', exact: true }).click();
   await page.locator('.diagnostics-header-actions').getByRole('button', { name: '新建问题', exact: true }).click();
@@ -551,12 +582,13 @@ try {
     await expect(copiedMessage.locator('.message-meta strong')).toHaveText('后端开发专家');
     await expect(copiedMessage.locator('.message-avatar img')).toHaveAttribute('src','assets/experts/mes-wms-backend.png');
     await expect(copiedMessage.locator('.expert-avatar')).toHaveCSS('width', '36px');
-    const expertSummary = page.locator('.expert-session > summary');
-    await expect(expertSummary).toContainText('后端开发专家');
-    await expect(expertSummary).not.toContainText('专家设置');
-    await expertSummary.click();
-    await expect(page.getByRole('combobox', { name: '专家角色', exact: true })).toBeVisible();
-    await expertSummary.click();
+    const expertTrigger = page.locator('.composer-toolbar').getByRole('button', { name: '专家角色：后端开发专家' });
+    await expect(expertTrigger).toHaveText('后端开发专家');
+    await expertTrigger.click();
+    const expertPopover = page.getByRole('region', { name: '会话专家', exact: true });
+    await expect(expertPopover.getByRole('combobox', { name: '专家角色', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(expertPopover).toBeHidden();
     await copiedMessage.getByRole('button', { name: '复制 Markdown 回复', exact: true }).click();
     await expect(copiedMessage.getByRole('button', { name: '已复制 Markdown 回复', exact: true })).toBeVisible();
     assert.equal(await app.evaluate(() => globalThis.__clipboardCodeWrites.at(-1)), markdown);

@@ -1,0 +1,131 @@
+.expert-session {
+  flex: 0 1 auto;
+  min-width: 52px;
+  max-width: 200px;
+}
+
+.composer-toolbar .expert-session-trigger {
+  anchor-name: --expert-session-trigger;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 6px;
+  white-space: nowrap;
+}
+
+.expert-session-trigger > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.expert-session .expert-avatar {
+  flex: none;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.expert-session-trigger > .icon {
+  flex: none;
+}
+
+.expert-session-trigger .expert-session-chevron {
+  width: 10px;
+  height: 10px;
+  color: var(--muted);
+  transform: rotate(-90deg);
+}
+
+.expert-session:has(:popover-open) > .expert-session-trigger {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.expert-session-popover {
+  position-anchor: --expert-session-trigger;
+  inset: auto;
+  bottom: calc(anchor(top) + 8px);
+  left: anchor(left);
+  position-try-fallbacks: flip-inline;
+  width: min(340px, calc(100vw - 32px));
+  max-height: min(420px, calc(100vh - 150px));
+  margin: 0;
+  padding: 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-1);
+  color: var(--text);
+  box-shadow: 0 8px 24px var(--shadow);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.expert-session-popover > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.expert-session .expert-session-center {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+}
+
+.expert-session-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.expert-session-fields > label {
+  display: grid;
+  gap: 5px;
+  color: var(--text-secondary);
+}
+
+.expert-session-popover select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+}
+
+.expert-session-history {
+  margin-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.expert-session-history > h4 {
+  margin: 9px 0 4px;
+  font-size: 12px;
+}
+
+.expert-session-history > details {
+  padding: 5px 0;
+  color: var(--text-secondary);
+}
+
+.expert-session-history summary {
+  cursor: pointer;
+}
+
+.expert-session-history .expert-avatar {
+  vertical-align: middle;
+}
+
+.expert-session-error {
+  margin: 8px 0 0;
+  color: var(--danger);
+}
