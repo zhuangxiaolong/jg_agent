@@ -545,7 +545,8 @@ try {
   });
   try {
     const samples = ['// 中文与表情😀\n\tconst value = "<tag>&内容";\n\n  return value;', 'SELECT "字段" FROM "表"; -- ' + '长代码'.repeat(150)];
-    await app.evaluate(({ BrowserWindow }, { sessionId, samples }) => BrowserWindow.getAllWindows()[0].webContents.send('agent:event', { id: 'smoke-code-copy', expert: {id:'mes-wms-backend',name:'后端开发专家'}, sessionId, type: 'message', text: '## 代码复制验收\n\n```csharp\n' + samples[0] + '\n```\n\n```\n' + samples[1] + '\n```', createdAt: new Date().toISOString() }), { sessionId: session.id, samples });
+    const markdown = '## 代码复制验收\n\n- **重点**与[说明](https://example.invalid)\n\n```csharp\n' + samples[0] + '\n```\n\n```\n' + samples[1] + '\n```';
+    await app.evaluate(({ BrowserWindow }, { sessionId, markdown }) => BrowserWindow.getAllWindows()[0].webContents.send('agent:event', { id: 'smoke-code-copy', expert: {id:'mes-wms-backend',name:'后端开发专家'}, sessionId, type: 'message', text: markdown, createdAt: new Date().toISOString() }), { sessionId: session.id, markdown });
     const copiedMessage = page.locator('article.message').filter({ has: page.getByRole('heading', { name: '代码复制验收', exact: true }) });
     await expect(copiedMessage.locator('.message-meta strong')).toHaveText('后端开发专家');
     await expect(copiedMessage.locator('.message-avatar img')).toHaveAttribute('src','assets/experts/mes-wms-backend.png');
@@ -556,6 +557,15 @@ try {
     await expertSummary.click();
     await expect(page.getByRole('combobox', { name: '专家角色', exact: true })).toBeVisible();
     await expertSummary.click();
+    await copiedMessage.getByRole('button', { name: '复制 Markdown 回复', exact: true }).click();
+    await expect(copiedMessage.getByRole('button', { name: '已复制 Markdown 回复', exact: true })).toBeVisible();
+    assert.equal(await app.evaluate(() => globalThis.__clipboardCodeWrites.at(-1)), markdown);
+    const writesBeforeMenu = await app.evaluate(() => globalThis.__clipboardCodeWrites.length);
+    await copiedMessage.getByRole('heading', { name: '代码复制验收', exact: true }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '复制 Markdown', exact: true }).click();
+    await expect.poll(() => app.evaluate(() => globalThis.__clipboardCodeWrites.length)).toBe(writesBeforeMenu + 1);
+    assert.equal(await app.evaluate(() => globalThis.__clipboardCodeWrites.at(-1)), markdown);
+    checks.push('通过回复按钮和右键菜单复制完整 Markdown，标题、列表、链接、缩进与代码围栏逐字匹配');
     const copyButtons = copiedMessage.getByRole('button', { name: '复制代码', exact: true });
     await expect(copyButtons).toHaveCount(2);
     for (let index = 0; index < samples.length; index++) {

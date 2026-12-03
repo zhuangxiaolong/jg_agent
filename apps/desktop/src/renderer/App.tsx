@@ -52,6 +52,7 @@ type ResizeKind = 'left' | 'right' | 'bottom' | 'composer' | 'standalone';
 interface PanelResizeDrag { kind: ResizeKind; startX: number; startY: number; startValue: number; latest: number; pointerId: number; handle: HTMLButtonElement }
 interface FileContextMenu { file: FileDiff; x: number; y: number }
 type MessageFileContextMenu = { kind: 'path'; path: string; x: number; y: number } | { kind: 'attachment'; sessionId: string; attachment: ConversationAttachment; x: number; y: number };
+type MessageContextMenu = { sessionId: string; messageId: string; x: number; y: number };
 interface SessionDraft { prompt: string; attachments: ConversationAttachment[] }
 interface ModeSelection { projectId: string; sessionId: string }
 interface DiffTreeNode { name: string; path: string; children: DiffTreeNode[]; file?: FileDiff }
@@ -143,6 +144,7 @@ function timeline(events: AgentEvent[], runtimeKind?: RuntimeKind) {
     }
     else if (display.type === 'message' && last?.type === 'delta' && last.expert?.id === display.expert?.id && last.text.trim() === display.text.trim()) {
       last.type = 'message';
+      last.text = display.text;
       if (display.durationMs !== undefined) last.durationMs = display.durationMs;
     }
     else rows.push(display);
@@ -179,6 +181,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const showSchedules = mode === 'delivery' && schedulesOpen && !sessionId;
   function setSessionId(id: string) {
     if (id) setSchedulesOpen(false);
+    setMessageContextMenu(null);
     selectSessionId(id);
   }
   const [events, setEvents] = useState<Record<string, AgentEvent[]>>({});
@@ -190,6 +193,8 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const [filePreviewPath, setFilePreviewPath] = useState('');
   const [fileAction, setFileAction] = useState('');
   const [messageFileContextMenu, setMessageFileContextMenu] = useState<MessageFileContextMenu | null>(null);
+  const [messageContextMenu, setMessageContextMenu] = useState<MessageContextMenu | null>(null);
+  const [copiedMessage, setCopiedMessage] = useState<{ id: string }>();
   const [sessionDrafts, setSessionDrafts] = useState<Record<string, SessionDraft>>({});
   const prompt = sessionDrafts[sessionId]?.prompt || '';
   const conversationAttachments = sessionDrafts[sessionId]?.attachments || [];
@@ -319,6 +324,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   }, [sessionEvents]);
   const runtimeApprovals = useMemo(() => pendingRuntimeApprovals(sessionEvents, sessionId, running), [sessionEvents, sessionId, running]);
   const rows = useMemo(() => timeline(sessionEvents, sessionRuntimeKind), [sessionEvents, sessionRuntimeKind]);
+  const contextMessage = messageContextMenu?.sessionId === sessionId ? rows.find(row => row.id === messageContextMenu?.messageId) : undefined;
   const workingDetails = useMemo(() => runningIndicatorDetails(sessionEvents, 5, sessionRuntimeKind), [sessionEvents, sessionRuntimeKind]);
   const latestWorkingInfo = useMemo(() => latestRunningIndicator(sessionEvents, sessionRuntimeKind), [sessionEvents, sessionRuntimeKind]);
   const activityEvents = useMemo(() => {
@@ -1024,17 +1030,23 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   }, [sessionSettingsOpen]);
 
   useEffect(() => {
-    if (!fileContextMenu && !messageFileContextMenu) return;
+    if (!fileContextMenu && !messageFileContextMenu && !messageContextMenu) return;
     const closeOnOutside = (event: PointerEvent) => {
       if (event.target instanceof Element && event.target.closest('.file-context-menu')) return;
       setFileContextMenu(null);
       setMessageFileContextMenu(null);
+      setMessageContextMenu(null);
     };
-    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setFileContextMenu(null); setMessageFileContextMenu(null); } };
+    const closeOnEscape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setFileContextMenu(null); setMessageFileContextMenu(null); setMessageContextMenu(null); } };
     document.addEventListener('pointerdown', closeOnOutside);
     document.addEventListener('keydown', closeOnEscape);
     return () => { document.removeEventListener('pointerdown', closeOnOutside); document.removeEventListener('keydown', closeOnEscape); };
-  }, [fileContextMenu, messageFileContextMenu]);
+  }, [fileContextMenu, messageFileContextMenu, messageContextMenu]);
+  useEffect(() => {
+    if (!copiedMessage) return;
+    const timer = window.setTimeout(() => setCopiedMessage(undefined), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copiedMessage]);
   useEffect(() => { if (layout.bottomVisible) activityEndRef.current?.scrollIntoView({ block: 'end' }); }, [activityEvents.length, layout.bottomVisible]);
   useEffect(() => {
     if (sessionId && !running) void refreshDiff(sessionId);
@@ -1343,8 +1355,21 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   }, [api, messageProjectPath, mode, sessionId]);
   const showMessageFileContextMenu = useCallback((filePath: string, x: number, y: number) => {
     setFileContextMenu(null);
+    setMessageContextMenu(null);
     setMessageFileContextMenu({ kind: 'path', path: filePath, x, y });
   }, []);
+  async function copyMessageMarkdown(text: string, id: string) {
+    try {
+      await api.copyText(text);
+      setCopiedMessage({ id });
+    } catch (reason) { setError(message(reason)); }
+  }
+  function showReplyContextMenu(event: ReactMouseEvent<HTMLElement>, messageId: string) {
+    event.preventDefault();
+    setFileContextMenu(null);
+    setMessageFileContextMenu(null);
+    setMessageContextMenu({ sessionId, messageId, x: event.clientX, y: event.clientY });
+  }
   function showConversationAttachmentContextMenu(attachment: ConversationAttachment, x: number, y: number) {
     setFileContextMenu(null);
     setMessageFileContextMenu({ kind: 'attachment', sessionId, attachment, x, y });
@@ -1447,7 +1472,25 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
             <RunRecoveryPanel api={api} session={session} disabled={running || !!busy} onError={reason => setError(message(reason))} />
             <div className="messages" ref={messagesRef} onScroll={handleMessagesScroll} aria-live="polite" aria-label="会话消息">
                {!rows.length && <div className="session-welcome"><Mark /><h1>{project ? '一起理解这个项目' : '开始新的对话'}</h1><p>{project ? '描述您要分析的问题、代码或需求。' : '描述您的问题，也可以添加文本和附件进行分析。'}<br />当前为{session.system || '通用'}，Agent 直接使用所选项目目录。</p><div className="suggestions">{(project ? ['梳理项目架构与主要模块', '检查潜在缺陷并说明影响范围', '分析现有测试与构建方式'] : ['帮我整理这份资料的重点', '帮我起草一份工作计划', '分析这个问题并给出建议']).map(text => <button key={text} onClick={() => setPrompt(text)}>{text}<Icon name="arrow" /></button>)}</div></div>}
-               {rows.map(row => row.type === 'status' ? <div className="event-status" key={row.id}><span /><span>{row.text in statusLabels ? statusLabels[row.text as SessionStatus] : engineText(row.text)}</span></div> : row.type === 'tool-group' ? <details className="tool-event tool-event-group" key={row.id}><summary><Icon name="terminal" /><span>工具事件（{row.toolEvents?.length ?? 1} 项）</span><time>{time(row.createdAt)}</time><span className="tool-event-expand">点击展开</span></summary><div className="tool-event-list">{row.toolEvents?.map((tool, index) => <pre key={`${tool.id}-${index}`}>{toolPlatformText(tool.text)}</pre>)}</div></details> : <article className={`message ${row.type === 'user' ? 'user' : row.type === 'error' ? 'error' : 'agent'}`} key={row.id}><div className={`message-avatar ${row.type === 'user' ? 'user-avatar' : ''}`}>{row.type === 'user' ? userAvatar(userProfile) : row.type === 'error' ? <Icon name="alert" /> : row.expert ? <ExpertAvatar id={row.expert.id} /> : <Mark small />}</div><div className="message-content"><div className="message-meta"><strong>{row.type === 'user' ? userProfile.name : row.expert?.name ?? assistantName}</strong>{row.type !== 'user' && row.durationMs !== undefined && <span className="message-duration" title={`本轮处理用时 ${formatDuration(row.durationMs)}`}>用时 {formatDuration(row.durationMs)}<Icon name="chevron" /></span>}<time>{time(row.createdAt)}</time></div><div className="message-text">{row.type === 'user' ? session?.jiraIssue ? <MarkdownContent text={displayUserMessageText(row.text)} jiraIssue={session.jiraIssue} sessionId={sessionId} onFilePath={openMessageFile} onFileContextMenu={showMessageFileContextMenu} /> : displayUserMessageText(row.text) : <MarkdownContent text={row.type === 'error' ? engineText(row.text) : row.text} onFilePath={openMessageFile} onFileContextMenu={showMessageFileContextMenu} />}</div>{row.type === 'user' && row.attachments?.length ? <div className="message-images" aria-label="消息附件">{row.attachments.map(attachment => attachment.kind === 'image' ? <ConversationImagePreview key={attachment.id} sessionId={sessionId} attachment={attachment} /> : <ConversationFilePreview key={attachment.id} attachment={attachment} onContextMenu={(x, y) => showConversationAttachmentContextMenu(attachment, x, y)} />)}</div> : null}</div></article>)}
+               {rows.map(row => {
+                 if (row.type === 'status') return <div className="event-status" key={row.id}><span /><span>{row.text in statusLabels ? statusLabels[row.text as SessionStatus] : engineText(row.text)}</span></div>;
+                 if (row.type === 'tool-group') return <details className="tool-event tool-event-group" key={row.id}><summary><Icon name="terminal" /><span>工具事件（{row.toolEvents?.length ?? 1} 项）</span><time>{time(row.createdAt)}</time><span className="tool-event-expand">点击展开</span></summary><div className="tool-event-list">{row.toolEvents?.map((tool, index) => <pre key={`${tool.id}-${index}`}>{toolPlatformText(tool.text)}</pre>)}</div></details>;
+                 const canCopy = (row.type === 'message' || row.type === 'delta') && !!row.text.trim();
+                 const copied = copiedMessage?.id === row.id;
+                 return <article className={`message ${row.type === 'user' ? 'user' : row.type === 'error' ? 'error' : 'agent'}`} key={row.id} onContextMenu={canCopy ? event => showReplyContextMenu(event, row.id) : undefined}>
+                 <div className={`message-avatar ${row.type === 'user' ? 'user-avatar' : ''}`}>{row.type === 'user' ? userAvatar(userProfile) : row.type === 'error' ? <Icon name="alert" /> : row.expert ? <ExpertAvatar id={row.expert.id} /> : <Mark small />}</div>
+                 <div className="message-content">
+                   <div className="message-meta">
+                     <strong>{row.type === 'user' ? userProfile.name : row.expert?.name ?? assistantName}</strong>
+                     {row.type !== 'user' && row.durationMs !== undefined && <span className="message-duration" title={`本轮处理用时 ${formatDuration(row.durationMs)}`}>用时 {formatDuration(row.durationMs)}<Icon name="chevron" /></span>}
+                     <time>{time(row.createdAt)}</time>
+                     {canCopy && <button type="button" className="icon-button message-copy-button" aria-label={copied ? '已复制 Markdown 回复' : '复制 Markdown 回复'} title={copied ? '已复制 Markdown' : '复制 Markdown'} onClick={() => void copyMessageMarkdown(row.text, row.id)}><Icon name={copied ? 'check' : 'copy'} /></button>}
+                   </div>
+                   <div className="message-text">{row.type === 'user' ? session?.jiraIssue ? <MarkdownContent text={displayUserMessageText(row.text)} jiraIssue={session.jiraIssue} sessionId={sessionId} onFilePath={openMessageFile} onFileContextMenu={showMessageFileContextMenu} /> : displayUserMessageText(row.text) : <MarkdownContent text={row.type === 'error' ? engineText(row.text) : row.text} onFilePath={openMessageFile} onFileContextMenu={showMessageFileContextMenu} />}</div>
+                   {row.type === 'user' && row.attachments?.length ? <div className="message-images" aria-label="消息附件">{row.attachments.map(attachment => attachment.kind === 'image' ? <ConversationImagePreview key={attachment.id} sessionId={sessionId} attachment={attachment} /> : <ConversationFilePreview key={attachment.id} attachment={attachment} onContextMenu={(x, y) => showConversationAttachmentContextMenu(attachment, x, y)} />)}</div> : null}
+                 </div>
+               </article>;
+               })}
               {runtimeApprovals.map(event => {
                 const approval = event.approval!;
                 const marker = `${sessionId}:${approval.requestId}`;
@@ -1509,12 +1552,15 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
             : <TaskWorkbench api={api} projects={data.projects} sessions={data.sessions} statuses={statuses} onOpenSession={item => { readSession(item.id); setProjectId(item.projectId ?? ''); setSessionId(item.id); }} onCreateSession={targetProjectId => openCreateSession(targetProjectId || projectId)} onAddProject={() => { void addProject(); }} onOpenJira={() => { setInspector('jira'); if (!layoutRef.current.rightVisible) changeLayout({ rightVisible: true }); }} onOpenIteration={() => { setInspector('iteration'); if (!layoutRef.current.rightVisible) changeLayout({ rightVisible: true }); }} onOpenExperts={() => openSettings('experts')} onOpenKnowledge={() => openSettings('knowledge')} /> : <div className="welcome-screen"><span>正在载入本地项目与会话…</span></div>}
         </main>
 
+        {messageContextMenu && contextMessage && <div className="file-context-menu" role="menu" aria-label="会话回复操作" style={{ left: Math.min(messageContextMenu.x, Math.max(8, window.innerWidth - 230)), top: Math.min(messageContextMenu.y, Math.max(8, window.innerHeight - 80)) }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}>
+          <button type="button" role="menuitem" autoFocus onClick={() => { setMessageContextMenu(null); void copyMessageMarkdown(contextMessage.text, contextMessage.id); }}><Icon name="copy" />复制 Markdown</button>
+        </div>}
         {messageFileContextMenu && <div className="file-context-menu message-file-context-menu" role="menu" aria-label={`会话文件操作：${messageFileContextMenu.kind === 'path' ? messageFileContextMenu.path : messageFileContextMenu.attachment.name}`} style={{ left: Math.min(messageFileContextMenu.x, Math.max(8, window.innerWidth - 230)), top: Math.min(messageFileContextMenu.y, Math.max(8, window.innerHeight - 120)) }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}>
           <div className="file-context-heading">{messageFileContextMenu.kind === 'path' ? messageFileContextMenu.path : messageFileContextMenu.attachment.name}</div>
           <button type="button" role="menuitem" onClick={() => actOnMessageFile('open')}><Icon name="file" />打开文件</button>
           <button type="button" role="menuitem" onClick={() => actOnMessageFile('reveal')}><Icon name="folder" />在资源管理器打开</button>
         </div>}
-        {mode === 'development' && browserOpen && browserState && <BrowserPanel key={sessionId} api={api} state={browserState} suspended={showSettings || sessionSettingsOpen || !!fileContextMenu || !!messageFileContextMenu} onClose={() => { void closeBrowser(); }} onError={reason => setError(message(reason))} />}
+        {mode === 'development' && browserOpen && browserState && <BrowserPanel key={sessionId} api={api} state={browserState} suspended={showSettings || sessionSettingsOpen || !!fileContextMenu || !!messageFileContextMenu || !!contextMessage} onClose={() => { void closeBrowser(); }} onError={reason => setError(message(reason))} />}
         {mode === 'development' && <aside id="right-panel" className="inspector" aria-label="右侧任务与代码面板" hidden={!layout.rightVisible || browserOpen}>
        <button type="button" className="panel-resize-handle inspector-resize-handle" role="separator" aria-label="调整右侧面板宽度" aria-orientation="vertical" aria-valuemin={320} aria-valuemax={840} aria-valuenow={Math.min(layout.rightWidth ?? 420, 840)} title="拖动调整右侧面板宽度" onPointerDown={event => beginResize('right', event)} onKeyDown={event => adjustResize('right', event)} onDoubleClick={() => changeLayout({ rightWidth: 420 })} />
           <div className="inspector-tabs" role="group" aria-label="右侧面板分类">{mode === 'development' && <button id="jira-panel-tab" className={currentInspector === 'jira' ? 'active' : ''} aria-pressed={currentInspector === 'jira'} aria-controls="jira-panel" onClick={() => setInspector('jira')}>Jira</button>}{hasAgentTasks && <button id="agents-panel-tab" className={currentInspector === 'agents' ? 'active' : ''} aria-pressed={currentInspector === 'agents'} aria-controls="agents-panel" onClick={() => setInspector('agents')}>子 Agent</button>}{mode === 'development' && <><button id="iteration-panel-tab" className={currentInspector === 'iteration' ? 'active' : ''} aria-pressed={currentInspector === 'iteration'} aria-controls="iteration-panel" disabled={!project && !sessionProject} onClick={() => setInspector('iteration')}>项目工作台</button><button id="git-panel-tab" className={currentInspector === 'git' ? 'active' : ''} aria-pressed={currentInspector === 'git'} aria-controls="git-panel" disabled={!project && !sessionProject} onClick={() => setInspector('git')}>Git{diffs.length > 0 && <span>{diffs.length}</span>}</button><button id="files-panel-tab" className={currentInspector === 'files' ? 'active' : ''} aria-pressed={currentInspector === 'files'} aria-controls="files-panel" disabled={!project && !sessionProject} onClick={() => setInspector('files')}>项目文件</button></>}<button id="performance-panel-tab" className={currentInspector === 'performance' ? 'active' : ''} aria-pressed={currentInspector === 'performance'} aria-controls="performance-panel" onClick={() => setInspector('performance')}>执行监控</button>{mode === 'development' && <><button id="context-panel-tab" className={currentInspector === 'context' ? 'active' : ''} aria-pressed={currentInspector === 'context'} aria-controls="context-panel" onClick={() => setInspector('context')}>上下文</button><button className={`icon-button ${diffBusy ? 'spinning' : ''}`} onClick={() => refreshDiff()} disabled={!session?.projectId || diffBusy} title="刷新代码差异" aria-label="刷新代码差异"><Icon name="refresh" /></button></>}</div>
