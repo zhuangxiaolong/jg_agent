@@ -20,7 +20,7 @@ test('面板显示独立持久化，所有面板均可隐藏及恢复，拒绝�
     ]) { store.saveLayout(layout); assert.deepEqual(store.getLayout(), layout); }
     store.close(); store = await LocalStore.open(filename);
     assert.deepEqual(store.getLayout(), { leftVisible: false, rightVisible: false, bottomVisible: false, leftWidth: 200, rightWidth: 350, bottomHeight: 120 });
-    assert.deepEqual(store.getPreferences(), { theme: 'purple', style: 'minimal', completionSound: 'chime', updateMode: 'automatic' });
+    assert.deepEqual(store.getPreferences(), { theme: 'purple', style: 'minimal', completionSound: 'chime', updateMode: 'automatic', startWithWindows: true });
     assert.throws(() => store.saveLayout({ leftVisible: 'false', rightVisible: false, bottomVisible: false } as never), /布尔/);
     assert.equal(layoutSchema.safeParse({ leftVisible: 'false', rightVisible: false, bottomVisible: false }).success, false);
     assert.equal(layoutSchema.safeParse({ leftVisible: false, rightVisible: false, bottomVisible: false, apiKey: secret }).success, false);

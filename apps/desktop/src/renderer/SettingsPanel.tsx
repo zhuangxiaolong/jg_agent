@@ -375,7 +375,11 @@ function Appearance({ preferences, api, pending, act }: Operations & { preferenc
     </div>
     <p className="section-description">应用于助理回复的标题和粗体文字。</p>
     <ConversationTypography preferences={preferences} api={api} pending={pending} act={act} />
-    <h4>会话完成提示音</h4><div className="completion-sounds" aria-label="会话完成提示音">{sounds.map(sound => <button type="button" className={preferences.completionSound === sound.value ? 'selected' : ''} key={sound.value} aria-pressed={preferences.completionSound === sound.value} disabled={pending} onClick={() => act(() => api.savePreferences({ ...preferences, completionSound: sound.value }), '完成提示音已保存。')}><span><strong>{sound.label}</strong><small>{sound.detail}</small></span>{preferences.completionSound === sound.value && <Icon name="check" />}</button>)}</div><button type="button" className="secondary-button sound-preview" disabled={pending} onClick={() => playCompletionSound(preferences.completionSound)}>试听当前提示音</button><p className="section-description">偏好保存在本机，重新启动后仍然生效。提示音在会话完成时播放。</p></section>;
+    <h4>会话完成提示音</h4><div className="completion-sounds" aria-label="会话完成提示音">{sounds.map(sound => <button type="button" className={preferences.completionSound === sound.value ? 'selected' : ''} key={sound.value} aria-pressed={preferences.completionSound === sound.value} disabled={pending} onClick={() => act(() => api.savePreferences({ ...preferences, completionSound: sound.value }), '完成提示音已保存。')}><span><strong>{sound.label}</strong><small>{sound.detail}</small></span>{preferences.completionSound === sound.value && <Icon name="check" />}</button>)}</div><button type="button" className="secondary-button sound-preview" disabled={pending} onClick={() => playCompletionSound(preferences.completionSound)}>试听当前提示音</button><p className="section-description">偏好保存在本机，重新启动后仍然生效。提示音在会话完成时播放。</p>
+    <h4>启动</h4>
+    <label className="inline-check"><input type="checkbox" checked={preferences.startWithWindows !== false} disabled={pending} onChange={event => void act(() => api.savePreferences({ ...preferences, startWithWindows: event.target.checked }), event.target.checked ? '已开启 Windows 启动。' : '已关闭 Windows 启动。')} />随 Windows 启动</label>
+    <p className="section-description">开启后，系统登录时自动启动精工Agent，并默认最小化到任务栏。</p>
+  </section>;
 }
 
 const profilePresets = [

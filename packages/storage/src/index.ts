@@ -1903,7 +1903,8 @@ export class LocalStore {
       theme: value?.theme ?? 'dark',
       style: value?.style ?? 'jinggong',
       completionSound: value?.completionSound ?? 'chime',
-      updateMode: value?.updateMode === 'manual' ? 'manual' : 'automatic'
+      updateMode: value?.updateMode === 'manual' ? 'manual' : 'automatic',
+      startWithWindows: value?.startWithWindows !== false
     };
     if (value?.conversationTextTheme === 'blue' || value?.conversationTextTheme === 'plain') {
       preferences.conversationTextTheme = value.conversationTextTheme;
@@ -1936,7 +1937,8 @@ export class LocalStore {
       theme: preferences.theme,
       style: preferences.style,
       completionSound: preferences.completionSound ?? 'chime',
-      updateMode: preferences.updateMode === 'manual' ? 'manual' : 'automatic'
+      updateMode: preferences.updateMode === 'manual' ? 'manual' : 'automatic',
+      startWithWindows: preferences.startWithWindows !== false
     };
     if (preferences.conversationTextTheme) value.conversationTextTheme = preferences.conversationTextTheme;
     if (preferences.conversationFont !== undefined) value.conversationFont = preferences.conversationFont;

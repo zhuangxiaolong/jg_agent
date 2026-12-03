@@ -109,6 +109,7 @@ const fetchForSession: typeof fetch = async (input, init) => {
 const dataRoot = process.env.JINGGONG_TEST_DATA ?? path.join(process.env.LOCALAPPDATA ?? app.getPath('appData'), 'JinggongAgent');
 const cliArgumentIndex = process.argv.findIndex(value => value === '--cli');
 const cliMode = cliArgumentIndex >= 0;
+const startupHidden = process.platform === 'win32' && (process.argv.includes('--hidden') || app.commandLine.hasSwitch('hidden'));
 if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId('com.jinggong.agent');
 app.setPath('userData', path.join(dataRoot, cliMode ? 'cli-window' : 'window'));
 const primaryInstance = cliMode || app.requestSingleInstanceLock();
@@ -1428,6 +1429,10 @@ if (primaryInstance) app.whenReady().then(async () => {
   await migrateLegacySessionWorkspaces();
   grokSettings = new GrokSettingsService(store, dataRoot, assertIdle);
   settings = new SettingsService(store, dataRoot, assertIdle, app.getVersion(), grokSettings);
+  if (process.platform === 'win32') {
+    const preferences = store.getPreferences();
+    app.setLoginItemSettings({ openAtLogin: preferences.startWithWindows !== false, args: ['--hidden'] });
+  }
   performanceService = new DesktopPerformanceService(store, dataRoot, clean);
   const performanceSettings = performanceService.telemetry.getSettings();
   await runtimes.updateCodexPolicy({ enabled: performanceSettings.runtimeReuseEnabled, idleTtlMs: performanceSettings.runtimeReuseIdleTtlMs, maxIdleInstances: performanceSettings.runtimeReuseMaxIdleInstances });
@@ -1479,7 +1484,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   codexAppServerPrewarm = new CodexAppServerPrewarm();
   await codexAppServerPrewarm.updatePolicy({ enabled: performanceSettings.runtimeReuseEnabled, idleTtlMs: performanceSettings.runtimeReuseIdleTtlMs, maxIdleInstances: performanceSettings.runtimeReuseMaxIdleInstances });
   images = new JiraImageStore(dataRoot);
-  window = new BrowserWindow({ title: '精工Agent', icon: path.join(__dirname, 'renderer/assets/app-icon.png'), width: 1440, height: 960, minWidth: 1000, minHeight: 700, backgroundColor: '#111318', autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, devTools: !app.isPackaged } });
+  window = new BrowserWindow({ title: '精工Agent', icon: path.join(__dirname, 'renderer/assets/app-icon.png'), width: 1440, height: 960, minWidth: 1000, minHeight: 700, show: !startupHidden, backgroundColor: '#111318', autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, devTools: !app.isPackaged } });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
@@ -2733,6 +2738,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('settings:system-fonts', () => listSystemFonts());
   handle('settings:preferences', (value: unknown) => {
     const next = settings.savePreferences(value);
+    if (process.platform === 'win32') app.setLoginItemSettings({ openAtLogin: next.startWithWindows !== false, args: ['--hidden'] });
     configureUpdaterMode(next.updateMode);
     return next;
   });
@@ -3258,6 +3264,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     event.preventDefault(); window.hide();
   });
   await window.loadFile(rendererFile);
+  if (startupHidden) window.minimize();
   runtimePrewarm.start(store.getRuntimeKind());
   deliverySchedules.start();
   if (app.isPackaged) {

@@ -266,6 +266,7 @@ export interface Preferences {
   conversationFontSize?: number;
   completionSound: CompletionSound;
   updateMode?: UpdateMode;
+  startWithWindows?: boolean;
   userProfile?: UserProfile;
 }
 export interface LayoutPreferences {
