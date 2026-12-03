@@ -59,6 +59,10 @@
     ],
     "extraResources": [
       {
+        "from": "apps/desktop/resources/branding/app.ico",
+        "to": "branding/app.ico"
+      },
+      {
         "from": "apps/desktop/resources/runtime",
         "to": "runtime"
       },

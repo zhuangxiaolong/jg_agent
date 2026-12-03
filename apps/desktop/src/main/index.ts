@@ -111,7 +111,9 @@ const dataRoot = process.env.JINGGONG_TEST_DATA ?? path.join(process.env.LOCALAP
 const cliArgumentIndex = process.argv.findIndex(value => value === '--cli');
 const cliMode = cliArgumentIndex >= 0;
 const startupHidden = process.platform === 'win32' && (process.argv.includes('--hidden') || app.commandLine.hasSwitch('hidden'));
-if (process.platform === 'win32' && app.isPackaged) app.setAppUserModelId('com.jinggong.agent');
+const windowsAppId = 'com.jinggong.agent';
+const packagedWindows = process.platform === 'win32' && app.isPackaged;
+if (packagedWindows) app.setAppUserModelId(windowsAppId);
 app.setPath('userData', path.join(dataRoot, cliMode ? 'cli-window' : 'window'));
 const primaryInstance = cliMode || app.requestSingleInstanceLock();
 if (!primaryInstance) app.quit();
@@ -1495,7 +1497,24 @@ if (primaryInstance) app.whenReady().then(async () => {
   codexAppServerPrewarm = new CodexAppServerPrewarm();
   await codexAppServerPrewarm.updatePolicy({ enabled: performanceSettings.runtimeReuseEnabled, idleTtlMs: performanceSettings.runtimeReuseIdleTtlMs, maxIdleInstances: performanceSettings.runtimeReuseMaxIdleInstances });
   images = new JiraImageStore(dataRoot);
-  window = new BrowserWindow({ title: '精工Agent', icon: path.join(__dirname, 'renderer/assets/app-icon.png'), width: 1440, height: 960, minWidth: 1000, minHeight: 700, show: !startupHidden, backgroundColor: '#111318', autoHideMenuBar: true, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, devTools: !app.isPackaged } });
+  // Windows Shell 需要直接读取 ICO 文件，打包后从 ASAR 外加载。
+  const windowIcon = process.platform === 'win32'
+    ? path.join(resourcesRoot, 'branding/app.ico')
+    : path.join(__dirname, 'renderer/assets/app-icon.png');
+  window = new BrowserWindow({
+    title: '精工Agent', icon: windowIcon, width: 1440, height: 960, minWidth: 1000, minHeight: 700,
+    show: false, backgroundColor: '#111318', autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true, devTools: !app.isPackaged },
+  });
+  if (packagedWindows) {
+    window.setAppDetails({
+      appId: windowsAppId,
+      appIconPath: windowIcon,
+      relaunchCommand: `"${process.execPath}"`,
+      relaunchDisplayName: '精工Agent',
+    });
+  }
+  if (!startupHidden) window.show();
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
