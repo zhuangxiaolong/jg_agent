@@ -18,6 +18,7 @@ export interface QuickChatRequest {
   onDelta: (text: string) => void;
   fetcher?: typeof fetch;
   systemPrompt?: string;
+  referenceContext?: string;
   timeoutMs?: number;
 }
 
@@ -128,7 +129,7 @@ function endpoint(baseUrl: string, backend: QuickChatBackend): string {
 }
 
 function requestBody(request: QuickChatRequest): Record<string, unknown> {
-  const system = request.systemPrompt ?? SYSTEM_INSTRUCTIONS;
+  const system = (request.systemPrompt ?? SYSTEM_INSTRUCTIONS) + (request.referenceContext ?? '');
   if (request.backend === 'messages') {
     return {
       model: request.model,

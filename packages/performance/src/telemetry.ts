@@ -9,7 +9,7 @@ const STATUSES = new Set(['running', 'completed', 'failed', 'cancelled', 'interr
 export function defaultPerformanceSettings(): PerformanceSettings {
   return { enabled: true, telemetryEnabled: true, workspaceIndexEnabled: true, contextOptimizationEnabled: true, safeParallelEnabled: true,
     unifiedContextEnabled: true, retrievalCacheEnabled: true, contextExplainabilityEnabled: true,
-    contextSources: { memory: true, project_fact: true, project_decision: true, skill_metadata: true, skill_body: true, dictionary: true, operation_manual: true, project_resource: true, workspace_code: true, task_evidence: true },
+    contextSources: { memory: true, session_history: true, project_fact: true, project_decision: true, skill_metadata: true, skill_body: true, dictionary: true, operation_manual: true, project_resource: true, workspace_code: true, task_evidence: true },
     maxSkillContexts: 3, maxMemoryItems: 20, maxProjectAssertions: 10,
     maxParallelReadOperations: 3, retainDays: 30, contextBudgetTokens: 6000, testStrategy: 'recommend', version: 1,
     runtimeReuseEnabled: true, runtimeReuseIdleTtlMs: 5 * 60 * 1000, runtimeReuseMaxIdleInstances: 3,
@@ -121,7 +121,7 @@ export class PerformanceTelemetry {
       const value = patch[key]; if (value !== undefined && (!Number.isInteger(value) || value < minimum || value > maximum)) throw new Error(`性能设置 ${key} 超出范围`);
     }
     if (patch.contextSources !== undefined) {
-      const allowedSources = ['memory', 'project_fact', 'project_decision', 'skill_metadata', 'skill_body', 'dictionary', 'project_resource', 'workspace_code', 'task_evidence'];
+      const allowedSources = Object.keys(defaultPerformanceSettings().contextSources);
       const value = patch.contextSources;
       if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !allowedSources.includes(key)) || Object.values(value).some(enabled => typeof enabled !== 'boolean')) throw new Error('上下文来源设置无效');
     }

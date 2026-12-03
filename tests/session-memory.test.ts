@@ -6,6 +6,8 @@ import path from 'node:path';
 import { LocalStore } from '../packages/storage/src';
 import type { AgentEvent, Session } from '../packages/domain/src';
 import { rememberCompletedSession, sessionMemories } from '../apps/desktop/src/main/session-memory';
+import { sessionHistoryCandidates, sessionHistoryContext } from '../apps/desktop/src/main/session-history';
+import { ContextOptimizer, ContextRetrievalPlanner, defaultPerformanceSettings } from '../packages/performance/src';
 import { DEFAULT_UPDATE_URL, updateFeed } from '../packages/domain/src/updates';
 
 test('自动记忆只摘录本轮用户明确长期规则，排除普通任务和模型回答', async () => {
@@ -66,6 +68,61 @@ test('普通独立会话与项目会话均不兜底生成长期记忆', async ()
     store.close(); store = await LocalStore.open(filename);
     assert.equal(store.getSession(standalone.id)?.projectId, undefined);
     assert.deepEqual(store.listMemories(), []);
+  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('新交付会话召回旧版流式回答、原始统计口径和最新成功结果', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jinggong-session-history-'));
+  const filename = path.join(root, 'agent.db');
+  let store = await LocalStore.open(filename);
+  try {
+    const createdAt = '2026-12-03T12:00:00.000Z';
+    const session: Session = { id: 'current', workMode: 'delivery', title: '新会话', status: 'idle', workspacePath: root, model: '', createdAt };
+    store.saveSession(session);
+    store.saveSession({ ...session, id: 'previous', title: '根据验收签字日期和验收收款时间统计今年的验收项目' });
+    store.saveSession({ ...session, id: 'development', workMode: 'development', title: '验收项目' });
+    const deliveryProject = store.createDeliveryTaskProject('其他交付项目');
+    store.saveSession({ ...session, id: 'other-project', deliveryProjectId: deliveryProject.id, title: '验收项目' });
+    store.saveSession({ ...session, id: 'imported', imported: true, title: '验收项目' });
+    store.saveSession({ ...session, id: 'sensitive', title: '验收项目' });
+    store.saveSession({ ...session, id: 'unrelated', title: '项目报价' });
+    let eventCount = 0;
+    const event = (sessionId: string, type: AgentEvent['type'], text: string) =>
+      store.appendEvent({ id: String(++eventCount), sessionId, type, text, createdAt });
+    event('previous', 'user', '验收签字日期或验收收款时间在今年内的都算。请统计今年验收的项目。');
+    event('previous', 'message', '验收项目共 15 个。');
+    event('previous', 'status', 'completed');
+    event('previous', 'user', '你重读一下');
+    event('previous', 'delta', '2026 年验');
+    event('previous', 'delta', '收项目共 16 个，包含天津同星智能硬件。');
+    event('previous', 'status', 'completed');
+    event('previous', 'user', '再统计验收项目');
+    event('previous', 'delta', '验收项目共 99 个。');
+    event('previous', 'status', 'failed');
+    for (const id of ['current', 'development', 'other-project', 'imported', 'sensitive', 'unrelated']) {
+      event(id, 'user', id === 'unrelated' ? '项目报价是多少' : '今年验收项目');
+      event(id, 'message', id === 'sensitive' ? '验收项目 99 个。synthetic-credential' : id === 'unrelated' ? '项目报价 80 元。' : '验收项目 99 个。');
+      event(id, 'status', 'completed');
+    }
+    store.close();
+    store = await LocalStore.open(filename);
+    const query = '你知道我今年已验收了多少项目吗';
+    const hits = sessionHistoryCandidates(store, session, query, ['synthetic-credential']);
+    assert.equal(hits.length, 1);
+    assert.match(hits[0].sourceId, /^previous\//);
+    const context = sessionHistoryContext(hits);
+    assert.match(context, /2026 年验收项目共 16 个/);
+    assert.match(context, /验收签字日期或验收收款时间在今年内/);
+    assert.doesNotMatch(context, /15 个|99 个|synthetic-credential/);
+    const settings = defaultPerformanceSettings();
+    const request = { sessionId: session.id, workspaceId: session.id, query };
+    const planner = new ContextRetrievalPlanner();
+    const plan = planner.plan(request, hits, settings);
+    const bundle = new ContextOptimizer().build({ requiredText: '', candidates: plan.candidates, budgetTokens: 6000 });
+    assert.equal(bundle.stats.sourceCounts?.session_history, 1);
+    assert.match(bundle.text, /2026 年验收项目共 16 个/);
+    assert.doesNotMatch(JSON.stringify(store.listMemories()), /验收项目/);
+    assert.equal(planner.plan(request, hits, { ...settings, contextSources: { ...settings.contextSources, session_history: false } }).candidates.length, 0);
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
 });
 

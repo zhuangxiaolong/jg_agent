@@ -26,7 +26,7 @@ export function memoryContextCandidates(input: { selected: Memory[]; all: Memory
     if (normalized.status !== 'active' || !scanMemoryText(`${normalized.title}\n${normalized.content}`, secrets).safe) return [];
     const value = `${normalized.title}\n${normalized.content}`;
     const digest = hash(value);
-    return [{ id: `memory:${normalized.id}`, sourceType: 'memory', sourceId: normalized.id, scope, ...(scope === 'project' ? { projectId: normalized.projectId } : {}), contentHash: digest, updatedAt: normalized.updatedAt ?? normalized.createdAt, trust: 'user_memory', status: 'active', title: normalized.title, text: value, reasons: [`${normalized.category ?? 'other'} 类记忆`, normalized.memorySource === 'verified_experience' ? '经验证经验' : '用户记忆'] }];
+    return [{ id: `memory:${normalized.id}`, sourceType: 'memory', sourceId: normalized.id, scope, ...(scope === 'project' ? { projectId: normalized.projectId } : {}), contentHash: digest, updatedAt: normalized.updatedAt ?? normalized.createdAt, trust: 'user_memory', status: 'active', title: normalized.title, text: value, ...(scope === 'global' && selectedIds.has(normalized.id) ? { relevanceScore: 1 } : {}), reasons: [`${normalized.category ?? 'other'} 类记忆`, normalized.memorySource === 'verified_experience' ? '经验证经验' : '用户记忆'] }];
   });
 }
 

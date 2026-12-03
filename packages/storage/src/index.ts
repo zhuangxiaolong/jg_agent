@@ -1674,6 +1674,15 @@ export class LocalStore {
   }
 
   events(sessionId: string): AgentEvent[] { return this.rows<AgentEvent>('SELECT value FROM events WHERE session_id = ? ORDER BY seq', [sessionId]); }
+  recentConversationEvents(sessionId: string): Array<Pick<AgentEvent, 'id' | 'type' | 'text' | 'createdAt' | 'requestId'>> {
+    return this.rows(`
+      SELECT value FROM (
+        SELECT seq, json_remove(value, '$.attachments', '$.approval', '$.activity') AS value
+        FROM events WHERE session_id = ? AND json_extract(value, '$.type') IN ('user', 'message', 'delta', 'status')
+        ORDER BY seq DESC LIMIT 1200
+      ) ORDER BY seq
+    `, [sessionId]);
+  }
 
   createAgentRun(run: AgentRunRecord): void {
     if (!this.getSession(run.sessionId)) throw new Error('运行记录绑定的会话不存在');
