@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { link, mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { delimiter, join, win32 } from 'node:path';
 import { tmpdir } from 'node:os';
-import { GitConnector } from '../packages/git-connector/src/index';
+import { addWindowsGitToPath, GitConnector } from '../packages/git-connector/src/index';
 
 const exec = promisify(execFile);
 const git = (cwd: string, args: string[]) => exec('git', args, { cwd, windowsHide: true });
@@ -27,6 +27,35 @@ async function fixture() {
   await git(repo, ['commit', '-m', '建立测试基线']);
   return { root, repo, connector: new GitConnector(workspaces), workspaces };
 }
+
+test('Windows 客户端 PATH 缺少 Git 时可找到当前用户安装的 Git', { skip: process.platform !== 'win32' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), '精工 Git 安装 '));
+  try {
+    const fallback = win32.join(root, 'Programs', 'Git', 'cmd');
+    await mkdir(fallback, { recursive: true });
+    await writeFile(win32.join(fallback, 'git.exe'), '');
+    const existingPath = win32.join(root, '自定义工具');
+    const environment = { Path: existingPath, LOCALAPPDATA: root };
+    addWindowsGitToPath(environment);
+    addWindowsGitToPath(environment);
+    assert.deepEqual(environment.Path.split(delimiter), [existingPath, fallback]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('项目登记按 Git 缺失、普通目录和无提交仓库给出对应操作提示', async () => {
+  const root = await mkdtemp(join(tmpdir(), '精工 Git 诊断 '));
+  try {
+    const repo = join(root, '测试仓库');
+    await mkdir(repo);
+    const workspaces = join(root, '工作区');
+    const connector = new GitConnector(workspaces);
+    const missingGit = new GitConnector(workspaces, join(root, 'missing-git.exe'));
+    await assert.rejects(missingGit.register(repo), /rev-parse.*未找到 Git/);
+    await assert.rejects(connector.register(repo), /rev-parse.*无法识别为 Git 仓库/);
+    await git(repo, ['init', '-b', 'main']);
+    await assert.rejects(connector.register(repo), /rev-parse.*无法解析当前 HEAD/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
 
 test('真实 Git Worktree 隔离主分支，读取 staged、修改、删除、未跟踪和二进制 Diff', async () => {
   const { root, repo, connector } = await fixture();

@@ -1,8 +1,9 @@
-import { execFile } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
 import { mkdir, realpath, lstat, open, readdir, unlink, readFile, mkdtemp, rm, writeFile, copyFile, rename } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { FileDiff, GitState, Project } from '../../domain/src/index';
 
 export interface GitFileEntry { path: string; status?: string }
@@ -32,6 +33,39 @@ export interface GitIncomingPathRisk { path: string; reason: string }
 type TransportFailure = 'authentication' | 'certificate' | 'network' | 'repository' | 'unknown';
 class GitOperationError extends Error {
   constructor(message: string, readonly transportFailure: TransportFailure) { super(message); }
+}
+
+/** 补齐启动器进程可能尚未继承的 Git 路径，保留用户已有的 PATH 顺序。 */
+export function addWindowsGitToPath(environment: NodeJS.ProcessEnv = process.env): void {
+  if (process.platform !== 'win32') return;
+  const pathKey = Object.keys(environment).find(key => key.toLowerCase() === 'path') ?? 'Path';
+  const currentPath = environment[pathKey];
+  const entries = currentPath ? currentPath.split(delimiter) : [];
+  const seen = new Set(entries.map(entry => entry.toLowerCase()));
+  for (const root of [environment.ProgramW6432, environment.ProgramFiles, environment['ProgramFiles(x86)'], environment.LOCALAPPDATA && resolve(environment.LOCALAPPDATA, 'Programs')]) {
+    if (!root || !isAbsolute(root)) continue;
+    const directory = resolve(root, 'Git', 'cmd');
+    if (seen.has(directory.toLowerCase()) || !existsSync(resolve(directory, 'git.exe'))) continue;
+    seen.add(directory.toLowerCase());
+    entries.push(directory);
+  }
+  if (entries.length) environment[pathKey] = entries.join(delimiter);
+}
+
+function gitFailureMessage(command: string, cwd: string | undefined, error: ExecFileException, stderr: string): string {
+  const failure = `Git 操作失败（${command}）`;
+  if (error.code === 'ENOENT') {
+    if (cwd && !existsSync(cwd)) return `${failure}。会话绑定的项目目录已不可访问，请确认目录位置后重新关联本机项目。`;
+    return `${failure}。未找到 Git，请安装 Git for Windows，将 Git 加入 PATH 后重启精工 Agent。`;
+  }
+  if (error.killed) return `${failure}。Git 执行超时，请检查项目所在磁盘或网络目录是否可用后重试。`;
+  if (command === 'rev-parse' || command === 'symbolic-ref') {
+    if (/dubious ownership|unsafe repository/i.test(stderr)) return `${failure}。当前 Windows 用户未被 Git 信任访问此仓库，请核对目录所有者。确认仓库可信后，可在当前用户的 Git 配置中仅信任该仓库目录（safe.directory）。`;
+    if (/not a git repository/i.test(stderr)) return `${failure}。会话绑定的目录无法识别为 Git 仓库，请检查 .git 是否完整。若项目已移动，请重新关联本机的 Git 仓库根目录。`;
+    if (/needed a single revision|ambiguous argument ['"]HEAD|bad revision ['"]HEAD/i.test(stderr)) return `${failure}。Git 无法解析当前 HEAD，请确认仓库已有提交且当前分支可用。`;
+    if (/^unknown option:/im.test(stderr)) return `${failure}。当前 Git 不支持客户端所需的命令选项，请更新 Git for Windows 后重试。`;
+  }
+  return `${failure}。请检查 Git 安装、仓库状态、目录权限和可用空间。`;
 }
 
 function transportFailure(stderr: string, timedOut: boolean): TransportFailure {
@@ -84,7 +118,9 @@ export class GitConnector {
             resolveResult({ text: '', truncated: false, code: 1 });
           } else {
             // 不转发包含远程地址、认证信息或仓库配置内容的 stderr。
-            reject(new GitOperationError(`Git 操作失败（${args.find(value => !value.startsWith('-')) ?? '命令'}）；请检查 Git 安装、仓库状态、目录权限和可用空间。`, transportFailure(stderr.toString('utf8'), Boolean(error.killed))));
+            const command = args.find(value => !value.startsWith('-')) ?? (args[0] === '--version' ? 'version' : '命令');
+            const errorText = stderr.toString('utf8');
+            reject(new GitOperationError(gitFailureMessage(command, cwd, error, errorText), transportFailure(errorText, Boolean(error.killed))));
           }
         } else {
           try {

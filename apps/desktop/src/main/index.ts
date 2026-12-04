@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { jiraSnapshot, LocalStore } from '../../../../packages/storage/src';
-import { GitConnector } from '../../../../packages/git-connector/src';
+import { addWindowsGitToPath, GitConnector } from '../../../../packages/git-connector/src';
 import { CLAUDE_AGENT_SDK_RUNTIME_VERSION, CODEX_RUNTIME_VERSION, RUNTIME_CAPABILITIES_VERSION, runtimeEnvironment, createClaudeAgentSdkRuntimeAdapter, createCodexRuntimeAdapter, createJinggongRuntimeAdapter, createGrokBuildRuntimeAdapter, createRuntimeManager, grokRuntimeReuseKey, GROK_BUILD_RUNTIME_VERSION, JINGGONG_RUNTIME_VERSION, type RuntimeOptions, type GrokRuntimeOptions } from '../../../../packages/agent-runtime/src';
 import type { ClaudeRuntimeOptions } from '../../../../packages/agent-runtime/src';
 import { RUNTIME_EXECUTION_RULES_VERSION } from '../../../../packages/agent-runtime/src/execution-instructions';
@@ -1442,6 +1442,7 @@ async function requestExit(): Promise<void> {
 }
 
 if (primaryInstance) app.whenReady().then(async () => {
+  addWindowsGitToPath();
   const migration = await migrateLegacyDataRoot({
     targetRoot: dataRoot,
     legacyRoots: [
