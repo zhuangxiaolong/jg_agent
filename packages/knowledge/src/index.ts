@@ -82,9 +82,13 @@ function readOfficeArchive(bytes: Uint8Array, limits: DocumentLimits): OfficeArc
   try {
     archive = unzipSync(bytes, { filter(file) {
       entries += 1;
-      const name = file.name;
-      if (entries > limits.entries || name.includes('\\') || name.includes(':') || name.startsWith('/') || name.split('/').includes('..') || /[\x00-\x1f]/.test(name) || names.has(name)) throw new Error('Office 压缩包条目过多或路径不安全。');
+      if (entries > limits.entries) throw new Error('Office 压缩包条目数超过限制，请拆分文档。');
+      // 某些 Windows 工具会用反斜杠写入空目录。仅允许这种目录占位项，且不解压。
+      const emptyDirectory = file.originalSize === 0 && /[/\\]$/.test(file.name);
+      const name = emptyDirectory ? file.name.replaceAll('\\', '/') : file.name;
+      if (name.includes('\\') || name.includes(':') || name.startsWith('/') || name.split('/').includes('..') || /[\x00-\x1f]/.test(name) || names.has(name)) throw new Error('Office 压缩包包含不安全或重复的条目路径。');
       names.add(name);
+      if (emptyDirectory) return false;
       total += file.originalSize;
       if (/^word\/media\//i.test(name)) embeddedImageCount += 1;
       if (file.originalSize > limits.entryBytes || total > limits.archiveBytes || file.originalSize > Math.max(file.size, 1) * 500) throw new DocumentExtractionLimitError('Office 文档解压容量超过限制，请拆分文档。');

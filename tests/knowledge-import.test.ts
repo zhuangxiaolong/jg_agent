@@ -130,6 +130,9 @@ test('真实 DOCX ZIP/XML 提取正文、表格和页眉，不执行或下载外
     await writeFile(filename, zip({
       'word/document.xml': '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>第一章 操作说明</w:t></w:r></w:p><w:p><w:r><w:t>验收要求 &amp; 中文</w:t></w:r></w:p><w:p><w:r><w:t>库存必须大于零。</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>字段 QTY</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>数量</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>',
       'word/header1.xml': '<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:p><w:r><w:t>MES6 需求版本</w:t></w:r></w:p></w:hdr>',
+      'word\\theme/': '',
+      'word\\_rels/': '',
+      'word\\media/': '',
       'word/media/image1.png': '合成截图占位数据'
     }));
     const imported = await importDocumentFile(filename, 'requirement', 'MES6');
@@ -191,6 +194,9 @@ test('Office 缺失工作表、DTD实体、路径逃逸、压缩炸弹及损坏�
     for (const [bytes, expected] of [
       [zip({ 'word/document.xml': '<!DOCTYPE doc [<!ENTITY x "value">]><document>&x;</document>' }), /实体|DTD/],
       [zip({ '../outside.xml': '<bad/>', 'word/document.xml': '<document/>' }), /路径/],
+      [zip({ 'word\\../': '', 'word/document.xml': '<document/>' }), /路径/],
+      [zip({ 'word\\extra.xml': '<bad/>', 'word/document.xml': '<document/>' }), /路径/],
+      [zip({ 'word\\extra/': '<bad/>', 'word/document.xml': '<document/>' }), /路径/],
       [zip({ 'word/document.xml': '<document>' + 'x'.repeat(5 * 1024 * 1024) + '</document>' }), /容量/],
       [zip({ 'word/document.xml': '<document><p>broken</document>' }), /损坏/],
       [Buffer.from('not-a-zip'), /ZIP/]
