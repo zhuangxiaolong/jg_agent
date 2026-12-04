@@ -22,15 +22,25 @@ test('两个家族八个岗位按当轮输入切换，40 个匿名案例独立�
     assert.ok(expertInstructions(r).includes(r.profile!.output));
   }
 });
-test('手动家族仅在本家族路由，显式角色优先，已停用、未知产品与损坏档案安全降级',()=>{
+test('手动家族仅在本家族路由，显式角色优先，已停用与损坏档案安全降级',()=>{
   const session = {system:'MES6',projectId:'p'} as const;
   assert.equal(resolveExpert(builtinProfiles,session,{...auto,profileId:'project-delivery'},'后端接口').profile?.id,'project-delivery');
   assert.equal(resolveExpert(builtinProfiles,session,{...auto,profileId:'project-manager'},'@后端开发专家 检查事务').profile?.role,'backend_developer');
-  assert.equal(resolveExpert(builtinProfiles,{system:'前端',projectId:'p'},auto,'WMS 页面').profile,undefined);
-  assert.equal(resolveExpert(builtinProfiles,{},auto,'通用问题').profile,undefined);
   assert.deepEqual(resolveExpert(builtinProfiles,session,auto,'比较 WMS 操作').scope,['MES6','COMMON']);
   assert.equal(resolveExpert(builtinProfiles.map(p=>p.role==='backend_developer'?{...p,output:'被篡改'}:p),session,auto,'后端事务').profile,undefined);
   assert.equal(expertInstructions(resolveExpert(builtinProfiles,session,{...auto,profileId:'off'},'后端事务')),'');
+});
+
+test('通用项目和独立开发会话可使用专家，产品知识范围独立解析',()=>{
+  const frontend = resolveExpert(builtinProfiles,{system:'前端',projectId:'p'},auto,'处理页面布局');
+  assert.equal(frontend.profile?.id,'mes-wms-frontend');
+  assert.deepEqual(frontend.scope,[]);
+  assert.equal(resolveExpert(builtinProfiles,{system:'通用',projectId:'p'},auto,'查看当前项目').profile?.id,'mes-wms-engineering');
+  assert.equal(resolveExpert(builtinProfiles,{},auto,'通用问题').profile?.id,'mes-wms-engineering');
+  assert.equal(resolveExpert(builtinProfiles,{workMode:'delivery'},auto,'通用问题').profile?.id,'project-delivery');
+  const pinned = resolveExpert(builtinProfiles,{system:'通用',projectId:'p'},{profileId:'mes-wms-backend',scope:'off'},'查看页面');
+  assert.equal(pinned.profile?.id,'mes-wms-backend');
+  assert.deepEqual(pinned.scope,[]);
 });
 
 test('v17 升级保留会话并备份原始字节，持久化档案、隔离来源、同条件双臂评测与人工评分',async()=>{

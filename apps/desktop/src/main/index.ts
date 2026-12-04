@@ -961,6 +961,27 @@ function assertClaudeModelCompatible(session: Session): void {
   const provider = settings.profiles().find(item => item.id === session.providerId) ?? (!session.providerId ? settings.profiles()[0] : undefined);
   if (isGrokModel(provider ?? { id: session.providerId ?? '', name: '' }, session.model)) throw new Error('Claude Runtime 不支持 Grok 模型，请切换到兼容模型或使用 Grok Build Runtime');
 }
+function resolveSessionExpert(session: Session, prompt: string): Resolution | undefined {
+  try {
+    const expert = resolveExpert(store.expertProfiles(), session, store.expertSelection(session.id), prompt);
+    if (!expert.profile && /无效|不可用|未启用/.test(expert.reason)) emit(session.id, 'tool', expert.reason);
+    return expert;
+  } catch {
+    emit(session.id, 'tool', '专家档案读取失败，本轮使用普通 Agent');
+  }
+}
+
+function recordSessionExpert(id: string, session: Session, expert: Resolution | undefined, runtime: RuntimeKind, provider: string | undefined, sources: ExpertSource[] = []) {
+  if (!expert?.profile || !expert.router) return undefined;
+  const { profile, router, workflowId, reason, scope } = expert;
+  store.saveExpertRun({
+    id, sessionId: session.id, createdAt: new Date().toISOString(), router: router.id, routerHash: router.contentHash,
+    profileId: profile.id, name: profile.name, version: profile.version, hash: profile.contentHash, workflowId, reason, scope,
+    runtime, model: session.model, provider, sources, status: 'running',
+  });
+  return { id: profile.id, name: profile.name };
+}
+
 async function getRuntime(ticket: RunTicket, session: Session, skillPrompt = ''): Promise<RuntimeAdapter> {
   runs.assertCurrent(ticket);
   const developmentMode = (session.workMode ?? 'development') === 'development';
@@ -1013,10 +1034,7 @@ async function getRuntime(ticket: RunTicket, session: Session, skillPrompt = '')
   const apiKey = kind === 'grok_build_acp' ? grokSettings.apiKey(grokProvider!.id) : settings.credential(provider!.id).read(provider!.baseUrl);
   if (!apiKey) throw new Error('请先在【模型中转站】中配置该中转站的 API Key');
   const currentTask = skillPrompt;
-  let expert: Resolution | undefined;
-  try { expert = resolveExpert(store.expertProfiles(),session,store.expertSelection(session.id),currentTask); }
-  catch { emit(session.id,'tool','专家档案读取失败，本轮使用普通 Agent'); }
-  if (expert && !expert.profile && /无效|不可用|未启用/.test(expert.reason)) emit(session.id,'tool',expert.reason);
+  const expert = resolveSessionExpert(session, currentTask);
   const product = expert?.profile && expert.scope.find(item => item !== 'COMMON');
   const documents = (developmentMode ? applicableDocuments(store.listDocuments(), session) : []).filter(item =>
     !expert?.profile || item.kind !== 'dictionary' || item.system === '通用' || !product || item.system === product);
@@ -1130,12 +1148,9 @@ async function getRuntime(ticket: RunTicket, session: Session, skillPrompt = '')
     developerInstructions = performanceService ? await performanceService.augmentContext(session, requiredInstructions) : requiredInstructions;
   }
   runs.assertCurrent(ticket);
-  if (expert?.profile && expert.router) {
-    const p = expert.profile;
-    store.saveExpertRun({id:ticket.orchestrationId,sessionId:session.id,createdAt:new Date().toISOString(),router:expert.router.id,routerHash:expert.router.contentHash,
-      profileId:p.id,name:p.name,version:p.version,hash:p.contentHash,workflowId:expert.workflowId,reason:expert.reason,scope:expert.scope,runtime:kind,
-      model:session.model,provider:provider?.id ?? grokProvider?.id,sources:expertSources,status:'running'});
-    emit(session.id,'tool',p.name + ' · ' + expert.reason + (manualFailure ? ' · ' + manualFailure : ''));
+  const expertSpeaker = recordSessionExpert(ticket.orchestrationId, session, expert, kind, provider?.id ?? grokProvider?.id, expertSources);
+  if (expertSpeaker && expert) {
+    emit(session.id,'tool',expertSpeaker.name + ' · ' + expert.reason + (manualFailure ? ' · ' + manualFailure : ''));
   }
   const maxParallelDictionaryReads = performanceSettings?.enabled && performanceSettings.safeParallelEnabled ? performanceSettings.maxParallelReadOperations : 1;
   const lifecycleSpans = new Map<string, string | undefined>();
@@ -1316,8 +1331,7 @@ async function getRuntime(ticket: RunTicket, session: Session, skillPrompt = '')
       await sessionGit.finish(current).catch(error => emit(current.id, 'error', `会话变更归属核验失败：${error instanceof Error ? error.message : String(error)}`));
       if (!runs.isCurrent(ticket) || ticket.cancelled) { terminalSessions.delete(current.id); terminalOutcomes.delete(current.id); return; }
     }
-    const speaker = (event.type === 'message' || event.type === 'delta') && expert?.profile
-      ? { id: expert.profile.id, name: expert.profile.name } : undefined;
+    const speaker = event.type === 'message' || event.type === 'delta' ? expertSpeaker : undefined;
     emit(current.id, event.type, event.text, event.requestId, undefined, event.approval, event.activity, undefined, speaker);
     if (event.type === 'status' && event.text === 'completed' && current.projectId && current.workspacePath) {
       try {
@@ -2369,6 +2383,11 @@ if (primaryInstance) app.whenReady().then(async () => {
     emit(session.id, 'status', 'running');
 
     let bufferedDelta = '';
+    const expertRunId = randomUUID();
+    let speaker: AgentEvent['expert'];
+    const publishReply = (type: 'delta' | 'message', text: string) => {
+      emit(session.id, type, text, undefined, undefined, undefined, undefined, undefined, speaker);
+    };
     const knownSecrets = settings.memorySecrets().filter(Boolean);
     const publishDelta = (chunk: string) => {
       bufferedDelta += chunk;
@@ -2382,11 +2401,14 @@ if (primaryInstance) app.whenReady().then(async () => {
       if (!safeLength) return;
       const safe = settings.redact(bufferedDelta.slice(0, safeLength));
       bufferedDelta = bufferedDelta.slice(safeLength);
-      if (safe) emit(session.id, 'delta', safe);
+      if (safe) publishReply('delta', safe);
     };
 
     quickChatControllers.set(session.id, controller);
     try {
+      const expert = resolveSessionExpert(session, userPrompt);
+      speaker = recordSessionExpert(expertRunId, session, expert, runtimeKind, session.providerId);
+      const professional = expert?.profile ? '\n\n' + expertInstructions(expert) : '';
       const imageInputs = await Promise.all(attachments.filter(item => item.kind === 'image').map(item => conversationImageDataUrl(session.id, item.id, true)));
       const messages = [...history, { role: 'user' as const, text: prompt, ...(imageInputs.length ? { images: imageInputs } : {}) }];
       const memorySettings = normalizeMemorySettings(store.getMemorySettings());
@@ -2397,16 +2419,17 @@ if (primaryInstance) app.whenReady().then(async () => {
         try { historyContext = sessionHistoryContext(sessionHistoryCandidates(store, session, userPrompt, knownSecrets)); }
         catch { console.warn('[session-history] 本轮历史会话检索失败'); }
       }
-      const referenceContext = (memories.length ? '\n' + buildDeveloperContext([], memories) : '') + historyContext;
+      const referenceContext = professional + (memories.length ? '\n' + buildDeveloperContext([], memories) : '') + historyContext;
       const output = await streamQuickChat({
         baseUrl: baseUrl!, apiKey, model: session.model, backend, messages, signal: controller.signal, onDelta: publishDelta, fetcher: fetchForSession, referenceContext,
       });
       if (bufferedDelta) {
         const safe = settings.redact(bufferedDelta);
-        if (safe) emit(session.id, 'delta', safe);
+        if (safe) publishReply('delta', safe);
         bufferedDelta = '';
       }
-      emit(session.id, 'message', settings.redact(output));
+      publishReply('message', settings.redact(output));
+      if (speaker) finishExpertRun(store, expertRunId, 'completed');
       emit(session.id, 'status', 'completed');
       if (queuedTurnId) followups.markDispatched(session.id, queuedTurnId);
       for (const attachment of attachments) pendingConversationAttachments.get(session.id)?.delete(attachment.id);
@@ -2414,10 +2437,12 @@ if (primaryInstance) app.whenReady().then(async () => {
     } catch (error) {
       const latest = store.getSession(session.id) ?? session;
       if (controller.signal.aborted) {
+        if (speaker) finishExpertRun(store, expertRunId, 'interrupted');
         store.saveSession({ ...latest, status: 'interrupted' });
         emit(session.id, 'status', 'interrupted', undefined, 'session.cancelled');
       } else {
         const message = settings.redact(error instanceof Error ? error.message : String(error));
+        if (speaker) finishExpertRun(store, expertRunId, 'failed', message.slice(0, 300));
         store.saveSession({ ...latest, status: 'failed' });
         emit(session.id, 'error', message);
         emit(session.id, 'status', 'failed');
@@ -2445,8 +2470,10 @@ if (primaryInstance) app.whenReady().then(async () => {
     quickChatControllers.set(session.id, controller);
 
     try {
+      const profile = resolveSessionExpert(session, userPrompt)?.profile;
+      const speaker = profile ? { id: profile.id, name: profile.name } : undefined;
       const output = await lookupWeatherForecast({ query, signal: controller.signal, fetcher: fetchForSession });
-      emit(session.id, 'message', settings.redact(output));
+      emit(session.id, 'message', settings.redact(output), undefined, undefined, undefined, undefined, undefined, speaker);
       emit(session.id, 'status', 'completed');
       if (queuedTurnId) followups.markDispatched(session.id, queuedTurnId);
       return { queued: false };

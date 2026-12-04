@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ExpertProfile, ExpertRole, ExpertSelection } from '../../domain/src/expert';
+import { defaultExpertProfile } from '../../domain/src/expert';
 import type { Session } from '../../domain/src';
 import { manualProductScope } from '../../operation-manuals/src';
 
@@ -52,25 +53,15 @@ const intents: [ExpertRole, RegExp][] = [
   ['requirements_analyst', /需求|业务流程|业务规则/],
 ];
 export function resolveExpert(profiles: ExpertProfile[], session: Pick<Session,'system'|'manualKnowledgeScope'|'jiraIssue'|'projectId'|'workMode'>, selected: ExpertSelection, prompt: string) {
-  const isDelivery = (session.workMode ?? 'development') === 'delivery';
   const scope = selected.scope === 'auto' ? session.manualKnowledgeScope : selected.scope;
   const product = scope && !['auto','off'].includes(scope) ? scope : session.system;
   const scoped = manualProductScope(scope, product, session.projectId || (product && product !== '通用') ? '' : prompt);
-  const recognizedProject = ['MES5','MES6','WMS'].includes(session.system ?? '');
-  const applicable = ['MES5','MES6','WMS'].includes(product ?? '') || (!session.projectId && scoped.length === 2 && ['MES5','MES6','WMS'].includes(scoped[0]));
   const plain = (reason: string) => ({ reason, scope: scoped, profile: undefined, router: undefined, workflowId: '', steps: [] as string[] });
   if (selected.profileId === 'off') return plain('会话已选择普通 Agent');
   const explicit = profiles.find(p => prompt.startsWith('@' + p.name) || prompt.startsWith('使用' + p.name));
   const pinned = explicit?.id ?? (selected.profileId === 'auto' ? undefined : selected.profileId);
-  // 交付会话未手动固定时，默认走交付总专家；开发会话走 isDefault 专家
-  const start = pinned ? profiles.find(p => p.id === pinned)
-    : isDelivery ? (profiles.find(p => p.id === delivery && p.enabled) ?? profiles.find(p => p.isDefault))
-    : profiles.find(p => p.isDefault);
+  const start = pinned ? profiles.find(p => p.id === pinned) : defaultExpertProfile(profiles, session.workMode);
   if (!start?.enabled || !start.steps?.length || stamp(start).contentHash !== start.contentHash) return plain('专家未启用或档案无效，本轮使用普通 Agent');
-  // 交付会话不受产品范围限制
-  if (!isDelivery && ((!applicable && start.familyId === engineering) || (!pinned && session.projectId && !recognizedProject) || (!pinned && !applicable))) {
-    return plain('产品范围不适用，请选择产品或交付专家');
-  }
   const task = [prompt,session.jiraIssue?.summary].filter(Boolean).join('\n');
   const match = intents.find(([, test]) => test.test(task));
   let target = match && builtinProfiles.find(p => p.role === match[0]);

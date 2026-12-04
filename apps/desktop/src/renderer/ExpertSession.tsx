@@ -4,9 +4,10 @@ import { formatLocalDateTime } from './message-timing';
 import { ExpertAvatar } from './ExpertAvatar';
 import { Icon } from './ui';
 import type { ExpertProfile, ExpertRun, ExpertSelection } from '../../../../packages/domain/src/expert';
+import { defaultExpertProfile } from '../../../../packages/domain/src/expert';
 import './expert-session.css';
 
-export function ExpertSession({ session, running, latestExpert, open }: {session:Session; running:boolean; latestExpert?:AgentEvent['expert']; open:()=>void}) {
+export function ExpertSession({ session, running, latestExpert, settingsOpen, open }: {session:Session; running:boolean; latestExpert?:AgentEvent['expert']; settingsOpen:boolean; open:()=>void}) {
   const api = window.jinggong.experts;
   const panelId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -16,26 +17,25 @@ export function ExpertSession({ session, running, latestExpert, open }: {session
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
   useEffect(()=>{
+    if (!api || settingsOpen) return;
     let live = true;
-    if (api) Promise.all([api.profiles(),api.session(session.id)]).then(([p,s])=>{
-      if (live) {setProfiles(p); setSelection(s.selection); setRuns(s.runs);}
+    Promise.all([api.profiles(),api.session(session.id)]).then(([p,s])=>{
+      if (live) {setProfiles(p); setSelection(s.selection); setRuns(s.runs); setError('');}
     }).catch(e=>{if (live) setError(String(e));});
     return ()=>{live=false;};
-  },[api,session.id,session.status,running]);
+  },[api,session.id,session.status,running,settingsOpen]);
   async function select(next:ExpertSelection) {
     if (!api) return;
     setBusy(true);
     try {await api.select(session.id,next);setSelection(next);setError('');} catch(e){setError(String(e));} finally {setBusy(false);}
   }
   if (!api) return null;
-  const isDelivery = (session.workMode ?? 'development') === 'delivery';
   const scope = selection.scope === 'auto' ? session.manualKnowledgeScope && session.manualKnowledgeScope !== 'auto' ? session.manualKnowledgeScope : session.system : selection.scope;
-  const selected = selection.profileId === 'auto' || selection.profileId === 'off'
-    ? undefined
-    : profiles.find(p=>p.id===selection.profileId);
   const automatic = selection.profileId === 'auto';
+  const enabledProfiles = profiles.filter(profile => profile.enabled);
+  const selected = enabledProfiles.find(profile => profile.id === selection.profileId);
   const displayedExpert = automatic
-    ? latestExpert ?? (isDelivery ? { id: 'project-delivery', name: '项目交付总专家' } : undefined)
+    ? latestExpert ?? defaultExpertProfile(profiles, session.workMode)
     : selected;
   const summaryName = displayedExpert?.name ?? (automatic ? '自动路由' : '普通 Agent');
   const summaryMode = automatic && latestExpert ? (running ? '自动路由 · 本轮专家' : '自动路由 · 最近回复') : '';
@@ -52,7 +52,7 @@ export function ExpertSession({ session, running, latestExpert, open }: {session
         <button className="expert-session-center" type="button" onClick={() => { panelRef.current?.hidePopover(); open(); }}>专家中心<Icon name="chevron" /></button>
       </header>
       <div className="expert-session-fields">
-        <label>专家角色<select value={selection.profileId} disabled={running || busy} onChange={e=>void select({...selection,profileId:e.target.value})}><option value="auto">自动路由</option><option value="off">普通 Agent</option>{profiles.filter(p=>p.enabled).map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+        <label>专家角色<select value={automatic || selected ? selection.profileId : 'off'} disabled={running || busy} onChange={e=>void select({...selection,profileId:e.target.value})}><option value="auto">自动路由</option><option value="off">普通 Agent</option>{enabledProfiles.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
         <label>产品知识范围<select value={selection.scope} disabled={running || busy} onChange={e=>void select({...selection,scope:e.target.value as ExpertSelection['scope']})}>{['auto','off','MES5','MES6','WMS','SRM','JMOM','PDA'].map(s=><option key={s} value={s}>{s === 'auto' ? '自动 · '+(scope ?? '未知') : s === 'off' ? '关闭手册' : s}</option>)}</select></label>
       </div>
       {error && <p className="expert-session-error" role="alert">{error}</p>}

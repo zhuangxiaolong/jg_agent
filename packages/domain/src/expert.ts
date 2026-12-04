@@ -10,6 +10,12 @@ export interface ExpertProfile {
 export interface ExpertUsage { profileId: string; usageCount: number; lastUsedAt: string }
 export type ExpertScope = NonNullable<Session['manualKnowledgeScope']>;
 export interface ExpertSelection { profileId: string; scope: ExpertScope }
+export function defaultExpertProfile(profiles: ExpertProfile[], workMode: Session['workMode']): ExpertProfile | undefined {
+  const enabled = profiles.filter(profile => profile.enabled);
+  const delivery = workMode === 'delivery' ? enabled.find(profile => profile.id === 'project-delivery') : undefined;
+  return delivery ?? enabled.find(profile => profile.isDefault);
+}
+
 export interface ExpertSource { kind: string; id: string; label: string; hash: string; version?: string }
 export interface ExpertRun {
   id: string; sessionId: string; createdAt: string; router: string; routerHash: string; profileId: string; name: string; version: number; hash: string;
