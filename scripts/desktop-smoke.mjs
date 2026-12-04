@@ -5,6 +5,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { tsImport } from 'tsx/esm/api';
 
@@ -103,10 +104,89 @@ async function checkDeliverySessionBinding(page) {
   assert.equal(deliveryRuns.length, 1);
   assert.equal(deliveryRuns[0].status, 'failed');
   checks.push('交付本机文件任务经真实 IPC 进入完整 Runtime 流程，未配置凭据时未发起模型请求');
+  await checkBackgroundBrowser(page, linkedDeliverySession.id, '交付');
   await page.getByRole('button', { name: '开发模式', exact: true }).click();
   await expect(page.getByRole('heading', { name: '研发任务工作台', exact: true })).toBeVisible();
 }
-try {
+
+async function checkBackgroundBrowser(page, sessionId, mode) {
+  const cookie = `report-session-${randomUUID()}=verified`;
+  const server = createServer((request, response) => {
+    if (request.url?.split('?')[0] === '/login') {
+      response.writeHead(303, { 'Set-Cookie': `${cookie}; HttpOnly; Path=/`, Location: '/' });
+      return response.end();
+    }
+    if (request.url === '/export') {
+      response.writeHead(200, { 'Content-Disposition': 'attachment; filename=report.csv', 'Content-Type': 'text/csv' });
+      return response.end('name\nquarterly\n');
+    }
+    response.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (!request.headers.cookie?.includes(cookie)) return response.end('<form action="/login"><button>登录报表平台</button></form>');
+    response.end(`<!doctype html><title>报表设计器</title>
+      <form id="report"><input id="name"><button>保存</button></form><output id="saved"></output>
+      <canvas id="design" width="300" height="180" style="position:absolute;left:20px;top:100px;background:#def"></canvas>
+      <a style="position:absolute;top:310px" href="/export">下载报表</a>
+      <script>
+        report.onsubmit = event => { event.preventDefault(); saved.textContent = report.elements[0].value; };
+        const designer = document.querySelector('#design');
+        designer.onpointerdown = event => { designer.dataset.start = event.clientX; };
+        designer.onpointerup = event => { designer.dataset.distance = event.clientX - Number(designer.dataset.start); };
+        designer.onclick = () => { designer.dataset.clicked = 'yes'; };
+      </script>`);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const action = input => page.evaluate(({ sessionId, input }) => window.jinggong.browserAction(sessionId, input), { sessionId, input });
+  const state = () => page.evaluate(id => window.jinggong.browserState(id), sessionId);
+  const browserPanel = page.getByRole('region', { name: '会话浏览器', exact: true });
+  try {
+    const initial = await action({ action: 'open', url, showPanel: false });
+    assert.match(initial.text, /登录报表平台/);
+    assert.equal((await state()).visible, false);
+    await expect(browserPanel).toHaveCount(0);
+    await action({ action: 'open', showPanel: true });
+    await expect(browserPanel).toBeVisible();
+    await expect(page.getByRole('region', { name: mode === '交付' ? '右侧信息面板' : '右侧任务与代码面板', exact: true })).toHaveCount(0);
+    await action({ action: 'click', selector: 'button' });
+    await expect.poll(async () => (await action({ action: 'snapshot' })).text).toContain('报表设计器');
+    await browserPanel.getByRole('button', { name: '收起浏览器', exact: true }).click();
+    await expect(browserPanel).toHaveCount(0);
+
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
+    await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized())).toBe(true);
+    assert.match((await action({ action: 'open', url, showPanel: false })).text, /报表设计器/);
+    await action({ action: 'fill', selector: '#name', value: '季度报表' });
+    await action({ action: 'press', selector: '#name', key: 'Enter' });
+    await expect.poll(async () => (await action({ action: 'snapshot' })).text).toContain('季度报表');
+    assert.equal(JSON.parse((await action({ action: 'evaluate', script: 'document.querySelector("#saved").textContent' })).text).result, '季度报表');
+    await action({ action: 'click_at', x: 40, y: 130 });
+    await action({ action: 'drag', x: 40, y: 130, toX: 180, toY: 160 });
+    const canvas = JSON.parse((await action({ action: 'evaluate', script: '({ ...document.querySelector("canvas").dataset })' })).text).result;
+    assert.equal(canvas.clicked, 'yes');
+    assert.equal(canvas.distance, '140');
+    const screenshot = await action({ action: 'screenshot' });
+    assert.match(screenshot.imageUrl, /^data:image\/png;base64,/);
+    const capturedCanvas = await app.evaluate(({ nativeImage }, imageUrl) => {
+      const image = nativeImage.createFromDataURL(imageUrl);
+      return image.toBitmap().includes(Buffer.from([0xff, 0xee, 0xdd, 0xff]));
+    }, screenshot.imageUrl);
+    assert.equal(capturedCanvas, true, '后台截图应包含报表设计画布的背景色');
+    await action({ action: 'click', selector: 'a' });
+    await expect.poll(async () => (await state()).downloads.length).toBe(1);
+    assert.equal(await readFile((await state()).downloads[0], 'utf8'), 'name\nquarterly\n');
+    assert.equal((await state()).visible, false);
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized()), true);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore());
+    await page.getByRole('button', { name: '打开会话浏览器', exact: true }).click();
+    await expect(browserPanel).toBeVisible();
+    assert.match((await action({ action: 'snapshot' })).text, /季度报表/);
+    await browserPanel.getByRole('button', { name: '收起浏览器', exact: true }).click();
+    checks.push(`${mode}会话可后台打开同一报表页，收起并最小化后完成表单保存、画布点击拖拽、截图与下载，重新展开保留网页状态`);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+async function runDesktopSmoke() {
   let page = await launch();
   assert.ok(page.url().startsWith('file:'));
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
@@ -131,6 +211,15 @@ try {
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900));
   await checkDeliveryMemorySettings(page);
   await checkDeliverySessionBinding(page);
+  if (process.argv.includes('--browser')) {
+    await page.locator('.top-nav').getByRole('button', { name: '新建会话', exact: true }).click();
+    await expect(page.getByRole('button', { name: '打开会话浏览器', exact: true })).toBeEnabled();
+    const developmentSession = (await page.evaluate(() => window.jinggong.bootstrap('development'))).sessions[0];
+    assert.ok(developmentSession);
+    await checkBackgroundBrowser(page, developmentSession.id, '开发');
+    console.log(JSON.stringify({ passed: true, checks }, null, 2));
+    return;
+  }
   await page.getByRole('button', { name: '现场问题诊断', exact: true }).click();
   await page.locator('.diagnostics-header-actions').getByRole('button', { name: '新建问题', exact: true }).click();
   const diagnosticsDialog = page.getByRole('dialog', { name: '新建现场问题', exact: true });
@@ -1076,4 +1165,7 @@ try {
   const reportName = process.env.JINGGONG_TEST_EXE ? 'desktop-packaged-smoke.json' : 'desktop-smoke.json';
   await writeFile(`test-results/${reportName}`, JSON.stringify({ date: new Date().toISOString(), passed: true, checks, testData: root, executable: process.env.JINGGONG_TEST_EXE ?? '开发 Electron', nodeOnApplicationPath: !process.env.JINGGONG_TEST_NO_NODE, modelInference: '未执行：用户选择独立配置模型凭据；未使用测试密钥发起请求', cleanWindows: '未执行：当前为开发机器；仅限制应用PATH，无全新用户环境' }, null, 2));
   console.log(JSON.stringify({ passed: true, checks }, null, 2));
-} finally { if (app) await app.close(); }
+}
+
+try { await runDesktopSmoke(); }
+finally { if (app) await app.close(); }

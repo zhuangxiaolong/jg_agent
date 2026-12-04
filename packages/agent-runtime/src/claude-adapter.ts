@@ -8,14 +8,16 @@ import { z } from 'zod';
 import type { McpSdkServerConfigWithInstance, McpServerConfig, Options, SandboxSettings, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { ReasoningEffort, RuntimeAccess, RuntimeHealth, RuntimeKind } from '../../domain/src/index';
 import type { RuntimeAdapter } from './manager';
-import type { RuntimeEvent, RuntimeToolInvocation } from './index';
+import type { RuntimeEvent, RuntimeOptions, RuntimeToolInvocation } from './index';
 import { AuthorizedDirectoryBroker, AUTHORIZED_DIRECTORY_TOOLS, type AuthorizedDirectoryPolicy } from './authorized-directory-broker';
+import { BROWSER_TOOL, browserActionSchema } from './browser-tool';
 import { ProjectReadBroker, PROJECT_READ_TOOLS, PROJECT_WRITE_TOOLS } from './project-read-broker';
 import { buildClaudeExecutionInstructions, claudeReasoningOptions } from './claude-execution';
 
 /** 当前 PoC 锁定的官方 SDK 版本。正式打包时必须与 native binary 一起锁定。 */
 export const CLAUDE_AGENT_SDK_RUNTIME_VERSION = '0.3.319';
 export const CLAUDE_AGENT_SDK_RUNTIME_KIND = 'claude_agent_sdk' as RuntimeKind;
+const CLAUDE_BROWSER_TOOL_NAME = `mcp__jinggong_browser__${BROWSER_TOOL.name}`;
 /** 等待模型时连续没有 SDK 事件的保护窗口。 */
 export const CLAUDE_STREAM_IDLE_TIMEOUT_MS = 5 * 60_000;
 /** 连接测试保持较短的等待时间，避免配置检查长时间挂起。 */
@@ -88,6 +90,7 @@ export interface ClaudeRuntimeOptions {
   authorizedDirectories?: () => AuthorizedDirectoryPolicy;
   requestDirectoryAccess?: () => Promise<Record<string, unknown>>;
   beforeWrite?: (relativePath: string, content: string | null) => Promise<void>;
+  browser?: RuntimeOptions['browser'];
   toolGateway?: (request: RuntimeToolInvocation, execute: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>;
   sdkLoader?: ClaudeSdkLoader;
   env?: Record<string, string | undefined>;
@@ -493,6 +496,7 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
       const sdk = await this.loadSdk();
       controlled = controlledMode ? await this.controlledTools(sdk, session, controller) : undefined;
       documents = !controlled && this.options.authorizedDirectories ? await this.authorizedDocumentTools(sdk, session, controller) : undefined;
+      const browser = !controlled && this.options.browser ? this.browserTools(sdk, session, controller, this.options.browser) : undefined;
       const additionalDirectories = controlled ? [] : await this.validateAdditionalDirectories(session.cwd, this.options.additionalDirectories ?? []);
       const userPrompt = inputQueue ?? (controlled
         ? (async function* (): AsyncGenerator<SDKUserMessage> {
@@ -516,7 +520,10 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
           strictMcpConfig: true,
           systemPrompt: { type: 'preset' as const, preset: 'claude_code' as const, append: controlledInstructions! },
         } : this.options.runtimeAccess === 'confirm' ? { permissionMode: 'default' as const } : { permissionMode: 'bypassPermissions' as const, allowDangerouslySkipPermissions: true as const }),
-        ...(!controlled && documents ? { mcpServers: { jinggong_documents: documents.server }, strictMcpConfig: true } : {}),
+        ...(!controlled && (documents || browser) ? { mcpServers: {
+          ...(documents ? { jinggong_documents: documents.server } : {}),
+          ...(browser ? { jinggong_browser: browser } : {}),
+        }, strictMcpConfig: true } : {}),
         includePartialMessages: true,
         ...(!controlled ? { systemPrompt: {
           type: 'preset' as const, preset: 'claude_code' as const,
@@ -530,6 +537,7 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
         ...(session.nativeSessionId ? { resume: session.nativeSessionId } : {}),
         canUseTool: async (toolName, input, request) => {
           if (controlled) return controlled.names.includes(toolName) ? { behavior: 'allow' } : { behavior: 'deny', message: '当前会话只允许平台受控文件工具' };
+          if (browser && toolName === CLAUDE_BROWSER_TOOL_NAME) return { behavior: 'allow' };
           if (toolName.startsWith('mcp__')) return documents?.names.includes(toolName) ? { behavior: 'allow' } : { behavior: 'deny', message: '当前会话未授权此 MCP 工具' };
           if (this.options.runtimeAccess === 'confirm') {
             const signal = AbortSignal.any([controller.signal, request.signal]);
@@ -693,6 +701,28 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
     }));
     // 保持工作区路径校验，这里只消除 Windows 路径别名差异，不扩大 SDK 可写范围。
     return { ...sandbox, filesystem: { ...filesystem, allowWrite } };
+  }
+
+  private browserTools(sdk: ClaudeSdkModule, session: ClaudeSession, controller: AbortController, browser: NonNullable<ClaudeRuntimeOptions['browser']>): McpSdkServerConfigWithInstance {
+    if (!sdk.tool || !sdk.createSdkMcpServer) throw new Error('当前 Claude SDK 缺少会话浏览器 MCP 工具能力');
+    const assertActive = () => {
+      if (this.closed || this.sessions.get(session.id) !== session || session.controller !== controller || controller.signal.aborted) throw new Error('Claude 浏览器工具已不属于当前活动任务');
+    };
+    const tool = sdk.tool(BROWSER_TOOL.name, BROWSER_TOOL.description, browserActionSchema.shape, async input => {
+      try {
+        assertActive();
+        const result = await browser(input);
+        assertActive();
+        const screenshot = result.imageUrl?.match(/^data:(image\/png);base64,([A-Za-z0-9+/=]+)$/);
+        return { content: [
+          { type: 'text' as const, text: result.text },
+          ...(screenshot ? [{ type: 'image' as const, mimeType: screenshot[1], data: screenshot[2] }] : []),
+        ] };
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text' as const, text: redact(error instanceof Error ? error.message : String(error), this.options.apiKey) }] };
+      }
+    }, { alwaysLoad: true });
+    return sdk.createSdkMcpServer({ name: 'jinggong_browser', version: '1.0.0', tools: [tool], alwaysLoad: true });
   }
 
   private async authorizedDocumentTools(sdk: ClaudeSdkModule, session: ClaudeSession, controller: AbortController): Promise<{ names: string[]; server: McpSdkServerConfigWithInstance }> {

@@ -500,6 +500,48 @@ test('Claude 默认完全访问支持工作区外原生读写，不因文档工�
   } finally { await adapter.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test('Claude 浏览器 MCP 在活动轮次返回截图，任务结束后拒绝旧工具回调', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'claude-browser-'));
+  const executablePath = join(cwd, 'claude.exe');
+  await writeFile(executablePath, 'fixture');
+  const toolName = 'mcp__jinggong_browser__browser_action';
+  let definition: SdkMcpToolDefinition<any> | undefined;
+  let calls = 0;
+  const input = { action: 'screenshot' };
+  const sdk: ClaudeSdkModule = {
+    tool,
+    createSdkMcpServer(options) {
+      if (options.name === 'jinggong_browser') definition = options.tools?.[0];
+      return createSdkMcpServer(options);
+    },
+    query({ options }) {
+      assert.ok(options.mcpServers?.jinggong_browser);
+      assert.ok(options.mcpServers?.jinggong_documents);
+      return { async *[Symbol.asyncIterator]() {
+        assert.ok(definition);
+        assert.equal((await options.canUseTool!(toolName, input, { toolName, input, signal: options.abortController.signal })).behavior, 'allow');
+        assert.deepEqual((await definition.handler(input, {})).content, [
+          { type: 'text', text: '截图完成' },
+          { type: 'image', mimeType: 'image/png', data: 'dGVzdA==' },
+        ]);
+        yield { type: 'result', subtype: 'success' };
+      } };
+    },
+  };
+  const adapter = new ClaudeAgentSdkRuntimeAdapter({
+    model: 'claude-test', apiKey: 'fixture', executablePath, sdkLoader: async () => sdk,
+    authorizedDirectories: () => ({ mode: 'restricted', directories: [] }),
+    browser: async action => { assert.deepEqual(action, input); calls++; return { text: '截图完成', imageUrl: 'data:image/png;base64,dGVzdA==' }; },
+  });
+  try {
+    const thread = await adapter.startSession(cwd);
+    await adapter.sendTurn(thread, '截取会话网页', cwd);
+    assert.ok(definition);
+    assert.equal((await definition.handler(input, {})).isError, true);
+    assert.equal(calls, 1);
+  } finally { await adapter.close(); await rm(cwd, { recursive: true, force: true }); }
+});
+
 test('Claude 授权模式仅启用 MCP broker，动态撤销目录并限制项目写入范围', async () => {
   const root = join(tmpdir(), `claude-directory-tools-${Date.now()}`);
   const cwd = join(root, 'workspace');

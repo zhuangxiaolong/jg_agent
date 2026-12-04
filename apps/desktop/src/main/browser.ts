@@ -2,16 +2,53 @@ import { BrowserWindow, WebContentsView, type WebFrameMain, type WebContents } f
 import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { z } from 'zod';
 import type { BrowserPanelState, BrowserViewport } from '../../../../packages/domain/src';
+import { browserActionSchema as actionSchema } from '../../../../packages/agent-runtime/src/browser-tool';
 import { browserViewportBounds, browserViewportSchema } from './browser-viewport';
 
-const actionSchema = z.object({ action: z.enum(['open', 'snapshot', 'click', 'fill', 'select', 'press', 'evaluate', 'screenshot', 'back', 'forward', 'reload', 'tab']), url: z.string().max(4000).optional(), ref: z.string().max(100).optional(), selector: z.string().max(2000).optional(), frame: z.string().max(100).optional(), value: z.string().max(50000).optional(), script: z.string().max(100000).optional(), key: z.string().max(100).optional(), tabId: z.string().max(100).optional() }).strict();
 function pageUrl(value: string): string { const url = new URL(value); if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('浏览器地址须为 HTTP 或 HTTPS'); return url.toString(); }
 interface Tab { id: string; view: WebContentsView; contents: WebContents }
 interface BrowserState { tabs: Tab[]; active: string; downloads: string[]; sessionId: string; visible: boolean }
 
-/** 网页运行于独立 WebContents，无本机 Node 和应用 IPC；AI 通过同一可见页面操作。 */
+const namedKeys: Record<string, number> = { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, ' ': 32, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Insert: 45, Delete: 46 };
+const keyAliases: Record<string, string> = { Return: 'Enter', Esc: 'Escape', Space: ' ', Left: 'ArrowLeft', Up: 'ArrowUp', Right: 'ArrowRight', Down: 'ArrowDown' };
+
+function browserDebugger(contents: WebContents) {
+  const connection = contents.debugger;
+  if (!connection.isAttached()) connection.attach();
+  return connection;
+}
+
+async function pressKey(contents: WebContents, requested: string) {
+  const key = keyAliases[requested] ?? requested;
+  const functionKey = /^F([1-9]|1[0-9]|2[0-4])$/.exec(key);
+  const virtualKey = namedKeys[key] ?? (functionKey ? 111 + Number(functionKey[1]) : /^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : undefined);
+  const text = key === 'Enter' ? '\r' : [...key].length === 1 ? key : '';
+  if (!virtualKey && !text) throw new Error(`浏览器不支持该按键：${requested}`);
+  const connection = browserDebugger(contents);
+  const options = { key, windowsVirtualKeyCode: virtualKey };
+  await connection.sendCommand('Input.dispatchKeyEvent', { ...options, type: text ? 'keyDown' : 'rawKeyDown', ...(text ? { text } : {}) });
+  await connection.sendCommand('Input.dispatchKeyEvent', { ...options, type: 'keyUp' });
+}
+
+async function pointerGesture(contents: WebContents, action: ReturnType<typeof actionSchema.parse>) {
+  const { x, y, toX, toY } = action;
+  const drag = action.action === 'drag';
+  if (x === undefined || y === undefined || (drag && (toX === undefined || toY === undefined))) throw new Error('请提供浏览器视口坐标');
+  const end = drag ? { x: toX!, y: toY! } : { x, y };
+  const connection = browserDebugger(contents);
+  await connection.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+  await connection.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+  try {
+    if (drag) for (let step = 1; step <= 8; step++) {
+      await connection.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + (end.x - x) * step / 8, y: y + (end.y - y) * step / 8, button: 'left', buttons: 1 });
+    }
+  } finally {
+    await connection.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...end, button: 'left', buttons: 0, clickCount: 1 });
+  }
+}
+
+/** 网页运行于独立 WebContents，无本机 Node 和应用 IPC。面板只负责展示会话网页。 */
 export class BrowserManager {
   private readonly states = new Map<string, BrowserState>();
   private viewport?: BrowserViewport;
@@ -30,8 +67,11 @@ export class BrowserManager {
     this.newTab(state); return state;
   }
   private newTab(state: BrowserState, contents?: WebContents): Tab {
-    const view = new WebContentsView(contents ? { webContents: contents } : { webPreferences: { partition: 'persist:jinggong-browser', contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true } });
+    const view = new WebContentsView(contents ? { webContents: contents } : { webPreferences: { partition: 'persist:jinggong-browser', contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, backgroundThrottling: false } });
     const tab = { id: randomUUID(), view, contents: view.webContents }; state.tabs.push(tab);
+    if (contents) contents.setBackgroundThrottling(false);
+    // 从后台首次打开时没有面板尺寸，给报表设计器一个可布局的视口。
+    view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
     view.setVisible(false);
     this.owner.contentView.addChildView(view); state.active = tab.id;
     view.webContents.setWindowOpenHandler(details => {
@@ -89,16 +129,24 @@ export class BrowserManager {
     if (state) { state.visible = false; this.layout(); this.publish(state); }
   }
   async open(sessionId: string, url?: string): Promise<void> { await this.action(sessionId, { action: 'open', ...(url ? { url } : {}) }); }
-  async action(sessionId: string, input: unknown): Promise<{ text: string; imageUrl?: string }> {
+  async action(sessionId: string, input: unknown, showPanelOnOpen = true): Promise<{ text: string; imageUrl?: string }> {
     const action = actionSchema.parse(input), state = this.state(sessionId);
     if (action.tabId) { if (!state.tabs.some(tab => tab.id === action.tabId)) throw new Error('浏览器标签不存在'); state.active = action.tabId; this.layout(); this.publish(state); }
     const tab = state.tabs.find(tab => tab.id === state.active)!;
     const contents = tab.contents;
-    if (action.action === 'open') { state.visible = true; this.layout(); this.publish(state); if (action.url) await contents.loadURL(pageUrl(action.url)); }
+    if (action.action === 'open') {
+      if (action.showPanel ?? showPanelOnOpen) { state.visible = true; this.layout(); this.publish(state); }
+      if (action.url) await contents.loadURL(pageUrl(action.url));
+    }
     else if (action.action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
     else if (action.action === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
     else if (action.action === 'reload') contents.reload();
-    else if (action.action === 'screenshot') return { text: JSON.stringify(this.status(state)), imageUrl: (await contents.capturePage()).toDataURL() };
+    else if (action.action === 'screenshot') {
+      const screenshot = await contents.capturePage(undefined, { stayHidden: true });
+      if (screenshot.isEmpty()) throw new Error('浏览器截图为空，请等待页面完成渲染后重试');
+      return { text: JSON.stringify(this.status(state)), imageUrl: screenshot.toDataURL() };
+    }
+    else if (action.action === 'click_at' || action.action === 'drag') await pointerGesture(contents, action);
     else if (action.action !== 'snapshot' && action.action !== 'tab') {
       const frames = contents.mainFrame.framesInSubtree;
       const frame = action.frame ? frames.find(item => `${item.processId}:${item.routingId}` === action.frame) : contents.mainFrame;
@@ -119,10 +167,8 @@ export class BrowserManager {
         if (args.action === 'select') { if (!(element instanceof HTMLSelectElement)) throw Error('该元素不是下拉框'); element.value = args.value || ''; element.dispatchEvent(new Event('change', { bubbles: true })); }
         return { done: true };
       })()`, true) as { done?: boolean };
-      if (action.action === 'press') {
-        const key = action.key || 'Return'; contents.sendInputEvent({ type: 'keyDown', keyCode: key }); contents.sendInputEvent({ type: 'keyUp', keyCode: key });
-      }
       if (!result?.done) throw new Error('浏览器操作未完成');
+      if (action.action === 'press') await pressKey(contents, action.key || 'Enter');
     }
     const snapshots = [];
     for (const frame of contents.mainFrame.framesInSubtree.slice(0, 16)) {
