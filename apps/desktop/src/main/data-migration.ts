@@ -1,5 +1,6 @@
-import { lstat, mkdir, readdir, copyFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, copyFile, rename } from 'node:fs/promises';
 import path from 'node:path';
+import type { ShortcutDetails } from 'electron';
 
 export interface DataRootMigrationOptions {
   targetRoot: string;
@@ -16,6 +17,33 @@ const MAX_COPIED_ENTRIES = 100_000;
 async function exists(filePath: string): Promise<boolean> {
   try { await lstat(filePath); return true; }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+}
+
+export async function migrateLegacyWindowsShortcut(options: {
+  programsDirectory: string;
+  localAppData: string;
+  dataRoot: string;
+  executable: string;
+  appId: string;
+  readShortcut: (file: string) => ShortcutDetails;
+}): Promise<boolean> {
+  const { programsDirectory, localAppData, dataRoot, executable, appId, readShortcut } = options;
+  const legacyLink = path.join(programsDirectory, 'Electron.lnk');
+  const currentLink = path.join(programsDirectory, '精工Agent.lnk');
+  if (!(await exists(legacyLink)) || !(await exists(currentLink))) return false;
+
+  const legacyTarget = path.join(localAppData, 'Programs', '精工Agent', 'JinggongAgent.exe');
+  const legacy = readShortcut(legacyLink);
+  // Electron.lnk 也可能属于其他应用，先确认应用标识、旧目标和有效的替代快捷方式。
+  if (legacy.appUserModelId !== appId || legacy.target?.toLowerCase() !== legacyTarget.toLowerCase() || await exists(legacyTarget)) return false;
+  const current = readShortcut(currentLink);
+  if (current.appUserModelId !== appId || current.target?.toLowerCase() !== executable.toLowerCase()) return false;
+
+  const backupRoot = path.join(dataRoot, 'shortcut-backups');
+  await mkdir(backupRoot, { recursive: true });
+  const backup = await mkdtemp(path.join(backupRoot, 'legacy-'));
+  await rename(legacyLink, path.join(backup, 'Electron.lnk'));
+  return true;
 }
 
 /**

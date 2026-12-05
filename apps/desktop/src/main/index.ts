@@ -59,7 +59,7 @@ import { WorkspaceService, type WorkspaceAccess, type WorkspaceRepositoryRole } 
 import { calculateRequirementAdmission, createDefaultRequirementAdmission, hashRequirementSnapshot, validateRequirementResolution } from '../../../../packages/requirements/src';
 import { jiraExecutionInstructions, requiresRequirementAdmission } from '../../../../packages/domain/src/jira-requirements';
 import { PluginManagerService } from './plugin-manager';
-import { migrateLegacyDataRoot } from './data-migration';
+import { migrateLegacyDataRoot, migrateLegacyWindowsShortcut } from './data-migration';
 import { AgentTaskRunner, AUTOMATIC_AGENT_TASK_PREFIX, automaticAgentTaskSummary, inferAutomaticAgentTaskPlan } from './agent-tasks';
 import { automaticAgentTaskAvailability, classifyRetryFailure, CONTROLLED_ANALYSIS_TEST_SUITE_VERSION, createAgentTask, createTaskContract, MAX_AGENT_TASKS_PER_SESSION, taskContentHash, createExpertCollaborationPlan } from '../../../../packages/agent-orchestrator/src';
 import { TaskEngineeringService } from './task-engineering';
@@ -1514,6 +1514,18 @@ if (primaryInstance) app.whenReady().then(async () => {
       app.exit(1);
     }
     return;
+  }
+  if (packagedWindows && process.env.LOCALAPPDATA) {
+    try {
+      const programsDirectory = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+      const migrated = await migrateLegacyWindowsShortcut({
+        programsDirectory, localAppData: process.env.LOCALAPPDATA, dataRoot,
+        executable: process.execPath, appId: windowsAppId, readShortcut: file => shell.readShortcutLink(file),
+      });
+      if (migrated) console.info('已备份占用精工Agent应用标识的旧版 Electron 快捷方式');
+    } catch (error) {
+      console.warn('迁移旧版 Windows 快捷方式失败：', clean(error instanceof Error ? error.message : String(error)));
+    }
   }
   runtimePrewarm = new RuntimePrewarmService({
     workerFile: path.join(__dirname, 'runtime-prewarm-worker.cjs'), resourcesRoot, dataRoot,
