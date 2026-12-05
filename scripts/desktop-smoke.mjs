@@ -87,7 +87,7 @@ async function checkDeliverySessionBinding(page) {
   assert.ok(linkedDeliverySession.deliveryProjectId);
   await deliveryProjectPicker.selectOption('');
   await expect(page.getByText('会话已移出交付项目。', { exact: true })).toBeVisible();
-  await expect(page.getByRole('region', { name: '独立会话', exact: true })).toContainText('新会话');
+  await expect(page.getByRole('region', { name: '会话列表', exact: true })).toContainText('新会话');
   await expect(deliveryDraft).toHaveValue('取消关联时保留这段草稿');
   const detachedDeliverySession = (await page.evaluate(() => window.jinggong.bootstrap('delivery'))).sessions.find(item => item.id === linkedDeliverySession.id);
   assert.ok(detachedDeliverySession);
@@ -259,12 +259,12 @@ async function runDesktopSmoke() {
   await expect(contextPanel).toContainText('发送任务后显示本轮上下文快照');
   await contextPanel.screenshot({ path: path.join(root, '上下文-独立会话.png') });
   checks.push('上下文面板使用真实独立会话工作目录，未发送时显示无 Trace 状态');
-  await expect(page.getByRole('region', { name: '独立会话', exact: true })).toBeVisible();
-  const standaloneSeparator = page.getByRole('separator', { name: '调整独立会话区域高度', exact: true });
+  await expect(page.getByRole('region', { name: '会话列表', exact: true })).toBeVisible();
+  const standaloneSeparator = page.getByRole('separator', { name: '调整会话列表区域高度', exact: true });
   await expect(standaloneSeparator).toBeVisible();
   const standaloneSidebar = await page.locator('#project-sidebar').boundingBox();
   const initialStandaloneHeight = Number(await standaloneSeparator.getAttribute('aria-valuenow'));
-  const initialStandaloneRegion = await page.getByRole('region', { name: '独立会话', exact: true }).boundingBox();
+  const initialStandaloneRegion = await page.getByRole('region', { name: '会话列表', exact: true }).boundingBox();
   assert.ok(standaloneSidebar && initialStandaloneRegion);
   const dragStandaloneSeparator = async (deltaY) => {
     const handle = await standaloneSeparator.boundingBox();
@@ -278,8 +278,8 @@ async function runDesktopSmoke() {
   await dragStandaloneSeparator(-60);
   await expect.poll(async () => Number(await standaloneSeparator.getAttribute('aria-valuenow'))).toBeGreaterThan(initialStandaloneHeight);
   const expandedStandaloneHeight = Number(await standaloneSeparator.getAttribute('aria-valuenow'));
-  const expandedStandaloneRegion = await page.getByRole('region', { name: '独立会话', exact: true }).boundingBox();
-  assert.ok(expandedStandaloneRegion && expandedStandaloneRegion.height > initialStandaloneRegion.height, '分隔条向上拖动应增大独立会话区域');
+  const expandedStandaloneRegion = await page.getByRole('region', { name: '会话列表', exact: true }).boundingBox();
+  assert.ok(expandedStandaloneRegion && expandedStandaloneRegion.height > initialStandaloneRegion.height, '分隔条向上拖动应增大会话列表区域');
   await dragStandaloneSeparator(60);
   await expect.poll(async () => Number(await standaloneSeparator.getAttribute('aria-valuenow'))).toBeLessThan(expandedStandaloneHeight);
   await standaloneSeparator.focus();
@@ -289,7 +289,7 @@ async function runDesktopSmoke() {
   checks.push('左侧独立会话分隔条可上下拖动改变区域高度，键盘Home恢复默认值并持久化');
   await expect(page.getByRole('button', { name: 'Git', exact: true })).toBeDisabled();
   await expect(page.getByLabel('当前会话基准分支', { exact: true })).toHaveCount(0);
-  checks.push('无项目会话直接创建且无弹框或 mode 字段；独立会话列表显示，Git/差异/分支入口在关联项目后启用');
+  checks.push('无项目会话直接创建且无弹框或 mode 字段；会话列表显示全部会话，Git/差异/分支入口在关联项目后启用');
   await assert.rejects(page.evaluate(id => window.jinggong.sendTurn(id, '独立会话分享验收，未配置模型时不得请求外部服务'), standaloneSession.id), /配置/);
   const firstTrace = (await page.evaluate(id => window.jinggong.performance.report(id), standaloneSession.id)).latest;
   assert.ok(firstTrace);
