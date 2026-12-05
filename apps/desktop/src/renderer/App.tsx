@@ -1139,10 +1139,10 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   }
   function openCreateSession(targetProjectId?: string) {
     const availableProjects = mode === 'delivery' ? data?.deliveryProjects : data?.projects;
-    const lastAssociatedDeliveryProject = mode === 'delivery'
-      ? [...(data?.sessions ?? [])].reverse().find(item => item.workMode === 'delivery' && item.deliveryProjectId)?.deliveryProjectId
+    const lastDeliverySession = mode === 'delivery'
+      ? [...(data?.sessions ?? [])].reverse().find(item => item.workMode === 'delivery')
       : undefined;
-    const preferredProjectId = targetProjectId ?? (mode === 'delivery' ? session?.deliveryProjectId ?? lastAssociatedDeliveryProject : projectId);
+    const preferredProjectId = targetProjectId ?? (mode === 'delivery' ? session ? session.deliveryProjectId : lastDeliverySession?.deliveryProjectId : projectId);
     const selectedProjectId = preferredProjectId && availableProjects?.some(item => item.id === preferredProjectId) ? preferredProjectId : undefined;
     if (sessionId) void discardEmptySession(sessionId, true);
     setSessionSettingsOpen(false);
