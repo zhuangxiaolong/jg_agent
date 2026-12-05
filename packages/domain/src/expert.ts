@@ -1,7 +1,7 @@
 import type { RuntimeKind, Session } from './index';
 
 export type ExpertProduct = 'MES5' | 'MES6' | 'WMS';
-export type ExpertRole = 'requirements_analyst' | 'backend_developer' | 'frontend_developer' | 'fullstack_developer' | 'test_quality' | 'project_director' | 'project_manager' | 'implementation_engineer';
+export type ExpertRole = 'requirements_analyst' | 'backend_developer' | 'frontend_developer' | 'fullstack_developer' | 'test_quality' | 'project_director' | 'project_manager' | 'implementation_engineer' | 'after_sales';
 export interface ExpertProfile {
   id: string; name: string; familyId: string; role?: ExpertRole; builtin: boolean;
   version: number; contentHash: string; enabled: boolean; isDefault: boolean;

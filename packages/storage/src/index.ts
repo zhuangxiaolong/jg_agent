@@ -821,6 +821,10 @@ export class LocalStore {
           PRAGMA user_version = 26;
         `);
       });
+      // 每次启动补齐新增的内置专家，保留用户对已有档案的修改。
+      store.transaction(() => {
+        for (const item of builtinProfiles) store.db.run('INSERT OR IGNORE INTO expert_profiles VALUES (?,?)', [item.id, JSON.stringify(item)]);
+      });
       if (options.recoverUnfinished !== false) {
         const activeExperts = store.rows<ExpertRun>("SELECT value FROM expert_runs WHERE json_extract(value,'$.status') = 'running'");
         const activeEvals = store.rows<ExpertComparison>("SELECT value FROM expert_eval_runs WHERE json_extract(value,'$.baseline.status') IN ('running','pending') OR json_extract(value,'$.expert.status') IN ('running','pending')");
