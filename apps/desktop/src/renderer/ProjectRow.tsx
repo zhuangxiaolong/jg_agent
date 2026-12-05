@@ -18,7 +18,7 @@ export function ProjectRow({ project, selected, disabled, createDisabled, unread
     finally { setPending(false); }
   }
   async function remove() {
-    if (!window.confirm(`确认删除项目“${project.name}”？项目下必须没有会话，源代码目录不会被删除。`)) return;
+    if (!window.confirm(`确认删除项目“${project.name}”？关联会话会保留并解除项目关联，源代码目录不会被删除。`)) return;
     setPending(true); setError('');
     try { await window.jinggong.deleteProject(project.id); await onDeleted(); }
     catch (reason) { setError(readableError(reason)); }

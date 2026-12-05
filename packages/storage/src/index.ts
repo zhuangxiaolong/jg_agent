@@ -1121,8 +1121,14 @@ export class LocalStore {
 
   deleteDeliveryTaskProject(id: string): void {
     if (!this.listDeliveryTaskProjects().some(item => item.id === id)) throw new Error('交付项目不存在');
-    if (this.listSessions().some(item => item.deliveryProjectId === id)) throw new Error('项目下仍有会话，请先删除会话后再删除项目');
-    this.transaction(() => this.db.run('DELETE FROM work_delivery_projects WHERE id = ?', [id]));
+    this.transaction(() => {
+      for (const session of this.listSessions().filter(item => item.deliveryProjectId === id)) {
+        const unboundSession = { ...session };
+        delete unboundSession.deliveryProjectId;
+        this.db.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(unboundSession), session.id]);
+      }
+      this.db.run('DELETE FROM work_delivery_projects WHERE id = ?', [id]);
+    });
   }
 
   saveProject(project: Project): void {
@@ -1259,8 +1265,14 @@ export class LocalStore {
 
   deleteProject(id: string): void {
     if (!this.listProjects().some(item => item.id === id)) throw new Error('本地项目不存在');
-    if (this.listSessions().some(item => item.projectId === id)) throw new Error('项目下仍有会话，请先删除会话后再删除项目');
-    this.transaction(() => this.db.run('DELETE FROM projects WHERE id = ?', [id]));
+    this.transaction(() => {
+      for (const session of this.listSessions().filter(item => item.projectId === id)) {
+        const unboundSession = { ...session };
+        delete unboundSession.projectId;
+        this.db.run('UPDATE sessions SET project_id = NULL, value = ? WHERE id = ?', [JSON.stringify(unboundSession), session.id]);
+      }
+      this.db.run('DELETE FROM projects WHERE id = ?', [id]);
+    });
   }
 
   listSessions(): Session[] { return this.rows<Session>('SELECT value FROM sessions ORDER BY created_at DESC, rowid DESC').map(normalizeSession); }

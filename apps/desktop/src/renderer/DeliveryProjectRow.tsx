@@ -10,7 +10,7 @@ export function DeliveryProjectRow({ project, selected, disabled, onSelect, onCr
   const [error, setError] = useTransientError();
   const actions = useRowActions({ kind: '项目', name: project.name, disabled, onCreateSession, onDelete: () => { void remove(); } });
   async function remove() {
-    if (!window.confirm(`确认删除项目“${project.name}”？项目下必须没有会话。`)) return;
+    if (!window.confirm(`确认删除项目“${project.name}”？关联会话会保留并解除项目关联。`)) return;
     setError('');
     try { await window.jinggong.deleteDeliveryProject(project.id); await onDeleted(); }
     catch (reason) { setError(readableError(reason)); }
