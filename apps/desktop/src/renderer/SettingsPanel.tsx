@@ -74,7 +74,7 @@ export function SettingsPanel({ settings, sessions, projects, currentProjectId, 
         {tab === 'providers' && <Providers profiles={snapshot.providers} pending={pending} act={act} api={api} onSaved={onClose} />}
         {tab === 'appearance' && <Appearance preferences={snapshot.preferences} pending={pending} act={act} api={api} />}
         {tab === 'profile' && <ProfileSettings preferences={snapshot.preferences} pending={pending} act={act} api={api} />}
-        {tab === 'about' && <About snapshot={snapshot} />}
+        {tab === 'about' && <About version={snapshot.appVersion} />}
         {tab === 'jira' && <Jira snapshot={snapshot} pending={pending} act={act} api={api} />}
         {tab === 'runtime' && <RuntimeSettings access={snapshot.runtimeAccess ?? 'full'} pending={pending} api={api} act={act} onRuntimeChecked={onRuntimeChecked} />}
         {tab === 'plugins' && (api.pluginManager ? <PluginManagerPanel api={api.pluginManager} projects={projects} /> : <p className="settings-empty">插件管理能力当前不可用，请重启应用后重试。</p>)}
@@ -97,10 +97,10 @@ function updateText(status: UpdateStatus): string {
   return status.message || ({ disabled: '在线更新不可用', idle: '等待检查', checking: '正在检查更新…', available: '发现新版本', downloading: '正在下载更新…', downloaded: '更新已下载', 'not-available': '当前已是最新版本', error: '更新检查失败' } as Record<string, string>)[status.state];
 }
 
-function About({ snapshot }: { snapshot: SettingsSnapshot }) {
+function About({ version }: { version: string }) {
   return <section aria-label="关于精工Agent">
-    <div className="section-heading"><div><h3>关于精工Agent</h3><p>查看当前安装包的完整版本信息。</p></div></div>
-    <div className="update-status-box about-version-box"><strong>精工Agent</strong><span aria-label="完整版本号">完整版本 v{snapshot.appVersion}</span><span>当前版本已包含构建日期和时间，可用于确认安装是否成功更新。</span></div>
+    <div className="section-heading"><h3>关于精工Agent</h3></div>
+    <p>完整版本 <code>{version}</code></p>
   </section>;
 }
 
