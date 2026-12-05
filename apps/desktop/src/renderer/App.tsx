@@ -1171,7 +1171,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     const selectedProjectId = targetProjectId && availableProjects?.some(item => item.id === targetProjectId) ? targetProjectId : undefined;
     setBusy('session'); setError(''); setNotice('');
     try {
-      const created = await api.createSession(mode === 'delivery'
+      const created = await api.createSession(await (mode === 'delivery'
         ? (() => {
             const lastDeliveryRuntime = data?.sessions.filter(s => s.workMode === 'delivery').slice(-1)[0]?.runtimeKind;
             const modelId = session?.model || defaultProvider?.models.find(m => m.enabled)?.id || '';
@@ -1180,7 +1180,12 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
             const deliveryRuntime = autoRuntime ?? lastDeliveryRuntime ?? 'claude_agent_sdk';
             return { workMode: mode, ...(selectedProjectId ? { deliveryProjectId: selectedProjectId } : {}), runtimeKind: deliveryRuntime };
           })()
-        : { workMode: mode, ...(selectedProjectId ? { projectId: selectedProjectId, baseBranch: await resolveBaseBranch(selectedProjectId) } : {}), runtimeKind: session?.runtimeKind ?? data?.settings.runtimeKind ?? 'codex' });
+        : (async () => {
+            const modelId = session?.model || defaultProvider?.models.find(model => model.enabled)?.id || '';
+            const modelName = configuredModel?.name || '';
+            const matchedRuntime = runtimeForSelectedModel(modelId, modelName);
+            return { workMode: mode, ...(selectedProjectId ? { projectId: selectedProjectId, baseBranch: await resolveBaseBranch(selectedProjectId) } : {}), runtimeKind: matchedRuntime ?? session?.runtimeKind ?? data?.settings.runtimeKind ?? 'codex' };
+          })()));
       if (selectedProjectId && mode === 'development') await api.setProjectCollapsed(selectedProjectId, false);
       if (selectedProjectId && mode === 'delivery') await api.setDeliveryProjectCollapsed(selectedProjectId, false);
       await refresh(); setProjectId(created.projectId || created.deliveryProjectId || '');
