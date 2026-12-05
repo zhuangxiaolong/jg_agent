@@ -22,6 +22,7 @@ import { compactAgentEvent, engineText, engineVersion, hidesRuntimeToolEvents, s
 import { isSessionRunActive } from './session-run-state';
 import { isJiraSessionCreating } from './jira-create-state';
 import { ProjectRow } from './ProjectRow';
+import { DeliveryProjectRow } from './DeliveryProjectRow';
 import { GitChangesResizeHandle } from './GitChangesResizeHandle';
 import { SessionRow } from './SessionRow';
 import { AgentTasksPanel } from './AgentTasksPanel';
@@ -1136,9 +1137,13 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
       return options.includes(target.branch) ? target.branch : options[0] || undefined;
     } catch { return target.branch === '(detached)' ? undefined : target.branch; }
   }
-  function openCreateSession(targetProjectId = projectId) {
+  function openCreateSession(targetProjectId?: string) {
     const availableProjects = mode === 'delivery' ? data?.deliveryProjects : data?.projects;
-    const selectedProjectId = targetProjectId && availableProjects?.some(item => item.id === targetProjectId) ? targetProjectId : undefined;
+    const lastAssociatedDeliveryProject = mode === 'delivery'
+      ? [...(data?.sessions ?? [])].reverse().find(item => item.workMode === 'delivery' && item.deliveryProjectId)?.deliveryProjectId
+      : undefined;
+    const preferredProjectId = targetProjectId ?? (mode === 'delivery' ? session?.deliveryProjectId ?? lastAssociatedDeliveryProject : projectId);
+    const selectedProjectId = preferredProjectId && availableProjects?.some(item => item.id === preferredProjectId) ? preferredProjectId : undefined;
     if (sessionId) void discardEmptySession(sessionId, true);
     setSessionSettingsOpen(false);
     void newSession(selectedProjectId);
@@ -1417,10 +1422,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     const expanded = !!expandedProjectSessions[item.id];
     const visibleSessions = expanded ? projectSessions : projectSessions.slice(0, 3);
     return <section className="project-group delivery-project-group" key={item.id} aria-label={`交付项目 ${item.name}`}>
-      <div className="delivery-sidebar-project-row">
-        <button type="button" className={`delivery-sidebar-project ${item.id === projectId ? 'selected' : ''}`} aria-expanded={!item.collapsed} onClick={() => { setProjectId(item.id); void toggleDeliveryProject(item.id); }}><Icon name="chevron" className={item.collapsed ? '' : 'expanded'} /><Icon name="folder" /><span>{item.name}</span><small>{projectSessions.length}</small></button>
-        <button type="button" className="icon-button" title={`在${item.name}中新建会话`} aria-label={`在${item.name}中新建会话`} onClick={() => openCreateSession(item.id)} disabled={!!busy}><Icon name="plus" /></button>
-      </div>
+      <DeliveryProjectRow project={item} selected={item.id === projectId} disabled={!!busy || running} onSelect={() => { setProjectId(item.id); void toggleDeliveryProject(item.id); }} onCreateSession={() => openCreateSession(item.id)} onDeleted={async () => { const next = await refresh(); if (projectId === item.id) { setProjectId(next.deliveryProjects?.[0]?.id || ''); setSessionId(''); } }} />
       <div id={`delivery-project-sessions-${item.id}`} hidden={item.collapsed === true}>
         {visibleSessions.map(sessionItem => <SessionRow key={sessionItem.id} session={sessionItem} status={statuses[sessionItem.id] || sessionItem.status} running={isSessionRunActive(sessionItem.id, runningSessions.current, sendingSessions)} selected={sessionItem.id === sessionId} disabled={!!busy || running} unread={!!unread[sessionItem.id]} onSelect={() => { readSession(sessionItem.id); setProjectId(item.id); setSessionId(sessionItem.id); }} onRenamed={async () => { await refresh(); }} onDeleted={async () => { const next = await refresh(); if (sessionId === sessionItem.id) setSessionId(next.sessions.find(candidate => candidate.deliveryProjectId === item.id)?.id || ''); }} />)}
         {projectSessions.length > 3 && <button type="button" className="project-more-sessions text-button" onClick={() => setExpandedProjectSessions(current => ({ ...current, [item.id]: !expanded }))}>{expanded ? '收起会话' : `… 还有 ${projectSessions.length - 3} 个会话`}</button>}

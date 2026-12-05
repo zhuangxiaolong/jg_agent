@@ -462,6 +462,7 @@ export interface DesktopApi {
   deliverySchedules: DeliverySchedulesApi;
   onScheduledDeliverySession(listener: (session: Session) => void): () => void;
   setDeliveryProjectCollapsed(id: string, collapsed: boolean): Promise<DeliveryTaskProject>;
+  deleteDeliveryProject(id: string): Promise<void>;
   bindSessionDeliveryProject(id: string, deliveryProjectId: string): Promise<Session>;
   createSession(input: { workMode?: WorkMode; workspaceId?: string; projectId?: string; deliveryProjectId?: string; jiraIssueKey?: string; jiraProjectKey?: string; baseBranch?: string; runtimeKind?: RuntimeKind; delegationMode?: AgentDelegationMode; pluginIds?: string[]; alias?: string } | string, jiraIssueKey?: string, jiraProjectKey?: string, baseBranch?: string): Promise<Session>;
   listProjectBranches(projectId: string): Promise<string[]>;

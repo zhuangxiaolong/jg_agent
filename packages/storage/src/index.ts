@@ -1119,6 +1119,12 @@ export class LocalStore {
     return next;
   }
 
+  deleteDeliveryTaskProject(id: string): void {
+    if (!this.listDeliveryTaskProjects().some(item => item.id === id)) throw new Error('交付项目不存在');
+    if (this.listSessions().some(item => item.deliveryProjectId === id)) throw new Error('项目下仍有会话，请先删除会话后再删除项目');
+    this.transaction(() => this.db.run('DELETE FROM work_delivery_projects WHERE id = ?', [id]));
+  }
+
   saveProject(project: Project): void {
     const value: Project = { id: project.id, name: project.name, path: project.path, branch: project.branch };
     if (typeof project.collapsed === 'boolean') value.collapsed = project.collapsed;

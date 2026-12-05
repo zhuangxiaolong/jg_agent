@@ -5,7 +5,7 @@ import { Icon } from './ui';
 interface MenuPosition { x: number; y: number; trigger: HTMLElement }
 
 export function useRowActions({ kind, name, disabled, createDisabled = disabled, onCreateSession, onRename, onDelete, onExport }: {
-  kind: '项目' | '会话'; name: string; disabled: boolean; onRename: () => void; onDelete: () => void;
+  kind: '项目' | '会话'; name: string; disabled: boolean; onRename?: () => void; onDelete: () => void;
   onExport?: () => void;
   onCreateSession?: () => void; createDisabled?: boolean;
 }) {
@@ -26,7 +26,7 @@ export function useRowActions({ kind, name, disabled, createDisabled = disabled,
 }
 
 function RowActionsMenu({ position, kind, name, disabled, createDisabled, onCreateSession, onClose, onRename, onDelete, onExport }: {
-  position: MenuPosition; kind: '项目' | '会话'; name: string; disabled: boolean; onClose: (restoreFocus?: boolean) => void; onRename: () => void; onDelete: () => void;
+  position: MenuPosition; kind: '项目' | '会话'; name: string; disabled: boolean; onClose: (restoreFocus?: boolean) => void; onRename?: () => void; onDelete: () => void;
   onExport?: () => void;
   onCreateSession?: () => void; createDisabled: boolean;
 }) {
@@ -60,7 +60,7 @@ function RowActionsMenu({ position, kind, name, disabled, createDisabled, onCrea
   }
   return createPortal(<div ref={menuRef} className="row-actions-menu" role="menu" aria-label={`${kind} ${name} 操作`} tabIndex={-1} style={{ left: location.x, top: location.y }} onKeyDown={navigate} onContextMenu={event => event.preventDefault()}>
     {onCreateSession && <button type="button" role="menuitem" disabled={createDisabled} onClick={() => { onClose(true); onCreateSession(); }}><Icon name="plus" />新建会话</button>}
-    <button type="button" role="menuitem" disabled={disabled} onClick={() => { onClose(true); onRename(); }}><Icon name="edit" />修改名称</button>
+    {onRename && <button type="button" role="menuitem" disabled={disabled} onClick={() => { onClose(true); onRename(); }}><Icon name="edit" />修改名称</button>}
     {onExport && <button type="button" role="menuitem" disabled={disabled} onClick={() => { onClose(true); onExport(); }}><Icon name="download" />导出会话</button>}
     <button type="button" role="menuitem" className="row-action-delete" disabled={disabled} onClick={() => { onClose(true); onDelete(); }}><Icon name="close" />删除{kind}</button>
   </div>, document.body);

@@ -1824,6 +1824,10 @@ if (primaryInstance) app.whenReady().then(async () => {
     if (typeof collapsed !== 'boolean') throw new Error('项目收放状态无效');
     return store.setDeliveryTaskProjectCollapsed(idSchema.parse(value), collapsed);
   });
+  handle('delivery-project:delete', (value: unknown) => {
+    assertIdle();
+    store.deleteDeliveryTaskProject(idSchema.parse(value));
+  });
   handle('session:bind-delivery-project', (value: unknown, projectValue: unknown) => {
     const session = sessionById(value);
     assertSessionIdle(session.id);

@@ -195,6 +195,7 @@ const api: DesktopApi = {
     return () => { ipcRenderer.removeListener('delivery-schedule:session-created', callback); };
   },
   setDeliveryProjectCollapsed: (id, collapsed) => invoke('delivery-project:collapse', id, collapsed),
+  deleteDeliveryProject: id => invoke('delivery-project:delete', id),
   createSession: (input, jiraIssueKey, jiraProjectKey, baseBranch) => invoke('session:create', typeof input === 'string'
     ? { projectId: input, jiraIssueKey, jiraProjectKey, baseBranch }
     : input),
