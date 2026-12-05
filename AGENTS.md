@@ -119,5 +119,6 @@ JZ.IMS.sln
 ## 桌面应用交付要求
 
 - 精工 Agent 桌面应用每次代码修改完成并通过构建后，都必须生成 Windows 安装包并自动安装到当前用户环境，完成后核对安装程序退出码和安装版本。
+- 每次 Windows 分发构建都由打包脚本自动生成唯一版本号，格式为 `基础版本-YYYYMMDD.HHmmss`（使用 Asia/Shanghai 时区），同步写入 `package.json`、`package-lock.json`，并用于应用版本显示和安装包文件名。
 - 本仓库使用 `npm run dist` 生成 Windows x64 NSIS 安装包，默认产物为 `release/JinggongAgent-Setup-<version>-x64.exe`。生成成功后使用静默安装参数 `/S` 安装，并确认安装程序退出码为 0。
 - 构建或安装失败时，继续排查并修复可恢复问题，不能把仅有源码改动视为交付完成。
