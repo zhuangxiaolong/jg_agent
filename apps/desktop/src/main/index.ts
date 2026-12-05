@@ -150,9 +150,9 @@ const terminalSessions = new Set<string>();
 const terminalOutcomes = new Map<string, 'completed' | 'failed' | 'interrupted'>();
 const followups = new SessionFollowups({
   events: sessionId => store.events(sessionId),
-  publish: (sessionId, type, text, requestId) => emit(sessionId, type, text, requestId),
+  publish: (sessionId, type, text, requestId, attachments) => emit(sessionId, type, text, requestId, undefined, undefined, undefined, attachments),
   ready: sessionId => !quitting && !shutdownStarted && !terminalSessions.has(sessionId) && !runs.get(sessionId) && !quickChatControllers.has(sessionId) && !runtimes.hasActive(sessionId),
-  execute: (sessionId, turn) => sendSessionTurn(sessionId, { prompt: turn.prompt, attachmentIds: [] }, turn.id),
+  execute: (sessionId, turn) => sendSessionTurn(sessionId, { prompt: turn.prompt, attachmentIds: turn.attachmentIds }, turn.id),
 });
 const pendingSessionSteers = new Map<string, Set<Promise<unknown>>>();
 function trackSessionSteer<T>(sessionId: string, operation: Promise<T>): Promise<T> {
@@ -2397,7 +2397,8 @@ if (primaryInstance) app.whenReady().then(async () => {
     if (!apiKey) throw new Error('请先为当前会话的模型中转站配置 API Key');
 
     const controller = new AbortController();
-    const priorEvents = store.events(session.id).filter(event => !(queuedTurnId && event.type === 'user' && event.requestId === queuedTurnId));
+    const pendingTurnIds = new Set(followups.pending(session.id).map(turn => turn.id));
+    const priorEvents = store.events(session.id).filter(event => event.type !== 'user' || typeof event.requestId !== 'string' || !pendingTurnIds.has(event.requestId));
     const history = quickChatHistory(priorEvents);
     if (queuedTurnId) followups.begin(session.id, queuedTurnId);
     const previousTitleSource = session.titleSource;
@@ -2529,6 +2530,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     const parsed = typeof input === 'string' ? { prompt: promptSchema.parse(input), attachmentIds: [] } : sessionSendSchema.parse(input);
     const attachments = (parsed.attachmentIds ?? []).map(id => pendingAttachments(session.id).get(id)).filter((item): item is PendingConversationAttachment => !!item);
     if (attachments.length !== (parsed.attachmentIds ?? []).length) throw new Error('会话附件已失效，请重新选择后发送');
+    if ((session.runtimeKind ?? store.getRuntimeKind()) === 'grok_build_acp' && attachments.some(item => item.kind === 'image')) throw new Error('Grok Runtime 当前不支持图片输入，请移除图片附件后重试');
     const usesFullRuntime = Boolean(session.projectId || session.workMode === 'delivery');
     const prompt = attachmentPrompt(parsed.prompt, attachments, usesFullRuntime);
     settings.assertCleanText(prompt);
@@ -2541,10 +2543,9 @@ if (primaryInstance) app.whenReady().then(async () => {
 
     // 交付会话也走完整 Runtime，才能按用户要求读取本机目录并执行实际文件分析。
     if (!usesFullRuntime) {
-      if (!queuedTurnId && (runs.get(session.id) || quickChatControllers.has(session.id) || runtimes.hasActive(session.id) || terminalSessions.has(session.id) || followups.isDispatching(session.id) || followups.pending(session.id).length)) {
+      if (!queuedTurnId && sessionBusy) {
         if (runs.get(session.id)?.cancelled) throw new Error('当前任务正在停止，请等待停止完成后再发送');
-        if (attachments.length) throw new Error('运行中补充任务暂只支持文字，请在本轮结束后发送附件');
-        followups.enqueue(session.id, parsed.prompt);
+        followups.enqueue(session.id, parsed.prompt, attachments.length ? attachments : undefined);
         void followups.drain(session.id);
         return { queued: true };
       }
@@ -2556,10 +2557,9 @@ if (primaryInstance) app.whenReady().then(async () => {
     assertClaudeModelCompatible(session);
     if (!queuedTurnId && (runs.get(session.id) || quickChatControllers.has(session.id) || runtimes.hasActive(session.id) || terminalSessions.has(session.id) || followups.isDispatching(session.id) || followups.pending(session.id).length)) {
       if (runs.get(session.id)?.cancelled) throw new Error('当前任务正在停止，请等待停止完成后再发送');
-      if (attachments.length) throw new Error('运行中补充任务暂只支持文字，请在本轮结束后发送附件');
       const active = runs.get(session.id);
       const adapter = active && runtimes.getForTicket(active);
-      if (active && adapter?.steerTurn && session.runtimeThreadId && !terminalSessions.has(session.id) && !followups.isDispatching(session.id) && !followups.pending(session.id).length) {
+      if (!attachments.length && active && adapter?.steerTurn && session.runtimeThreadId && !terminalSessions.has(session.id) && !followups.isDispatching(session.id) && !followups.pending(session.id).length) {
         runs.assertCurrent(active);
         const submission = trackSessionSteer(session.id, (async () => {
           if (await adapter.steerTurn!(session.runtimeThreadId!, parsed.prompt, session.workspacePath)) {
@@ -2581,7 +2581,7 @@ if (primaryInstance) app.whenReady().then(async () => {
         })());
         return await submission;
       }
-      followups.enqueue(session.id, parsed.prompt);
+      followups.enqueue(session.id, parsed.prompt, attachments.length ? attachments : undefined);
       void followups.drain(session.id);
       return { queued: true };
     }

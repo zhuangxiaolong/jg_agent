@@ -31,14 +31,14 @@ async function fixtureProject(name) {
 }
 async function send(id, marker) { return page.evaluate(({ id, marker }) => window.jinggong.sendTurn(id, marker), { id, marker }); }
 async function record(marker) {
-  return app.evaluate((_electron, marker) => globalThis.__sessionRuntimeFixture.records.filter(item => item.turns.some(turn => turn.prompt === marker)).map(item => ({ index: item.index, threadId: item.threadId, turns: item.turns, steers: item.steers, interruptions: item.interruptions, closed: item.closed })), marker);
+  return app.evaluate((_electron, marker) => globalThis.__sessionRuntimeFixture.records.filter(item => item.turns.some(turn => turn.prompt.split('\n')[0] === marker)).map(item => ({ index: item.index, threadId: item.threadId, turns: item.turns, steers: item.steers, interruptions: item.interruptions, closed: item.closed })), marker);
 }
 async function notify(marker, type, text) {
   await app.evaluate((_electron, { marker, type, text }) => {
     const state = globalThis.__sessionRuntimeFixture;
-    const item = state.records.find(item => item.turns.some(turn => turn.prompt === marker));
+    const item = state.records.find(item => item.turns.some(turn => turn.prompt.split('\n')[0] === marker));
     if (!item) throw new Error('未找到测试 Runtime');
-    const turn = item.turns.find(turn => turn.prompt === marker);
+    const turn = item.turns.find(turn => turn.prompt.split('\n')[0] === marker);
     if (type === 'message') item.notify('item/agentMessage/delta', { threadId: item.threadId, itemId: `${turn.id}-message`, delta: text });
     else item.notify('turn/completed', { threadId: item.threadId, turn: { id: turn.id, status: type } });
   }, { marker, type, text });
@@ -70,8 +70,8 @@ try {
       state.records.push(item);
       let buffer = '';
       const reply = (id, result) => child.stdout.write(`${JSON.stringify({ id, result })}\n`);
-      const threadResult = (id, cwd) => ({ thread: { id, environments: [{ environmentId: 'local', cwd, runtimeWorkspaceRoots: [cwd] }] }, cwd,
-        sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never' });
+      const threadResult = (id, cwd, approvalPolicy) => ({ thread: { id, environments: [{ environmentId: 'local', cwd, runtimeWorkspaceRoots: [cwd] }] }, cwd,
+        sandbox: { type: 'dangerFullAccess' }, approvalPolicy, approvalsReviewer: 'user' });
       child.stdin.setEncoding('utf8');
       child.stdin.on('data', chunk => {
         buffer += chunk;
@@ -84,9 +84,9 @@ try {
           if (message.method === 'initialize') reply(message.id, { userAgent: /jinggong-runtime/i.test(String(command)) ? 'jinggong_runtime/0.1.0' : 'codex_cli_rs/0.156.1' });
           else if (message.method === 'thread/start' || message.method === 'thread/resume') {
             item.threadId = params.threadId ?? randomUUID();
-            reply(message.id, threadResult(item.threadId, params.cwd));
+            reply(message.id, threadResult(item.threadId, params.cwd, params.approvalPolicy));
           } else if (message.method === 'turn/start') {
-            const turn = { id: randomUUID(), status: 'inProgress', prompt: params.input.filter(input => input.type === 'text').map(input => input.text).join('') };
+            const turn = { id: randomUUID(), status: 'inProgress', prompt: params.input.filter(input => input.type === 'text').map(input => input.text).join(''), images: params.input.filter(input => input.type === 'localImage').map(input => input.path) };
             item.turns.push(turn);
             const acknowledge = () => reply(message.id, { turn: { id: turn.id, status: 'inProgress' } });
             if (turn.prompt === 'MAIN-TERMINAL-BEFORE-ACK') item.acknowledge = acknowledge;
@@ -165,21 +165,61 @@ try {
   await expect.poll(activeIds).toEqual([a.id]);
   await expect.poll(async () => (await record('MAIN-B-ROUND-1'))[0].closed).toBe(true);
   assert.equal((await boot()).sessions.find(session => session.id === b.id).status, 'completed');
+  await page.reload();
+  const projectButton = page.locator('.project-item').filter({ hasText: '主进程项目A' });
+  await expect(projectButton).toBeVisible();
+  if (await projectButton.getAttribute('aria-expanded') !== 'true') await projectButton.click();
+  await page.getByRole('region', { name: '项目 主进程项目A', exact: true }).locator('.session-item').filter({ hasText: '主进程会话A' }).click();
+  await expect(page.locator('.composer')).toHaveClass(/is-running/);
+  const documentPath = path.join(root, '补充说明.txt');
+  await writeFile(documentPath, '排队附件正文标记');
+  await app.evaluate(({ dialog }, filename) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filename] }); }, documentPath);
+  await page.getByRole('button', { name: '添加附件', exact: true }).click();
+  await expect(page.locator('.composer-attachments')).toContainText('补充说明.txt');
+  const imageBytes = Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64'));
+  const composer = page.getByRole('textbox', { name: '输入任务' });
+  for (const action of ['paste', 'drop']) {
+    await composer.evaluate((input, { bytes, action }) => {
+      const data = new DataTransfer();
+      data.items.add(new File([Uint8Array.from(bytes)], 'fixture.png', { type: 'image/png' }));
+      if (action === 'paste') input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      else input.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    }, { bytes: imageBytes, action });
+    await expect(page.locator('.composer-image-card img')).toHaveCount(action === 'paste' ? 1 : 2);
+  }
+  await page.locator('.composer-image-card').last().getByRole('button', { name: /移除附件/ }).click();
+  await expect(page.locator('.composer-image-card img')).toHaveCount(1);
+  await composer.fill('MAIN-ATTACHMENT-FOLLOWUP');
+  await page.getByRole('button', { name: '发送任务', exact: true }).click();
+  await expect(page.locator('.composer-attachments')).toHaveCount(0);
+  const queuedMessages = (await events(a.id)).filter(event => event.type === 'user' && event.text === 'MAIN-ATTACHMENT-FOLLOWUP');
+  assert.equal(queuedMessages.length, 1);
+  assert.match(queuedMessages[0].requestId, /^queued-turn:/);
+  assert.deepEqual(queuedMessages[0].attachments.map(item => item.kind), ['file', 'image']);
+  assert.equal((await record('MAIN-ATTACHMENT-FOLLOWUP')).length, 0);
+
   await notify('MAIN-A-ROUND-2', 'message', 'A第二轮独立完成');
   await notify('MAIN-A-ROUND-2', 'completed');
+  await expect.poll(() => record('MAIN-ATTACHMENT-FOLLOWUP')).toHaveLength(1);
+  const [attachmentRun] = await record('MAIN-ATTACHMENT-FOLLOWUP');
+  assert.match(attachmentRun.turns[0].prompt, /排队附件正文标记/);
+  assert.equal(path.basename(attachmentRun.turns[0].images[0]), queuedMessages[0].attachments[1].id + '.png');
+  await notify('MAIN-ATTACHMENT-FOLLOWUP', 'completed');
   await expect.poll(activeIds).toEqual([]);
   await expect.poll(async () => (await record('MAIN-A-ROUND-2'))[0].closed).toBe(true);
   const final = await boot();
   assert.equal(final.sessions.find(session => session.id === a.id).status, 'completed');
   assert.equal(final.sessions.find(session => session.id === c.id).status, 'idle');
   assert.equal((await events(a.id)).some(event => event.text === 'OLD-A-LATE'), false);
-  checks.push('B 完成仅释放并关闭 B；A 第二轮独立完成释放并关闭 A，未执行的 C 保持 idle，bootstrap 活动集合回归空');
+  checks.push('运行中的 A 可选取、粘贴、拖入和移除附件，带文件和图片的补充任务入队并保存消息，A 完成当前轮后才向 Runtime 发送文件正文和图片');
+  checks.push('B 完成仅释放并关闭 B；A 完成补充任务后释放并关闭 A，未执行的 C 保持 idle，bootstrap 活动集合回归空');
 
+  const eventsBeforeEarlyCompletion = (await events(a.id)).length;
   await page.evaluate(id => {
     globalThis.__terminalBeforeAckResult = undefined;
     void window.jinggong.sendTurn(id, 'MAIN-TERMINAL-BEFORE-ACK').then(() => { globalThis.__terminalBeforeAckResult = 'resolved'; }, error => { globalThis.__terminalBeforeAckResult = String(error); });
-  }, c.id);
-  await expect.poll(async () => (await events(c.id)).some(event => event.type === 'status' && event.text === 'completed')).toBe(true);
+  }, a.id);
+  await expect.poll(async () => (await events(a.id)).slice(eventsBeforeEarlyCompletion).some(event => event.type === 'status' && event.text === 'completed')).toBe(true);
   assert.equal((await record('MAIN-TERMINAL-BEFORE-ACK'))[0].closed, false, '终态早于 RPC ACK 时不能提前关闭仍待发送结算的实例');
   assert.equal(await page.evaluate(() => globalThis.__terminalBeforeAckResult), undefined);
   await app.evaluate(() => globalThis.__sessionRuntimeFixture.records.find(item => item.turns.some(turn => turn.prompt === 'MAIN-TERMINAL-BEFORE-ACK')).acknowledge());
