@@ -86,12 +86,14 @@ export class SettingsService {
     return value;
   }
   assertCleanText(content: string): void {
-    const vaults = [...this.store.listProviders().map(profile => this.credential(profile.id)), ...(this.grok?.profiles().map(profile => this.grok!.credential(profile.id)) ?? []), this.jiraCredential(), this.claudeCredential(), ...this.store.listWeComTargets<{ id: string }>().map(target => this.wecomCredential(target.id))];
-    for (const vault of vaults) {
-      let secret: string | undefined;
-      try { secret = vault.read(); } catch { continue; }
-      if (secret && content.includes(secret)) throw new Error('内容包含当前配置的连接凭据，请移除后重试');
-    }
+    if (this.credentialScanner()(content)) throw new Error('内容包含当前配置的连接凭据，请移除后重试');
+  }
+  credentialScanner(): (text: string) => boolean {
+    const secrets = this.providerMetadataSecrets().map(item => item.secret);
+    return text => {
+      const withoutUrlSchemes = text.replace(/\bhttps?:\/\//gi, '');
+      return secrets.some(secret => containsProviderCredential(withoutUrlSchemes, secret));
+    };
   }
   private providerMetadataSecrets(suppliedKey?: string): { secret: string; modelKey: boolean }[] {
     const secrets = suppliedKey ? [{ secret: suppliedKey, modelKey: true }] : [];

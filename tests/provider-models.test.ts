@@ -207,6 +207,7 @@ test('独立完整密钥可用于正常地址，元数据或路径携带真实�
     assert.equal(request.mock.callCount(), 2);
     secrets.set(profile.id, 'https');
     assert.throws(() => state.settings.assertCleanText('https 正常正文'), /连接凭据/);
+    assert.doesNotThrow(() => state.settings.assertCleanText('https://example.invalid/api'));
   } finally { await state.close(); }
 });
 
