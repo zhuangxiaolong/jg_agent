@@ -1428,7 +1428,8 @@ async function requirements(session: Session) {
   return evaluateRequirements(applicableDocuments(store.listDocuments(), session), files, filename => safeExists(session, filename));
 }
 async function gitOperation<T>(action: () => Promise<T>): Promise<T> {
-  assertIdle(); gitBusy = true;
+  if (gitBusy) throw new Error('另一个 Git 操作仍在执行，请稍后重试');
+  gitBusy = true;
   try { return await action(); } finally { gitBusy = false; }
 }
 async function requestExit(): Promise<void> {
