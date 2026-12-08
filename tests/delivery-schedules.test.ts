@@ -64,7 +64,10 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     assert.equal(JSON.stringify(tasks[0].lastRun), undefined);
     t.mock.timers.tick(5000);
     await Promise.resolve();
-    assert.deepEqual(dispatched, ['汇总交付进展']);
+    assert.equal(dispatched.length, 1);
+    assert.match(dispatched[0], /已经由应用内定时任务调度器按用户设定的时间触发/);
+    assert.match(dispatched[0], /不要创建、修改或配置 Windows 任务计划程序/);
+    assert.match(dispatched[0], /【本次交付任务】\n汇总交付进展/);
     assert.equal(tasks[0].lastRun?.sessionId, createdSessionId);
     assert.throws(() => handlers.get('delivery-schedule:run')!(tasks[0].id), /仍在运行/);
     t.mock.timers.tick(15_000);

@@ -38,6 +38,10 @@ export function nextDeliveryRun(schedule: DeliveryScheduleTime, now: Date): stri
   return next.toISOString();
 }
 
+function scheduledDeliveryPrompt(prompt: string): string {
+  return `【精工Agent交付定时任务】本轮已经由应用内定时任务调度器按用户设定的时间触发。请直接执行下面的交付任务并汇报结果。不要创建、修改或配置 Windows 任务计划程序、schtasks 或其他操作系统级定时任务，也不要把设定重复交给用户配置。\n\n【本次交付任务】\n${prompt}`;
+}
+
 interface Dependencies {
   store: Pick<LocalStore, 'listDeliverySchedules' | 'saveDeliverySchedules' | 'listDeliveryTaskProjects' | 'getSession'>;
   handle: (channel: string, fn: (...args: any[]) => unknown) => void;
@@ -177,7 +181,7 @@ export class DeliverySchedules {
       const current = this.get(task.id);
       this.update({ ...current, lastRun: { ...current.lastRun!, sessionId: session.id } });
       this.deps.onSessionCreated(session);
-      await this.deps.sendTurn(session.id, task.prompt);
+      await this.deps.sendTurn(session.id, scheduledDeliveryPrompt(task.prompt));
     } catch (error) {
       if (this.stopped) return;
       const current = this.get(task.id);
