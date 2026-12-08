@@ -8,7 +8,14 @@ async function invoke(channel: string, ...args: unknown[]): Promise<any> {
   return result.value;
 }
 const api: DesktopApi = {
+  usage: { overview: () => invoke('usage:overview'), saveSettings: value => invoke('usage:settings', value) },
+  context: { query: input => invoke('context:query', input), latest: sessionId => invoke('context:latest', sessionId) },
   knowledge: {
+    packCatalog: () => invoke('knowledge:pack-catalog'),
+    packExportPreview: input => invoke('knowledge:pack-export-preview', input),
+    packExport: input => invoke('knowledge:pack-export', input),
+    packImportPreview: () => invoke('knowledge:pack-import-preview'),
+    packImportApply: (token, decisions) => invoke('knowledge:pack-import-apply', token, decisions),
     listSources: () => invoke('knowledge:sources'),
     search: input => invoke('knowledge:search', input),
     indexProject: input => invoke('knowledge:index-project', input),
@@ -45,6 +52,8 @@ const api: DesktopApi = {
     exportReport: input => invoke('impact-review:export', input),
   },
   delivery: {
+    exportProject: id => invoke('delivery:project-export', id),
+    previewProjectImport: () => invoke('delivery:project-preview'),
     preview: input => invoke('delivery:preview', input),
     exportPackage: id => invoke('delivery:export', id),
     listPackages: input => invoke('delivery:history', input),
@@ -54,6 +63,7 @@ const api: DesktopApi = {
     listWritebacks: key => invoke('delivery:jira-history', key),
   },
   diagnostics: {
+    captureStage: (id, stage, reason) => invoke('diagnostics:stage-capture', id, stage, reason),
     overview: () => invoke('diagnostics:overview'),
     listCases: input => invoke('diagnostics:list', input),
     getCase: id => invoke('diagnostics:get', id),

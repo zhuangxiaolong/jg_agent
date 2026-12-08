@@ -5,9 +5,11 @@ import { assertCommitBlocked } from './helpers/sqlite-commit';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 import { LocalStore } from '../packages/storage/src';
 import { createAgentTask, createTaskContract, taskContentHash, transitionAgentTask, verifyTaskLifecycleEventChain } from '../packages/agent-orchestrator/src';
 import type { AgentTask, TaskEvidenceRecord, TaskLifecycleTransition } from '../packages/domain/src';
+import { PerformanceTelemetry } from '../packages/performance/src/telemetry';
 
 const timestamp = '2026-11-10T00:00:00.000Z';
 async function fixture() {
@@ -30,6 +32,37 @@ function move(store: LocalStore, dimension: TaskLifecycleTransition['dimension']
 function proof(): TaskEvidenceRecord {
   return { id: 'proof', taskId: 'task', sessionId: 'session', projectId: 'project', evidenceType: 'test', source: 'test_runner', status: 'passed', command: 'node --test', workingDirectory: 'D:/project', startedAt: timestamp, finishedAt: timestamp, durationMs: 0, exitCode: 0, logRef: 'stdout.log', manifestRef: 'manifest.json', reportRef: 'junit.xml', testCount: 1, codeFingerprint: 'a'.repeat(64), contentHash: 'b'.repeat(64), createdAt: timestamp, integrityVerified: true };
 }
+
+test('验证、任务、诊断和性能证据写穿，历史回填可重复执行', async () => {
+  const f = await fixture();
+  try {
+    register(f.store, f.task);
+    f.store.appendTaskEvidence('session', 'task', proof());
+    f.store.registerVerificationExecution({ runId: 'run', sessionId: 'session', projectId: 'project', taskId: 'task',
+      kind: 'test_report', recordHash: 'c'.repeat(64), manifestHash: 'd'.repeat(64), createdAt: timestamp });
+    f.store.saveDiagnosticBundle({
+      cases: [{ id: 'case', code: 'ZD-EVIDENCE', title: '工单异常', symptom: '工单校验异常', status: 'new', product: 'MES5',
+        priority: 'medium', issueCategory: 'defect', planRevision: 0, createdAt: timestamp, updatedAt: timestamp }],
+      evidence: [{ id: 'diag', caseId: 'case', kind: 'database_result', originalName: '验证结果', storageKey: 'diag.txt',
+        extension: '.txt', size: 4, sha256: 'e'.repeat(64), status: 'stored', createdAt: timestamp }],
+    });
+    const telemetry = new PerformanceTelemetry({ save: (state, finished) => f.store.savePerformanceState(state, finished) });
+    const trace = telemetry.startTrace({ sessionId: 'session', taskId: 'task', runtimeKind: 'codex' });
+    assert.ok(trace);
+    telemetry.finishTrace(trace, 'completed');
+    assert.equal(f.store.listEvidence().length, 4);
+    assert.deepEqual(f.store.listEvidence({ caseId: 'case', kind: 'database_result' }).map(item => item.id), ['diagnostics:diag']);
+    assert.deepEqual(f.store.listEvidence({ sessionId: 'session', runId: 'run', projectId: 'project', taskId: 'task', kind: 'test_report', from: timestamp, to: timestamp })
+      .map(item => item.id), ['verification:run']);
+    assert.equal(f.store.listEvidence({ runId: trace })[0].origin, 'performance');
+    const db = new DatabaseSync(f.path);
+    try { db.exec("DELETE FROM evidence_records WHERE origin <> 'performance'"); }
+    finally { db.close(); }
+    await f.store.backfillEvidence();
+    await f.store.backfillEvidence();
+    assert.equal(f.store.listEvidence().length, 4);
+  } finally { f.store.close(); await rm(f.root, { recursive: true, force: true }); }
+});
 
 test('任务和契约原子创建，修订保留版本且清除通过状态，CAS 拒绝过期写入', async () => {
   const f = await fixture();
@@ -160,7 +193,7 @@ test('v8 迁移前备份原始字节，升级保留旧任务且不补造契约�
     db.run('DROP TABLE agent_task_contracts; DROP TABLE agent_task_lifecycle_events; DROP TABLE agent_task_evidence; DROP TABLE verification_executions; DROP TABLE grok_provider_profiles; DROP TABLE grok_model_profiles; PRAGMA user_version = 8');
     const original = Buffer.from(db.export()); db.close(); await writeFile(f.path, original);
     store = await LocalStore.open(f.path);
-    const backups = (await readdir(f.root)).filter(name => name.includes('.pre-v26-from-v8-'));
+    const backups = (await readdir(f.root)).filter(name => name.includes('.pre-v29-from-v8-'));
     assert.equal(backups.length, 1); assert.deepEqual(await readFile(join(f.root, backups[0])), original);
     assert.equal(store.listAgentTasks('session')[0].id, 'task');
     assert.equal(store.listAgentTasks('session')[0].contractVersion, undefined);

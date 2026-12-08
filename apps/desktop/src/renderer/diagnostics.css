@@ -624,3 +624,8 @@
 @media (prefers-reduced-motion: reduce) {
   .diagnostics-body { transition: none; transform: none; }
 }
+.diagnostic-stage-timeline ol { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; padding-inline-start: 24px; }
+.diagnostic-stage-timeline li { padding: 5px; }
+.diagnostic-stage-timeline li button { margin: 4px 4px 0 0; }
+.diagnostic-stage-timeline summary { cursor: pointer; }
+.diagnostic-stage-stale { color: #b78a28; }

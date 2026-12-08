@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { DeliveryPackageRecord, JiraIssue, JiraWritebackRecord, Project, VerificationRunSummary } from '../../../../packages/domain/src';
-import type { DeliveryPreview, DeliveryRequest, DeliverySnapshot, DeliveryWritebackPreview } from '../../../../packages/domain/src/delivery';
+import type { DeliveryGate, DeliveryPreview, DeliveryRequest, DeliverySnapshot, DeliveryWritebackPreview } from '../../../../packages/domain/src/delivery';
 import { buildDeliveryPackage, deliveryHash, nextDeliveryRevision, renderDeliverySummary } from '../../../../packages/delivery/src';
 import type { GitConnector } from '../../../../packages/git-connector/src';
 import type { JiraConnector } from '../../../../packages/jira-connector/src';
@@ -21,11 +21,13 @@ export interface DeliveryIpcDependencies {
   assertJiraScope: (scope: string) => void;
   assertCleanText: (text: string) => void;
   verificationRuns?: (projectId: string, sessionId?: string) => Promise<VerificationRunSummary[]>;
+  verificationGate?: (input: { projectId: string; sessionId?: string; taskId?: string; workspacePath: string }) => Promise<DeliveryGate>;
+  evidence?: Pick<LocalStore, 'listEvidence' | 'events'>;
 }
 const id = z.string().trim().min(1).max(160);
 const projectId = z.string().regex(/^[a-f0-9]{24}$/i);
 const jiraKey = z.string().regex(/^[A-Z][A-Z0-9_]{0,63}-[1-9]\d{0,19}$/);
-const requestSchema = z.object({ projectId, sessionId: id.optional(), taskId: id.optional(), jiraKey: jiraKey.optional(), implementationNotes: z.string().max(12000).optional(), remainingItems: z.string().max(12000).optional() }).strict();
+const requestSchema = z.object({ projectId, sessionId: id.optional(), taskId: id.optional(), jiraKey: jiraKey.optional(), implementationNotes: z.string().max(12000).optional(), remainingItems: z.string().max(12000).optional(), gateOverrideReason: z.string().trim().min(1).max(1000).optional() }).strict();
 const writebackSchema = z.object({ previewId: z.string().uuid(), operation: z.enum(['comment', 'attachment']), comment: z.string().trim().min(1).max(30000).optional(), packageId: id.optional() }).strict();
 const MAX_AGE_MS = 30 * 60 * 1000;
 function reason(error: unknown): string { return error instanceof Error ? error.message : String(error); }
@@ -34,6 +36,7 @@ function issueFingerprint(issue: JiraIssue): string { return deliveryHash(JSON.s
 export function registerDeliveryIpc(deps: DeliveryIpcDependencies): void {
   const { handle, store, git } = deps;
   const previews = new Map<string, DeliveryPreview>();
+  const gateTargets = new Map<string, Parameters<NonNullable<DeliveryIpcDependencies['verificationGate']>>[0]>();
   const confirmations = new Map<string, { record: JiraWritebackRecord; scope: string; issueHash: string; expires: number; comment?: string; package?: DeliveryPackageRecord }>();
   const busyExports = new Set<string>();
   function safeReason(error: unknown): string { const message = reason(error).slice(0, 2000); try { deps.assertCleanText(message); return message; } catch { return '操作失败，敏感错误明细已隐藏'; } }
@@ -59,6 +62,22 @@ export function registerDeliveryIpc(deps: DeliveryIpcDependencies): void {
     tasks = tasks.map(({ input: _input, workspacePath: _workspacePath, ...task }) => task);
     const plans = store.listTaskPlans(taskId).filter(plan => plan.projectId === project.id).map(plan => ({ plan, steps: store.listTaskPlanSteps(plan.id) }));
     const snapshot: DeliverySnapshot = { schemaVersion: 1, project: { id: project.id, name: project.name }, taskId, ...(session ? { sessionId: session.id } : {}), goal: session?.jiraIssue?.summary ?? plans[0]?.plan.goal ?? tasks[0]?.description ?? session?.title ?? project.name, implementationNotes: input.implementationNotes ?? '', remainingItems: input.remainingItems ?? '', tasks, plans, evidence: tasks.flatMap(task => store.listTaskEvidence(task.sessionId, task.id)), verificationRuns: [], impacts: store.listImpactReports(taskId).filter(item => item.projectId === project.id), reviews: store.listReviewRuns(taskId).filter(item => item.projectId === project.id).map(run => ({ ...run, findings: store.listReviewFindings(run.id) })), capturedAt: new Date().toISOString() };
+    const gateTarget = { projectId: project.id, sessionId: session?.id ?? (input.taskId ? tasks[0]?.sessionId : undefined), taskId: input.taskId, workspacePath };
+    if (deps.verificationGate) {
+      const gate = await deps.verificationGate(gateTarget);
+      if (!gate.passed && input.gateOverrideReason) {
+        deps.assertCleanText(input.gateOverrideReason);
+        snapshot.gate = { ...gate, gateOverridden: true, overrideReason: input.gateOverrideReason };
+      } else snapshot.gate = gate;
+      if (!gate.passed && !snapshot.gate.gateOverridden) return {
+        id: '', revision: 0, snapshot, markdown: '', expiresAt: snapshot.capturedAt, blocked: true,
+      };
+    }
+    if (deps.evidence) {
+      snapshot.evidenceRecords = deps.evidence.listEvidence({ projectId: project.id, ...(input.taskId ? { taskId: input.taskId } : session ? { sessionId: session.id } : {}) });
+      snapshot.citations = gateTarget.sessionId ? deps.evidence.events(gateTarget.sessionId).filter(item => item.type === 'message' && item.citations)
+        .map(item => ({ messageId: item.id, refs: item.citations!.refs, coverage: item.citations!.report.coverage, unverifiedParagraphs: item.citations!.report.unverifiedParagraphs })) : [];
+    }
     const key = input.jiraKey ?? session?.jiraIssue?.key;
     if (key) {
       jiraKey.parse(key);
@@ -85,8 +104,10 @@ export function registerDeliveryIpc(deps: DeliveryIpcDependencies): void {
     deps.assertCleanText(JSON.stringify(snapshot));
     const revision = nextDeliveryRevision(store.listDeliveryPackages(taskId), taskId);
     const preview: DeliveryPreview = { id: randomUUID(), revision, snapshot, markdown: renderDeliverySummary(snapshot, revision), expiresAt: new Date(Date.now() + MAX_AGE_MS).toISOString() };
-    for (const [key, entry] of previews) if (Date.parse(entry.expiresAt) < Date.now()) previews.delete(key);
-    if (previews.size >= 30) previews.delete(previews.keys().next().value!);
+    const removePreview = (id: string) => { previews.delete(id); gateTargets.delete(id); };
+    for (const [key, entry] of previews) if (Date.parse(entry.expiresAt) < Date.now()) removePreview(key);
+    if (previews.size >= 30) removePreview(previews.keys().next().value!);
+    gateTargets.set(preview.id, gateTarget);
     previews.set(preview.id, preview); return preview;
   });
   handle('delivery:export', async (value: unknown): Promise<DeliveryPackageRecord | null> => {
@@ -104,6 +125,11 @@ export function registerDeliveryIpc(deps: DeliveryIpcDependencies): void {
         const state = await git.projectState({ ...project, path: preview.snapshot.git.workspacePath });
         const head = state.commits[0]?.hash;
         if (state.branch !== preview.snapshot.git.branch || head !== preview.snapshot.git.headSha || (await git.changesSince(preview.snapshot.git.workspacePath, head)).fingerprint !== preview.snapshot.git.diffFingerprint) throw new Error('Git 变更已更新，请重新采集证据后生成交付包');
+      }
+      if (deps.verificationGate) {
+        const gate = await deps.verificationGate(gateTargets.get(preview.id)!);
+        if (!gate.passed && !preview.snapshot.gate?.gateOverridden) throw new Error(gate.reasons.join('。'));
+        if (gate.record?.recordHash !== preview.snapshot.gate?.record?.recordHash || gate.passed !== preview.snapshot.gate?.passed) throw new Error('验证状态已变化，请重新预览交付包');
       }
       const built = buildDeliveryPackage(preview.snapshot, { revision });
       deps.assertCleanText(built.markdown);

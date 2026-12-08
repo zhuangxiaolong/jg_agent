@@ -23,7 +23,7 @@ export class DesktopPerformanceService {
   private readonly redactText: (text: string) => string;
   constructor(store: LocalStore, dataRoot: string, redact: (text: string) => string) {
     this.redactText = redact;
-    this.telemetry = new PerformanceTelemetry({ load: () => store.readPerformanceState() as PerformanceState | undefined, save: value => store.savePerformanceState(value), redact });
+    this.telemetry = new PerformanceTelemetry({ load: () => store.readPerformanceState() as PerformanceState | undefined, save: (value, finished) => store.savePerformanceState(value, finished), redact });
     this.index = new WorkspaceIndexService({ cacheRoot: path.join(dataRoot, 'performance-index') });
   }
   identity(session: Session): WorkspaceIndexIdentity {

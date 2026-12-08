@@ -10,6 +10,9 @@ export * from './learning';
 export * from './run-lifecycle';
 export * from './expert-collaboration';
 export * from './knowledge';
+export * from './evidence';
+export * from './context';
+export * from './diagnostic-stages';
 export * from './model-routing';
 import type { ModelRouteTaskType, ModelRoutingPolicy } from './model-routing';
 import type { KnowledgeApi } from './knowledge';
@@ -159,7 +162,7 @@ export interface RequirementAdmission { id: string; status: RequirementAdmission
 export interface Session { id: string; workMode?: WorkMode; workspaceId?: string; projectId?: string; deliveryProjectId?: string; title: string; titleSource?: 'content'; alias?: string; reasoningEffort?: ReasoningEffort; workspacePath: string; branch?: string; baseBranch?: string; runtimeKind?: RuntimeKind; delegationMode?: AgentDelegationMode; runtimeVersion?: string; runtimeThreadId?: string; runtimeNativeSessionId?: string; grokBinding?: string; runtimeCapabilitiesVersion?: number; runtimeExecutionRulesVersion?: number; modelRouteTaskType?: ModelRouteTaskType; status: SessionStatus; createdAt: string; model: string; providerId?: string; system?: ProductSystem; manualKnowledgeScope?: 'auto' | 'MES5' | 'MES6' | 'WMS' | 'SRM' | 'JMOM' | 'PDA' | 'off'; jiraIssue?: JiraIssue; jiraProjectKey?: string; requirementAdmission?: RequirementAdmission; requirementAdmissionHistory?: RequirementAdmission[]; unreadCompletionId?: string; imported?: boolean; readAccess?: SessionReadAccess }
 export interface IpcErrorInfo { error: string; code?: string; details?: unknown; retryable?: boolean; suggestedAction?: string }
 export type IpcResult<T> = { ok: true; value: T } | ({ ok: false } & IpcErrorInfo);
-export interface AgentEvent { id: string; sessionId: string; type: 'user' | 'delta' | 'message' | 'tool' | 'status' | 'error' | 'approval'; text: string; createdAt: string; requestId?: number | string; approval?: RuntimeApproval; activity?: { kind: 'command_output' | 'turn_diff_updated'; itemId?: string }; expert?: { id: string; name: string }; attachments?: ConversationAttachment[] }
+export interface AgentEvent { id: string; sessionId: string; type: 'user' | 'delta' | 'message' | 'tool' | 'status' | 'error' | 'approval'; text: string; createdAt: string; requestId?: number | string; approval?: RuntimeApproval; activity?: { kind: 'command_output' | 'turn_diff_updated'; itemId?: string }; expert?: { id: string; name: string }; attachments?: ConversationAttachment[]; citations?: { report: import('./context').CitationReport; refs: import('./evidence').SourceRef[] } }
 export type AgentTaskStatus = 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED' | 'CANCELLED' | 'WAITING' | 'BLOCKED';
 export type AgentTaskRole = 'requirement' | 'architecture' | 'developer' | 'review' | 'testing' | 'documentation' | 'custom';
 export type AgentTaskWorkspaceMode = 'read' | 'worktree';
@@ -266,6 +269,8 @@ export interface Preferences {
   conversationFontSize?: number;
   completionSound: CompletionSound;
   updateMode?: UpdateMode;
+  skippedUpdateVersion?: string;
+  verificationMaxAgeHours?: number;
   startWithWindows?: boolean;
   userProfile?: UserProfile;
 }
@@ -413,6 +418,8 @@ export interface TaskGovernanceRecoveryAssessment {
   reasons: string[];
 }
 export interface DesktopApi {
+  usage?: import('./usage').UsageApi;
+  context?: import('./context').ContextApi;
   knowledge?: KnowledgeApi;
   experts?: import('./expert').ExpertApi;
   expertCollaboration?: import('./expert-collaboration').ExpertCollaborationApi;

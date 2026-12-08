@@ -3,6 +3,11 @@ import { applyTaskLifecycleTransition, assertTaskGraph, assertTaskSafeMetadata, 
 import type { TaskAuditAppend, TaskAuditSnapshot, TaskContract, TaskContractRecord, TaskEvidenceRecord, TaskLifecycleEvent, TaskLifecycleTransition, VerificationExecutionRecord } from '../../domain/src/engineering';
 import type { LearningCandidate, LearningFeedback } from '../../domain/src/learning';
 import type { DeliverySchedule } from '../../domain/src/delivery-schedules';
+import type { EvidenceQuery, EvidenceRecord } from '../../domain/src/evidence';
+import type { DiagnosticStageRun } from '../../domain/src/diagnostic-stages';
+import type { UsageRecord, UsageSettings } from '../../domain/src/usage';
+import type { KnowledgePackPayload } from '../../domain/src/knowledge-pack';
+import type { PerformanceTrace } from '../../performance/src/types';
 import { constants, copyFileSync, existsSync, mkdirSync, openSync, readSync, closeSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -19,7 +24,7 @@ import type { ExpertCollaborationPlan } from '../../domain/src/expert-collaborat
 import { builtinProfiles } from '../../expert-engine/src';
 import { benchmarkCases } from '../../expert-engine/src/cases';
 
-const SCHEMA_VERSION = 26;
+const SCHEMA_VERSION = 29;
 const EMPTY_TASK_EVENT_HASH = '0'.repeat(64);
 export const LEGACY_PROVIDER_ID = 'legacy-default';
 /** 审批事件可用于本地历史展示；完整工具参数只留在当前进程，不写入 SQLite。 */
@@ -822,6 +827,50 @@ export class LocalStore {
         `);
       });
       // 每次启动补齐新增的内置专家，保留用户对已有档案的修改。
+      if (version < 27) store.transaction(() => store.db.exec(`
+        CREATE TABLE IF NOT EXISTS evidence_records (
+          id TEXT PRIMARY KEY, kind TEXT NOT NULL, origin TEXT NOT NULL, origin_id TEXT NOT NULL,
+          session_id TEXT, project_id TEXT, task_id TEXT, case_id TEXT, run_id TEXT,
+          created_at TEXT NOT NULL, content_hash TEXT NOT NULL, value TEXT NOT NULL,
+          UNIQUE (origin, origin_id)
+        );
+        CREATE INDEX IF NOT EXISTS evidence_by_session ON evidence_records(session_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS evidence_by_project ON evidence_records(project_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS evidence_by_task ON evidence_records(task_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS evidence_by_case ON evidence_records(case_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS evidence_by_run ON evidence_records(run_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS evidence_by_kind ON evidence_records(kind, created_at DESC);
+        ALTER TABLE diagnostic_knowledge_cases RENAME TO diagnostic_knowledge_cases_v26;
+        CREATE TABLE diagnostic_knowledge_cases (
+          id TEXT PRIMARY KEY, source_case_id TEXT REFERENCES diagnostic_cases(id) ON DELETE CASCADE,
+          status TEXT NOT NULL, shared_across_projects INTEGER NOT NULL, product TEXT NOT NULL,
+          updated_at TEXT NOT NULL, value TEXT NOT NULL
+        );
+        INSERT INTO diagnostic_knowledge_cases SELECT * FROM diagnostic_knowledge_cases_v26;
+        DROP TABLE diagnostic_knowledge_cases_v26;
+        CREATE INDEX diagnostic_knowledge_shared ON diagnostic_knowledge_cases(status, shared_across_projects, product, updated_at DESC);
+        CREATE INDEX diagnostic_knowledge_source ON diagnostic_knowledge_cases(source_case_id, updated_at DESC);
+        PRAGMA user_version = 27;
+      `));
+      if (version < 28) store.transaction(() => store.db.exec(`
+        CREATE TABLE IF NOT EXISTS diagnostic_stage_runs (
+          id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES diagnostic_cases(id) ON DELETE CASCADE,
+          stage TEXT NOT NULL, revision INTEGER NOT NULL, status TEXT NOT NULL, started_at TEXT NOT NULL,
+          finished_at TEXT, value TEXT NOT NULL, UNIQUE(case_id, stage, revision)
+        );
+        CREATE INDEX IF NOT EXISTS diagnostic_stage_case ON diagnostic_stage_runs(case_id, revision, stage);
+        CREATE UNIQUE INDEX IF NOT EXISTS diagnostic_stage_running ON diagnostic_stage_runs(case_id) WHERE status='running';
+        PRAGMA user_version = 28;
+      `));
+      if (version < 29) store.transaction(() => store.db.exec(`
+        CREATE TABLE IF NOT EXISTS usage_records (
+          id TEXT PRIMARY KEY, session_id TEXT, project_id TEXT, run_id TEXT, runtime_kind TEXT NOT NULL,
+          model TEXT NOT NULL, input_tokens INTEGER, output_tokens INTEGER, cached_tokens INTEGER, created_at TEXT NOT NULL, value TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS usage_by_day ON usage_records(created_at);
+        CREATE INDEX IF NOT EXISTS usage_by_session ON usage_records(session_id, created_at DESC);
+        PRAGMA user_version = 29;
+      `));
       store.transaction(() => {
         for (const item of builtinProfiles) store.db.run('INSERT OR IGNORE INTO expert_profiles VALUES (?,?)', [item.id, JSON.stringify(item)]);
       });
@@ -916,6 +965,109 @@ export class LocalStore {
     }
   }
 
+  listEvidence(input: EvidenceQuery = {}): EvidenceRecord[] {
+    const filters: Array<[string, string | undefined]> = [
+      ['session_id = ?', input.sessionId], ['project_id = ?', input.projectId],
+      ['task_id = ?', input.taskId], ['case_id = ?', input.caseId], ['run_id = ?', input.runId],
+      ['kind = ?', input.kind], ['created_at >= ?', input.from], ['created_at <= ?', input.to],
+    ].filter((entry): entry is [string, string] => entry[1] !== undefined);
+    const where = filters.length ? `WHERE ${filters.map(([sql]) => sql).join(' AND ')}` : '';
+    return this.rows(`SELECT value FROM evidence_records ${where} ORDER BY created_at DESC, id`, filters.map(([, value]) => value!));
+  }
+
+  contextRevision(): string {
+    const changes = this.records<{ version: number }>('SELECT total_changes() AS version')[0].version;
+    const other = this.records<{ data_version: number }>('PRAGMA data_version')[0].data_version;
+    return changes + ':' + other;
+  }
+
+  saveUsage(value: UsageRecord): void {
+    this.transaction(() => this.db.run('INSERT OR IGNORE INTO usage_records VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+      [value.id, value.sessionId ?? null, value.projectId ?? null, value.runId ?? null, value.runtimeKind, value.model,
+        value.inputTokens ?? null, value.outputTokens ?? null, value.cachedTokens ?? null, value.createdAt, JSON.stringify(value)]));
+  }
+
+  listUsage(): UsageRecord[] {
+    return this.rows('SELECT value FROM usage_records ORDER BY created_at DESC LIMIT 5000');
+  }
+
+  getUsageSettings(): UsageSettings {
+    return this.rows<UsageSettings>('SELECT value FROM settings WHERE key = ?', ['pricing'])[0] ?? { prices: {} };
+  }
+
+  saveUsageSettings(value: UsageSettings): void {
+    this.transaction(() => this.db.run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+      ['pricing', JSON.stringify(value)]));
+  }
+
+  private writeEvidence(data: Omit<EvidenceRecord, 'id'>): void {
+    const record: EvidenceRecord = { ...data, id: `${data.origin}:${data.originId}` };
+    this.db.run(`INSERT INTO evidence_records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, session_id=excluded.session_id,
+      project_id=excluded.project_id, task_id=excluded.task_id, case_id=excluded.case_id,
+      run_id=excluded.run_id, content_hash=excluded.content_hash, value=excluded.value`,
+    [record.id, record.kind, record.origin, record.originId, record.sessionId ?? null,
+      record.projectId ?? null, record.taskId ?? null, record.caseId ?? null, record.runId ?? null,
+      record.createdAt, record.contentHash, JSON.stringify(record)]);
+  }
+
+  private indexVerification(item: VerificationExecutionRecord): void {
+    this.writeEvidence({ origin: 'verification', originId: item.runId, kind: item.kind ?? 'build_log',
+      runId: item.runId, sessionId: item.sessionId, projectId: item.projectId, taskId: item.taskId,
+      title: '验证执行记录', locator: `verification:${item.runId}`, contentHash: item.recordHash, createdAt: item.createdAt });
+  }
+
+  private indexTaskEvidence(item: TaskEvidenceRecord): void {
+    const kinds: Partial<Record<TaskEvidenceRecord['evidenceType'], EvidenceRecord['kind']>> = {
+      build: 'build_log', test: 'test_report', typecheck: 'build_log', lint: 'build_log', git: 'code_change', manual: 'user_statement',
+    };
+    this.writeEvidence({ origin: 'agent_task', originId: item.id, kind: kinds[item.evidenceType] ?? 'runtime_output',
+      sessionId: item.sessionId, projectId: item.projectId, taskId: item.taskId,
+      title: `任务证据 · ${item.evidenceType}`, locator: `agent_task_evidence:${item.id}`,
+      contentHash: item.contentHash, createdAt: item.createdAt });
+  }
+
+  private indexDiagnosticEvidence(item: DiagnosticEvidence): void {
+    const kinds: Partial<Record<DiagnosticEvidence['kind'], EvidenceRecord['kind']>> = {
+      api_request: 'api_call', api_response: 'api_call', database_result: 'database_result',
+      log: 'runtime_output', text: 'user_statement',
+    };
+    this.writeEvidence({ origin: 'diagnostics', originId: item.id, kind: kinds[item.kind] ?? 'imported_document',
+      caseId: item.caseId, projectId: this.getDiagnosticCase(item.caseId)?.deliveryProjectId,
+      title: item.originalName, locator: `diagnostic_evidence:${item.id}`, contentHash: item.sha256, createdAt: item.createdAt });
+  }
+
+  private indexPerformanceTrace(item: PerformanceTrace): void {
+    this.writeEvidence({ origin: 'performance', originId: item.id, kind: 'runtime_output', runId: item.id,
+      sessionId: item.sessionId, projectId: this.getSession(item.sessionId)?.projectId, taskId: item.taskId,
+      title: '运行性能轨迹', locator: `performance:${item.id}`, contentHash: taskContentHash(item),
+      createdAt: item.endedAt ?? item.startedAt });
+  }
+
+  async backfillEvidence(): Promise<void> {
+    if (this.rows('SELECT value FROM settings WHERE key = ?', ['evidence-backfill-v1']).length) return;
+    const sources = [
+      { table: 'verification_executions', origin: 'verification', key: 'run_id', index: (value: string) => this.indexVerification(JSON.parse(value)) },
+      { table: 'agent_task_evidence', origin: 'agent_task', key: 'id', index: (value: string) => this.indexTaskEvidence(JSON.parse(value)) },
+      { table: 'diagnostic_evidence', origin: 'diagnostics', key: 'id', index: (value: string) => this.indexDiagnosticEvidence(JSON.parse(value)) },
+    ];
+    for (const { table, origin, key, index } of sources) {
+      for (;;) {
+        const batch = this.records<{ value: string }>(`SELECT s.value FROM ${table} s
+          WHERE NOT EXISTS (SELECT 1 FROM evidence_records e WHERE e.origin = ? AND e.origin_id = s.${key})
+          ORDER BY s.rowid LIMIT 200`, [origin]);
+        if (!batch.length) break;
+        this.transaction(() => batch.forEach(row => index(row.value)));
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+    }
+    const state = this.readPerformanceState() as { traces?: PerformanceTrace[] } | undefined;
+    this.transaction(() => {
+      for (const trace of state?.traces ?? []) if (trace.status !== 'running') this.indexPerformanceTrace(trace);
+      this.db.run('INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)', ['evidence-backfill-v1', 'true']);
+    });
+  }
+
   listDiagnosticCases(): DiagnosticCase[] { return this.rows('SELECT value FROM diagnostic_cases ORDER BY updated_at DESC, rowid DESC'); }
   findDiagnosticCaseByDeliveryIssue(projectId: string, issueId: string): DiagnosticCase | undefined {
     return this.rows<DiagnosticCase>('SELECT value FROM diagnostic_cases WHERE delivery_project_id = ? AND json_extract(value, \'$.deliveryIssueId\') = ? LIMIT 1', [projectId, issueId])[0];
@@ -939,6 +1091,15 @@ export class LocalStore {
   }
   getDiagnosticCase(id: string): DiagnosticCase | undefined { return this.rows<DiagnosticCase>('SELECT value FROM diagnostic_cases WHERE id = ?', [id])[0]; }
   listDiagnosticRuns(caseId: string): DiagnosticRun[] { return this.rows('SELECT value FROM diagnostic_runs WHERE case_id = ? ORDER BY revision DESC', [caseId]); }
+  listDiagnosticStageRuns(caseId: string): DiagnosticStageRun[] {
+    return this.rows('SELECT value FROM diagnostic_stage_runs WHERE case_id = ? ORDER BY revision DESC, started_at DESC', [caseId]);
+  }
+  recoverDiagnosticStageRuns(): void {
+    const pending = this.rows<DiagnosticStageRun>("SELECT value FROM diagnostic_stage_runs WHERE status = 'running'");
+    if (!pending.length) return;
+    this.saveDiagnosticBundle({ stageRuns: pending.map(run => ({ ...run, status: 'cancelled',
+      finishedAt: new Date().toISOString(), errorSummary: '上一次应用退出，等待从本阶段继续' })) });
+  }
   listDiagnosticSteps(caseId: string): DiagnosticStep[] { return this.rows('SELECT value FROM diagnostic_steps WHERE case_id = ? ORDER BY plan_revision, step_order', [caseId]); }
   listDiagnosticEvidence(caseId: string): DiagnosticEvidence[] { return this.rows('SELECT value FROM diagnostic_evidence WHERE case_id = ? ORDER BY created_at DESC', [caseId]); }
   listDiagnosticHypotheses(caseId: string): DiagnosticHypothesis[] { return this.rows('SELECT value FROM diagnostic_hypotheses WHERE case_id = ? ORDER BY rowid', [caseId]); }
@@ -950,13 +1111,14 @@ export class LocalStore {
   }
   searchDiagnosticKnowledgeCases(product: DiagnosticKnowledgeCase['product'], sharedOnly: boolean, deliveryProjectId?: string): DiagnosticKnowledgeCase[] {
     return this.rows<DiagnosticKnowledgeCase>(
-      `SELECT k.value FROM diagnostic_knowledge_cases k JOIN diagnostic_cases c ON c.id = k.source_case_id WHERE k.product = ? AND k.status = 'approved' AND (k.shared_across_projects = 1 OR (? = 0 AND c.delivery_project_id = ?)) ORDER BY k.updated_at DESC`,
+      `SELECT k.value FROM diagnostic_knowledge_cases k LEFT JOIN diagnostic_cases c ON c.id = k.source_case_id WHERE k.product = ? AND k.status = 'approved' AND (k.shared_across_projects = 1 OR (? = 0 AND c.delivery_project_id = ?)) ORDER BY k.updated_at DESC`,
       [product, sharedOnly ? 1 : 0, deliveryProjectId ?? ''],
     );
   }
   saveDiagnosticBundle(input: {
     cases?: DiagnosticCase[]; runs?: DiagnosticRun[]; steps?: DiagnosticStep[]; evidence?: DiagnosticEvidence[];
     hypotheses?: DiagnosticHypothesis[]; resolutions?: DiagnosticResolution[]; knowledgeCases?: DiagnosticKnowledgeCase[]; events?: DiagnosticEvent[];
+    stageRuns?: DiagnosticStageRun[];
   }): void {
     this.transaction(() => {
       for (const item of input.cases ?? []) this.db.run(
@@ -966,6 +1128,11 @@ export class LocalStore {
       for (const item of input.runs ?? []) this.db.run(
         'INSERT INTO diagnostic_runs(id, case_id, revision, status, value) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, value=excluded.value',
         [item.id, item.caseId, item.revision, item.status, JSON.stringify(item)],
+      );
+      for (const item of input.stageRuns ?? []) this.db.run(
+        `INSERT INTO diagnostic_stage_runs(id,case_id,stage,revision,status,started_at,finished_at,value) VALUES (?,?,?,?,?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET status=excluded.status,finished_at=excluded.finished_at,value=excluded.value`,
+        [item.id, item.caseId, item.stage, item.revision, item.status, item.startedAt, item.finishedAt ?? null, JSON.stringify(item)],
       );
       for (const item of input.steps ?? []) this.db.run(
         'INSERT INTO diagnostic_steps(id, case_id, run_id, plan_revision, step_order, status, updated_at, value) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at, value=excluded.value',
@@ -979,6 +1146,7 @@ export class LocalStore {
         'INSERT INTO diagnostic_hypotheses(id, case_id, run_id, status, value) VALUES (?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, value=excluded.value',
         [item.id, item.caseId, item.runId, item.status, JSON.stringify(item)],
       );
+      for (const item of input.evidence ?? []) this.indexDiagnosticEvidence(item);
       for (const item of input.resolutions ?? []) this.db.run(
         'INSERT INTO diagnostic_resolutions(id, case_id, created_at, value) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
         [item.id, item.caseId, item.createdAt, JSON.stringify(item)],
@@ -1000,6 +1168,14 @@ export class LocalStore {
 
   getDiagnosticLegacyIssue(projectId: string, issueId: string): DiagnosticLegacyIssue | undefined {
     return this.rows<DiagnosticLegacyIssue>('SELECT value FROM delivery_issues WHERE delivery_project_id = ? AND id = ?', [projectId, issueId])[0];
+  }
+
+  listDeliveryProjectArchiveRows(projectId: string) {
+    const read = (table: string) => this.rows<Record<string, unknown>>('SELECT value FROM ' + table + ' WHERE delivery_project_id = ? ORDER BY id', [projectId]);
+    return {
+      tasks: read('delivery_tasks'), milestones: read('delivery_milestones'), issues: read('delivery_issues'),
+      meetings: read('delivery_meetings'), documents: read('delivery_documents'),
+    };
   }
 
   expertProfiles(): ExpertProfile[] { return this.rows('SELECT value FROM expert_profiles ORDER BY rowid'); }
@@ -1083,9 +1259,68 @@ export class LocalStore {
   replaceKnowledgeSymbols(projectId: string, sourceId: string, symbols: CodeIndexSymbol[]): void {
     this.transaction(() => { this.db.run('DELETE FROM knowledge_symbols WHERE project_id=? AND source_id=?', [projectId, sourceId]); for (const symbol of symbols) this.db.run('INSERT INTO knowledge_symbols(id,source_id,project_id,file_path,content_hash,value) VALUES (?,?,?,?,?,?)', [symbol.id, symbol.sourceId, symbol.projectId, symbol.filePath, symbol.contentHash, JSON.stringify(symbol)]); });
   }
-  listKnowledgeSymbols(projectId?: string): CodeIndexSymbol[] { return projectId ? this.rows('SELECT value FROM knowledge_symbols WHERE project_id=? ORDER BY file_path,line', [projectId]) : this.rows('SELECT value FROM knowledge_symbols ORDER BY file_path,line'); }
+  listKnowledgeSymbols(projectId?: string): CodeIndexSymbol[] { return projectId ? this.rows("SELECT value FROM knowledge_symbols WHERE project_id=? ORDER BY file_path,json_extract(value, '$.line'),id", [projectId]) : this.rows("SELECT value FROM knowledge_symbols ORDER BY file_path,json_extract(value, '$.line'),id"); }
   saveKnowledgeRelations(items: KnowledgeRelation[]): void { this.transaction(() => { for (const item of items) this.db.run('INSERT INTO knowledge_relations(id,from_id,to_id,relation,value) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', [item.id, item.fromId, item.toId, item.relation, JSON.stringify(item)]); }); }
-  listProjectKnowledge(projectId: string): ProjectKnowledgeItem[] { return this.rows('SELECT value FROM project_knowledge_items WHERE project_id=? ORDER BY updated_at DESC', [projectId]); }
+  listProjectKnowledge(projectId?: string): ProjectKnowledgeItem[] {
+    return projectId === undefined ? this.rows('SELECT value FROM project_knowledge_items ORDER BY updated_at DESC')
+      : this.rows('SELECT value FROM project_knowledge_items WHERE project_id=? ORDER BY updated_at DESC', [projectId]);
+  }
+  listKnowledgeRelations(): KnowledgeRelation[] { return this.rows('SELECT value FROM knowledge_relations ORDER BY id'); }
+  listApprovedDiagnosticKnowledge(): DiagnosticKnowledgeCase[] {
+    return this.rows("SELECT value FROM diagnostic_knowledge_cases WHERE status = 'approved' ORDER BY id");
+  }
+  listAllDiagnosticKnowledge(): DiagnosticKnowledgeCase[] {
+    return this.rows('SELECT value FROM diagnostic_knowledge_cases ORDER BY id');
+  }
+
+  importKnowledgePack(payload: KnowledgePackPayload): void {
+    this.transaction(() => {
+      const upsert = (table: string, columns: string[], rows: Array<{ value: object; fields: SqlValue[] }>) => {
+        if (!rows.length) return;
+        const fields = ['id', ...columns, 'value'];
+        const statement = this.db.prepare(`INSERT INTO ${table}(${fields.join(',')}) VALUES (${fields.map(() => '?').join(',')})
+          ON CONFLICT(id) DO UPDATE SET ${fields.slice(1).map(field => `${field}=excluded.${field}`).join(',')}`);
+        for (const row of rows) statement.run(...row.fields, JSON.stringify(row.value));
+      };
+      upsert('knowledge_sources', ['kind', 'status', 'project_id', 'updated_at'], payload.sources.map(item => {
+        const value: KnowledgeSource = { ...item, imported: true, trust: item.trust === 'system' ? 'user_confirmed' : item.trust };
+        return { value, fields: [value.id, value.kind, value.status, value.projectId ?? null, value.updatedAt] };
+      }));
+      upsert('knowledge_documents', ['source_id', 'project_id', 'updated_at'], payload.documents.map(value => ({
+        value, fields: [value.id, value.sourceId, value.projectId ?? null, value.updatedAt],
+      })));
+      const parent = this.db.prepare('SELECT source_id, project_id FROM knowledge_documents WHERE id = ?');
+      upsert('knowledge_chunks', ['document_id', 'source_id', 'project_id', 'content_hash'], payload.chunks.map(value => {
+        const document = parent.get(value.documentId);
+        if (!document) throw new Error('知识分块缺少所属文档');
+        return { value, fields: [value.id, value.documentId, document.source_id as string, document.project_id as string | null, value.contentHash] };
+      }));
+      upsert('knowledge_symbols', ['source_id', 'project_id', 'file_path', 'content_hash'], payload.symbols.map(value => ({
+        value, fields: [value.id, value.sourceId, value.projectId, value.filePath, value.contentHash],
+      })));
+      upsert('knowledge_relations', ['from_id', 'to_id', 'relation'], payload.relations.map(item => {
+        const value: KnowledgeRelation = { ...item, trust: item.trust === 'system' ? 'user_confirmed' : item.trust };
+        return { value, fields: [value.id, value.fromId, value.toId, value.relation] };
+      }));
+      upsert('project_knowledge_items', ['project_id', 'updated_at'], payload.projectKnowledge.map(value => ({
+        value, fields: [value.id, value.projectId, value.updatedAt],
+      })));
+      upsert('diagnostic_knowledge_cases', ['source_case_id', 'status', 'shared_across_projects', 'product', 'updated_at'], payload.knowledgeCases.map(value => ({
+        value, fields: [value.id, this.getDiagnosticCase(value.sourceCaseId) ? value.sourceCaseId : null,
+          value.status, value.sharedAcrossProjects ? 1 : 0, value.product, value.updatedAt],
+      })));
+      for (const { manual, chunks } of payload.manuals) {
+        const current = this.getOperationManual(manual.id);
+        const originalStorageKey = current?.sha256 === manual.sha256 ? current.originalStorageKey : '';
+        this.writeOperationManual({ ...manual, originalStorageKey, ...(current?.bundled ? { bundled: true } : {}) });
+        this.writeOperationManualChunks(manual.id, chunks);
+      }
+      upsert('expert_profiles', [], payload.experts.map(value => {
+        const existing = this.rows<ExpertProfile>('SELECT value FROM expert_profiles WHERE id = ?', [value.id])[0];
+        return { value: { ...value, builtin: existing?.builtin ?? false, isDefault: existing?.isDefault ?? false }, fields: [value.id] };
+      }));
+    });
+  }
   saveProjectKnowledge(item: ProjectKnowledgeItem): void { this.transaction(() => this.db.run('INSERT INTO project_knowledge_items(id,project_id,updated_at,value) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at,value=excluded.value', [item.id, item.projectId, item.updatedAt, JSON.stringify(item)])); }
   saveKnowledgeIndexJob(item: KnowledgeIndexJob): void { this.transaction(() => this.db.run('INSERT INTO knowledge_index_jobs(id,source_id,status,updated_at,value) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status,updated_at=excluded.updated_at,value=excluded.value', [item.id, item.sourceId, item.status, item.updatedAt, JSON.stringify(item)])); }
   listKnowledgeIndexJobs(sourceId?: string): KnowledgeIndexJob[] { return sourceId ? this.rows('SELECT value FROM knowledge_index_jobs WHERE source_id=? ORDER BY updated_at DESC', [sourceId]) : this.rows('SELECT value FROM knowledge_index_jobs ORDER BY updated_at DESC'); }
@@ -1422,7 +1657,10 @@ export class LocalStore {
       return existing;
     }
     const value = JSON.parse(JSON.stringify(record)) as VerificationExecutionRecord;
-    this.transaction(() => this.db.run('INSERT INTO verification_executions(run_id, session_id, project_id, record_hash, manifest_hash, created_at, value) VALUES (?, ?, ?, ?, ?, ?, ?)', [value.runId, value.sessionId, value.projectId ?? null, value.recordHash, value.manifestHash, value.createdAt, JSON.stringify(value)]));
+    this.transaction(() => {
+      this.db.run('INSERT INTO verification_executions(run_id, session_id, project_id, record_hash, manifest_hash, created_at, value) VALUES (?, ?, ?, ?, ?, ?, ?)', [value.runId, value.sessionId, value.projectId ?? null, value.recordHash, value.manifestHash, value.createdAt, JSON.stringify(value)]);
+      this.indexVerification(value);
+    });
     return value;
   }
 
@@ -1518,6 +1756,7 @@ export class LocalStore {
     const next: AgentTask = { ...task, stateVersion: (task.stateVersion ?? 0) + 1, updatedAt: new Date().toISOString() };
     this.transaction(() => {
       this.db.run('INSERT INTO agent_task_evidence(id, task_id, session_id, content_hash, created_at, value) VALUES (?, ?, ?, ?, ?, ?)', [record.id, taskId, sessionId, taskContentHash(record), record.createdAt, JSON.stringify(record)]);
+      this.indexTaskEvidence(record);
       this.writeAgentTask(next);
       this.appendTaskLifecycleEvent(next, 'evidence.collected', 'platform', { evidenceId: record.id, contentHash: record.contentHash, evidenceType: record.evidenceType, source: record.source, status: record.status });
     });
@@ -1819,6 +2058,7 @@ export class LocalStore {
     if (event.approval !== undefined) value.approval = safeRuntimeApproval(event.approval);
     if (event.activity !== undefined) value.activity = event.activity;
     if (event.expert && (event.type === 'message' || event.type === 'delta')) value.expert = { id: event.expert.id, name: event.expert.name };
+    if (event.citations && event.type === 'message') value.citations = event.citations;
     if (event.attachments !== undefined) value.attachments = event.attachments.map(item => ({ id: item.id, name: item.name, mimeType: item.mimeType, size: item.size, kind: item.kind }));
     this.transaction(() => this.db.run('INSERT INTO events(id, session_id, value) VALUES (?, ?, ?)', [value.id, value.sessionId, JSON.stringify(value)]));
   }
@@ -1935,6 +2175,8 @@ export class LocalStore {
       style: value?.style ?? 'jinggong',
       completionSound: value?.completionSound ?? 'chime',
       updateMode: value?.updateMode === 'manual' ? 'manual' : 'automatic',
+      ...(typeof value?.skippedUpdateVersion === 'string' ? { skippedUpdateVersion: value.skippedUpdateVersion.slice(0, 100) } : {}),
+      ...(value?.verificationMaxAgeHours ? { verificationMaxAgeHours: value.verificationMaxAgeHours } : {}),
       startWithWindows: value?.startWithWindows !== false
     };
     if (value?.conversationTextTheme === 'blue' || value?.conversationTextTheme === 'plain') {
@@ -1958,8 +2200,11 @@ export class LocalStore {
     return this.rows<unknown>('SELECT value FROM settings WHERE key = ?', ['performance-v1'])[0];
   }
 
-  savePerformanceState(value: unknown): void {
-    this.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['performance-v1', JSON.stringify(value)]));
+  savePerformanceState(value: unknown, finished?: PerformanceTrace): void {
+    this.transaction(() => {
+      this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['performance-v1', JSON.stringify(value)]);
+      if (finished) this.indexPerformanceTrace(finished);
+    });
   }
 
   savePreferences(preferences: Preferences): void {
@@ -1969,11 +2214,13 @@ export class LocalStore {
       style: preferences.style,
       completionSound: preferences.completionSound ?? 'chime',
       updateMode: preferences.updateMode === 'manual' ? 'manual' : 'automatic',
+      ...(preferences.skippedUpdateVersion ? { skippedUpdateVersion: preferences.skippedUpdateVersion.slice(0, 100) } : {}),
       startWithWindows: preferences.startWithWindows !== false
     };
     if (preferences.conversationTextTheme) value.conversationTextTheme = preferences.conversationTextTheme;
     if (preferences.conversationFont !== undefined) value.conversationFont = preferences.conversationFont;
     if (preferences.conversationFontSize !== undefined) value.conversationFontSize = preferences.conversationFontSize;
+    if (preferences.verificationMaxAgeHours !== undefined) value.verificationMaxAgeHours = preferences.verificationMaxAgeHours;
     if (profile) value.userProfile = {
       name: profile.name?.trim() || '您',
       avatar: profile.avatar || 'preset-green',
@@ -2457,7 +2704,10 @@ export class LocalStore {
   }
 
   replaceOperationManualChunks(manualId: string, chunks: ManualChunk[]): void {
-    this.transaction(() => {
+    this.transaction(() => this.writeOperationManualChunks(manualId, chunks));
+  }
+
+  private writeOperationManualChunks(manualId: string, chunks: ManualChunk[]): void {
       this.db.run("UPDATE operation_manuals SET active_generation = '' WHERE id = ?", [manualId]);
       this.db.run('DELETE FROM operation_manual_chunks WHERE manual_id = ?', [manualId]);
       for (const chunk of chunks) {
@@ -2465,7 +2715,6 @@ export class LocalStore {
         const terms = tokenizeManualContent(`${chunk.sectionPath.join(' ')} ${chunk.content}`).slice(0, 500);
         for (const term of terms) this.db.run('INSERT OR IGNORE INTO operation_manual_chunk_terms(chunk_id, manual_id, term) VALUES (?, ?, ?)', [chunk.id, manualId, term]);
       }
-    });
   }
 
   completeOperationManualIndex(manual: OperationManual, chunks: ManualChunk[]): void {

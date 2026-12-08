@@ -45,6 +45,8 @@ export const preferencesSchema = z.object({
   conversationFontSize: z.number().int().min(CONVERSATION_FONT_SIZE.min).max(CONVERSATION_FONT_SIZE.max).optional(),
   completionSound: z.enum(['chime', 'bright', 'soft', 'off']).default('chime'),
   updateMode: z.enum(['automatic', 'manual']).default('automatic'),
+  skippedUpdateVersion: z.string().trim().max(100).optional(),
+  verificationMaxAgeHours: z.number().int().min(1).max(720).optional(),
   startWithWindows: z.boolean().default(true),
   userProfile: z.object({ name: z.string().trim().min(1).max(40), avatar: avatarSchema, profession: z.string().trim().max(100) }).strict().optional()
 }).strict();

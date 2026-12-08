@@ -9,6 +9,7 @@ export type DiagnosticRunStatus = 'running' | 'succeeded' | 'stale' | 'failed' |
 export type DiagnosticKnowledgeStatus = 'draft' | 'pending_review' | 'approved' | 'rejected' | 'archived';
 
 export interface DiagnosticSourceRef {
+  reference?: import('./evidence').SourceRef;
   sourceType: 'manual' | 'project_document' | 'approved_case' | 'diagnostic_evidence' | 'diagnostic_step' | 'user_input' | 'generic_knowledge';
   sourceId: string;
   sourceName: string;
@@ -221,6 +222,7 @@ export interface DiagnosticLegacyIssue {
 }
 
 export interface DiagnosticCaseDetails {
+  stages?: import('./diagnostic-stages').DiagnosticStageRun[];
   case: DiagnosticCase;
   legacyProject?: DiagnosticLegacyProject;
   legacyIssue?: DiagnosticLegacyIssue;
@@ -311,6 +313,7 @@ export interface DiagnosticCasePatch {
 }
 
 export interface DiagnosticApi {
+  captureStage(caseId: string, stage: import('./diagnostic-stages').DiagnosticStage, skipReason?: string): Promise<DiagnosticCaseDetails>;
   overview(): Promise<DiagnosticOverview>;
   listCases(input: DiagnosticListInput): Promise<DiagnosticCase[]>;
   getCase(id: string): Promise<DiagnosticCaseDetails>;

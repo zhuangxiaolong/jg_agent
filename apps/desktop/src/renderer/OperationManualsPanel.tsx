@@ -242,7 +242,7 @@ export function OperationManualsPanel({ sessions, pending, act, api }: {
         return <div className={`managed-row ${item.id === selectedId ? 'selected' : ''}`} key={item.id}>
           <button className="managed-select" aria-label={`查看手册 ${item.name}`} onClick={() => void selectManual(item.id)}><Icon name="file" /><span><strong>{item.name}</strong><small>{item.productType}{item.manualVersion ? ` · ${item.manualVersion}` : ''} · {statusLabel(item.status)}{job && ['queued', 'running'].includes(job.status) ? ` · ${job.progress}%` : ''}</small></span></button>
           <button className="secondary-button" type="button" disabled={pending || ['queued', 'running'].includes(job?.status ?? '')} onClick={() => void act(() => api.setOperationManualEnabled(item.id, item.status === 'disabled'), item.status === 'disabled' ? '手册已启用。' : '手册已停用。')}>{item.status === 'disabled' ? '启用' : '停用'}</button>
-          <button className="secondary-button" type="button" disabled={pending} onClick={() => void act(() => api.reparseOperationManual(item.id), '已加入重新解析队列。')}>重新解析</button>
+          <button className="secondary-button" type="button" disabled={pending || !item.originalStorageKey} title={item.originalStorageKey ? undefined : '请上传手册原文件后重新解析'} onClick={() => void act(() => api.reparseOperationManual(item.id), '已加入重新解析队列。')}>重新解析</button>
         </div>;
       })}</div>
       {manual && <>

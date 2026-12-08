@@ -8,6 +8,7 @@ export function DeliveryPanel({ project, session }: { project?: Project; session
   const [jiraKey, setJiraKey] = useState(session?.jiraIssue?.key ?? '');
   const [notes, setNotes] = useState('');
   const [remaining, setRemaining] = useState('');
+  const [overrideReason, setOverrideReason] = useState('');
   const [preview, setPreview] = useState<DeliveryPreview | null>(null);
   const [packages, setPackages] = useState<DeliveryPackageRecord[]>([]);
   const [comment, setComment] = useState('');
@@ -19,7 +20,7 @@ export function DeliveryPanel({ project, session }: { project?: Project; session
   const generation = useRef(0);
   useEffect(() => {
     const current = ++generation.current;
-    setTaskId(''); setJiraKey(session?.jiraIssue?.key ?? ''); setNotes(''); setRemaining(''); setPreview(null); setPackages([]); setComment(''); setWriteback(null); setWritebacks([]); setConfirmed(false); setFeedback(''); setBusy('');
+    setTaskId(''); setJiraKey(session?.jiraIssue?.key ?? ''); setNotes(''); setRemaining(''); setOverrideReason(''); setPreview(null); setPackages([]); setComment(''); setWriteback(null); setWritebacks([]); setConfirmed(false); setFeedback(''); setBusy('');
     if (project && api) void api.listPackages({ projectId: project.id }).then(value => { if (current === generation.current) setPackages(value); }).catch(error => { if (current === generation.current) setFeedback(errorText(error)); });
     return () => { generation.current++; };
   }, [project?.id, session?.id, api]);
@@ -35,11 +36,11 @@ export function DeliveryPanel({ project, session }: { project?: Project; session
     finally { if (stamp === generation.current) setBusy(''); }
   };
   const invalidate = () => { setPreview(null); setWriteback(null); setConfirmed(false); };
-  async function generate(current: () => boolean) {
-    const result = await activeApi.preview({ projectId: activeProject.id, ...(session?.projectId === activeProject.id ? { sessionId: session.id } : {}), ...(taskId.trim() ? { taskId: taskId.trim() } : {}), ...(jiraKey.trim() ? { jiraKey: jiraKey.trim().toUpperCase() } : {}), implementationNotes: notes, remainingItems: remaining });
+  async function generate(current: () => boolean, override?: string) {
+    const result = await activeApi.preview({ projectId: activeProject.id, ...(session?.projectId === activeProject.id ? { sessionId: session.id } : {}), ...(taskId.trim() ? { taskId: taskId.trim() } : {}), ...(jiraKey.trim() ? { jiraKey: jiraKey.trim().toUpperCase() } : {}), implementationNotes: notes, remainingItems: remaining, ...(override ? { gateOverrideReason: override } : {}) });
     if (!current()) return;
     setPreview(result); setComment(result.markdown.slice(0, 30000)); setWriteback(null); setConfirmed(false);
-    setFeedback(`交付预览已采集，修订 ${result.revision}。缺失的验证或测试计数保持未知。`);
+    setFeedback(result.blocked ? '验证门禁阻断交付预览。' : '已生成交付预览，修订 ' + result.revision + '。');
   }
   async function createWriteback(operation: 'comment' | 'attachment', current: () => boolean) {
     if (!preview) return;
@@ -57,7 +58,14 @@ export function DeliveryPanel({ project, session }: { project?: Project; session
       <label>遗留问题、风险和待确认事项<textarea rows={3} maxLength={12000} value={remaining} onChange={event => { setRemaining(event.target.value); invalidate(); }} /></label>
       <button className="primary-button" disabled={!!busy} onClick={() => void run('preview', generate)}>{busy === 'preview' ? '采集证据中…' : '采集证据并预览交付包'}</button>
     </section>
-    {preview && <section><h4>交付预览 · 修订 {preview.revision}</h4><p className="iteration-muted">证据采集于 {preview.snapshot.capturedAt}。默认排除客户源文件、完整代码、原始日志和环境配置。</p><pre className="iteration-context-preview">{preview.markdown}</pre>
+    {preview?.snapshot.gate && <section><h4>交付验证门禁</h4>
+      <p>{preview.snapshot.gate.passed ? '已通过' : preview.snapshot.gate.gateOverridden ? '已忽略并记录原因' : '待通过'}</p>
+      {preview.snapshot.gate.reasons.map(reason => <p key={reason}>{reason}</p>)}
+      {preview.blocked && <><label>忽略门禁的原因<textarea rows={2} maxLength={1000} value={overrideReason} onChange={event => setOverrideReason(event.target.value)} /></label>
+        <button className="secondary-button" disabled={!!busy || !overrideReason.trim()} onClick={() => void run('preview', current => generate(current, overrideReason.trim()))}>忽略并记录原因</button>
+      </>}
+    </section>}
+    {preview && !preview.blocked && <section><h4>交付预览 · 修订 {preview.revision}</h4><p className="iteration-muted">证据采集于 {preview.snapshot.capturedAt}。默认排除客户源文件、完整代码、原始日志和环境配置。</p><pre className="iteration-context-preview">{preview.markdown}</pre>
       <button className="primary-button" disabled={!!busy} onClick={() => void run('export', async current => { const result = await activeApi.exportPackage(preview.id); if (!current()) return; if (result) { const history = await activeApi.listPackages({ projectId: activeProject.id }); if (current()) { setPackages(history); setFeedback(`交付 ZIP 已生成（修订 ${result.revision}）：${result.outputPath}`); } } else setFeedback('已取消保存。'); })}>{busy === 'export' ? '生成中…' : '生成 ZIP 交付包'}</button>
     </section>}
     {preview?.snapshot.jira && <section><h4>Jira 回写预览</h4><p className="iteration-muted">目标：{preview.snapshot.jira.key} · {preview.snapshot.jira.summary}。评论与附件分别确认；不会自动改变 Jira 状态。</p>

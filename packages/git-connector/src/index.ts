@@ -169,7 +169,7 @@ export class GitConnector {
     return { path: resolve(this.rootWorkspaces, id), branch: `agent/${id}` };
   }
 
-  async createWorkspace(project: Project, sessionId: string, baseBranch?: string): Promise<{ path: string; branch: string; baseBranch?: string }> {
+  async createWorkspace(project: Project, sessionId: string, baseBranch?: string, baseCommit?: string): Promise<{ path: string; branch: string; baseBranch?: string }> {
     if (!SAFE_ID.test(sessionId)) throw new Error('无效的工作区标识。');
     const current = await this.register(project.path);
     if (current.id !== project.id) throw new Error('仓库位置已变化，请重新选择。');
@@ -178,9 +178,12 @@ export class GitConnector {
     const path = resolve(root, sessionId);
     if (!inside(root, path)) throw new Error('工作区路径超出应用目录。');
     const branch = `agent/${sessionId}`;
-    const selectedBase = baseBranch?.trim() || current.branch;
+    const selectedBase = baseCommit ? undefined : baseBranch?.trim() || current.branch;
     let base: string;
-    if (!selectedBase || selectedBase === '(detached)') {
+    if (baseCommit) {
+      if (!/^[a-f0-9]{40,64}$/i.test(baseCommit)) throw new Error('评测基准必须使用完整 Git 提交哈希');
+      base = (await this.run(current.path, ['rev-parse', '--verify', baseCommit + '^{commit}'])).text.trim();
+    } else if (!selectedBase || selectedBase === '(detached)') {
       base = (await this.run(current.path, ['rev-parse', '--verify', 'HEAD^{commit}'])).text.trim();
     } else {
       // 先由 Git 校验分支名，再只解析本地 refs/heads，避免把远程或任意修订表达式当成基准。
@@ -190,8 +193,9 @@ export class GitConnector {
     const hookDirectory = resolve(root, '.disabled-hooks');
     await mkdir(hookDirectory, { recursive: true });
     const overrides = ['-c', `core.hooksPath=${hookDirectory}`, ...await this.filterOverrides(current.path)];
-    await this.run(current.path, [...overrides, 'worktree', 'add', '--no-track', '-b', branch, path, base]);
-    return { path: await realpath(path), branch, ...(selectedBase && selectedBase !== '(detached)' ? { baseBranch: selectedBase } : {}) };
+    const branchArgs = baseCommit ? ['--detach'] : ['--no-track', '-b', branch];
+    await this.run(current.path, [...overrides, 'worktree', 'add', ...branchArgs, path, base]);
+    return { path: await realpath(path), branch: baseCommit ? '(detached)' : branch, ...(selectedBase && selectedBase !== '(detached)' ? { baseBranch: selectedBase } : {}) };
   }
 
   async switchWorkspaceBaseBranch(workspacePath: string, baseBranch: string): Promise<{ branch: string; baseBranch: string }> {

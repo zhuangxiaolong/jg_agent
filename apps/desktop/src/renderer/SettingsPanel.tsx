@@ -13,13 +13,15 @@ import { SessionDataSettings } from './SessionDataSettings';
 import { OperationManualsPanel } from './OperationManualsPanel';
 import { ExpertCenter } from './ExpertCenter';
 import { KnowledgeCenter } from './KnowledgeCenter';
+import { UsagePanel } from './UsagePanel';
 import './provider-models.css';
 import './settings-feedback.css';
 
-export type SettingsTab = 'providers' | 'appearance' | 'profile' | 'about' | 'jira' | 'documents' | 'requirements' | 'memories' | 'updates' | 'runtime' | 'wecom' | 'plugins' | 'sessions' | 'manuals' | 'experts' | 'knowledge';
+export type SettingsTab = 'providers' | 'appearance' | 'profile' | 'about' | 'jira' | 'documents' | 'requirements' | 'memories' | 'updates' | 'runtime' | 'wecom' | 'plugins' | 'sessions' | 'manuals' | 'experts' | 'knowledge' | 'usage';
 type Tab = SettingsTab;
 const tabs: { id: Tab; name: string; icon: 'box' | 'layers' | 'branch' | 'file' | 'chat' | 'shield' | 'refresh' | 'terminal' | 'edit' }[] = [
   { id: 'providers', name: '模型中转站', icon: 'box' }, { id:'experts',name:'专家中心',icon:'layers' }, { id:'knowledge',name:'知识中心',icon:'layers' }, { id: 'appearance', name: '外观', icon: 'layers' }, { id: 'profile', name: '关于我', icon: 'edit' }, { id: 'about', name: '关于', icon: 'layers' },
+  { id: 'usage', name: '用量成本', icon: 'layers' },
   { id: 'jira', name: 'Jira 连接', icon: 'branch' }, { id: 'runtime', name: '运行时', icon: 'terminal' }, { id: 'plugins', name: '插件管理', icon: 'box' }, { id: 'sessions', name: '会话与数据', icon: 'chat' }, { id: 'wecom', name: '企业微信通知', icon: 'chat' }, { id: 'updates', name: '更新', icon: 'refresh' }, { id: 'documents', name: '数据字典', icon: 'file' }, { id: 'manuals', name: '产品手册', icon: 'file' }, { id: 'requirements', name: '开发要求与规范', icon: 'shield' }, { id: 'memories', name: '记忆', icon: 'chat' },
 ];
 const failure = readableError;
@@ -72,10 +74,12 @@ export function SettingsPanel({ settings, sessions, projects, currentProjectId, 
       <div className="settings-content">
         {feedback && <div className={`settings-feedback ${feedback.kind === 'error' ? 'form-error' : 'settings-notice'}`} role={feedback.kind === 'error' ? 'alert' : 'status'}><Icon name={feedback.kind === 'error' ? 'alert' : 'check'} /><span>{feedback.text}</span><button type="button" className="icon-button" aria-label="关闭设置提示" title="关闭提示" onClick={() => setFeedback(null)}><Icon name="close" /></button></div>}
         {tab === 'providers' && <Providers profiles={snapshot.providers} pending={pending} act={act} api={api} onSaved={onClose} />}
+        {tab === 'usage' && <UsagePanel />}
         {tab === 'appearance' && <Appearance preferences={snapshot.preferences} pending={pending} act={act} api={api} />}
         {tab === 'profile' && <ProfileSettings preferences={snapshot.preferences} pending={pending} act={act} api={api} />}
         {tab === 'about' && <About version={snapshot.appVersion} />}
         {tab === 'jira' && <Jira snapshot={snapshot} pending={pending} act={act} api={api} />}
+        {tab === 'runtime' && <label className="settings-form">交付验证有效期 <select aria-label="交付验证有效期" disabled={pending} value={snapshot.preferences.verificationMaxAgeHours ?? 24} onChange={event => { const verificationMaxAgeHours = Number(event.target.value); void act(() => api.savePreferences({ ...snapshot.preferences, verificationMaxAgeHours }), '交付验证有效期已保存。'); }}>{[1, 6, 12, 24, 48, 72, 168, 720].map(hours => <option key={hours} value={hours}>{hours} 小时</option>)}</select></label>}
         {tab === 'runtime' && <RuntimeSettings access={snapshot.runtimeAccess ?? 'full'} pending={pending} api={api} act={act} onRuntimeChecked={onRuntimeChecked} />}
         {tab === 'plugins' && (api.pluginManager ? <PluginManagerPanel api={api.pluginManager} projects={projects} /> : <p className="settings-empty">插件管理能力当前不可用，请重启应用后重试。</p>)}
          {tab === 'sessions' && <SessionDataSettings sessions={sessions} projects={projects} currentProjectId={currentProjectId} onImportCompleted={onImportCompleted} pending={pending} act={act} api={api} />}
@@ -232,7 +236,8 @@ function Updates({ snapshot, api, act, pending }: Operations & { snapshot: Setti
       <label><input type="radio" name="update-mode" checked={mode === 'manual'} disabled={pending} onChange={() => { void act(() => api.savePreferences({ ...snapshot.preferences, updateMode: 'manual' }), '已切换为手动更新。'); }} />手动更新</label>
     </div>
     <div className="update-status-box"><strong>{updateText(status)}</strong>{status.version && status.version !== snapshot.appVersion && <span>可用版本 {status.version}</span>}{status.progress !== undefined && <progress max="100" value={status.progress} />}</div>
-    <div className="settings-actions"><button className="secondary-button" disabled={pending || updating || changed} onClick={() => { void check(); }}><Icon name="refresh" />检查更新</button>{status.state === 'available' && <button className="primary-button" disabled={pending || changed} onClick={() => { void download(); }}>下载更新</button>}{status.state === 'downloaded' && <button className="primary-button" disabled={pending} onClick={() => { void api.installUpdate(); }}>重启并更新</button>}</div>
+    {snapshot.preferences.skippedUpdateVersion && <button className="secondary-button" disabled={pending} onClick={() => { const { skippedUpdateVersion: _skipped, ...preferences } = snapshot.preferences; void act(() => api.savePreferences(preferences), '已恢复检查所有版本。'); }}>恢复检查已跳过版本</button>}
+    <div className="settings-actions"><button className="secondary-button" disabled={pending || updating || changed} onClick={() => { void check(); }}><Icon name="refresh" />检查更新</button>{status.state === 'available' && <><button className="primary-button" disabled={pending || changed} onClick={() => { void download(); }}>下载更新</button><button className="secondary-button" disabled={pending} onClick={() => { void act(() => api.savePreferences({ ...snapshot.preferences, skippedUpdateVersion: status.version }), `已跳过版本 ${status.version}。`); }}>跳过此版本</button></>}{status.state === 'downloaded' && <button className="primary-button" disabled={pending} onClick={() => { void api.installUpdate(); }}>重启并更新</button>}</div>
     <p className="section-description">更新下载完成后重启生效，项目、会话和配置会保留。</p>
   </section>;
 }

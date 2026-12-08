@@ -10,6 +10,22 @@ import type { DeliveryPackageRecord, JiraIssue, JiraWritebackRecord, TaskEvidenc
 import { registerDeliveryIpc, type DeliveryIpcDependencies } from '../apps/desktop/src/main/delivery-ipc';
 import { JiraConnector, type JiraTransport } from '../packages/jira-connector/src';
 
+test('任务包保存门禁忽略与统一证据，过滤本机路径', () => {
+  const source = snapshot();
+  source.implementationNotes = '路径 D:\\customer\\project\\test.txt';
+  source.gate = { passed: false, reasons: ['验证过期'] };
+  assert.throws(() => buildDeliveryPackage(source, { revision: 1 }), /验证门禁/);
+  source.gate = { ...source.gate, gateOverridden: true, overrideReason: '现场联调先行，验证待补' };
+  source.citations = [{ messageId: 'message', refs: [], coverage: 0, unverifiedParagraphs: [1] }];
+  source.evidenceRecords = [{ id: 'diagnostics:proof', origin: 'diagnostics', originId: 'proof', kind: 'user_statement', title: '现场说明', contentHash: 'a'.repeat(64), createdAt: source.capturedAt }];
+  const result = buildDeliveryPackage(source, { revision: 1 });
+  const files = unzipSync(result.bytes);
+  assert.equal(result.manifest.gate?.gateOverridden, true);
+  assert.match(strFromU8(files['evidence.json']), /diagnostics:proof/);
+  assert.match(strFromU8(files['citations.json']), /unverifiedParagraphs/);
+  assert.doesNotMatch(strFromU8(files['evidence-snapshot.json']), /customer/);
+});
+
 const project = { id: '123456789012345678901234', name: '合成交付项目', path: 'D:\\synthetic-project', branch: 'test' };
 const issue: JiraIssue = { id: '1001', key: 'MES6-123', summary: '合成任务', description: '明确合成的离线回归数据', status: '进行中', issueType: '任务', updated: '2026-11-15T01:00:00Z', url: 'https://jira.example.invalid/browse/MES6-123', attachments: [], fetchedAt: '2026-11-15T01:00:00Z' };
 function snapshot(): DeliverySnapshot { return { schemaVersion: 1, project: { id: project.id, name: project.name }, taskId: 'task-1', goal: '完成物料校验', implementationNotes: '测试 999 项通过（仅为用户自述）', remainingItems: '待客户确认业务范围', tasks: [], plans: [], evidence: [], verificationRuns: [], impacts: [], reviews: [], capturedAt: '2026-11-15T01:00:00Z' }; }

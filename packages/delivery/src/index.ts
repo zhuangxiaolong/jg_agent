@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { strToU8, zipSync } from 'fflate';
 import type { DeliveryPackageRecord } from '../../domain/src';
-import type { DeliverySnapshot } from '../../domain/src/delivery';
+import type { DeliveryGate, DeliverySnapshot } from '../../domain/src/delivery';
 
 export interface DeliveryAttachment { name: string; bytes: Uint8Array; kind: 'report' | 'log' | 'screenshot' | 'customer_source' | 'repository_code' }
 export interface DeliveryBuildOptions { revision: number; includeAttachments?: boolean; includeCustomerSource?: boolean }
-export interface DeliveryManifest { schemaVersion: 1; taskId: string; revision: number; generatedAt: string; sourceSnapshotSha256: string; files: Array<{ name: string; size: number; sha256: string }>; excluded: Array<{ name: string; reason: string }> }
+export interface DeliveryManifest { schemaVersion: 1; taskId: string; revision: number; generatedAt: string; sourceSnapshotSha256: string; files: Array<{ name: string; size: number; sha256: string }>; excluded: Array<{ name: string; reason: string }>; gate?: DeliveryGate }
 export function deliveryHash(value: string | Uint8Array): string { return createHash('sha256').update(value).digest('hex'); }
 export function nextDeliveryRevision(records: DeliveryPackageRecord[], taskId: string): number { return Math.max(0, ...records.filter(item => item.taskId === taskId).map(item => item.revision)) + 1; }
 
@@ -34,6 +34,8 @@ function unsafeAttachmentName(name: string): boolean {
 /** 纯内存、可复现的 ZIP 交付包构建；不会读取仓库或任意本地路径。 */
 export function buildDeliveryPackage(snapshot: DeliverySnapshot, options: DeliveryBuildOptions, attachments: DeliveryAttachment[] = []): { bytes: Uint8Array; sha256: string; markdown: string; manifest: DeliveryManifest } {
   if (!Number.isSafeInteger(options.revision) || options.revision < 1) throw new Error('交付包修订必须为正整数');
+  if (snapshot.gate && !snapshot.gate.passed && !snapshot.gate.gateOverridden) throw new Error('交付验证门禁尚未通过');
+  snapshot = portableDeliveryValue(snapshot);
   const markdown = renderDeliverySummary(snapshot, options.revision);
   const rawSnapshot = JSON.stringify(snapshot, null, 2);
   const files: Record<string, Uint8Array> = Object.create(null);
@@ -44,6 +46,9 @@ export function buildDeliveryPackage(snapshot: DeliverySnapshot, options: Delive
   files['代码审查报告.md'] = strToU8(reviewMarkdown(snapshot));
   files['遗留问题与风险.md'] = strToU8(`# 遗留问题与风险\n\n${text(snapshot.remainingItems)}\n`);
   files['evidence-snapshot.json'] = strToU8(rawSnapshot);
+  if (snapshot.evidenceRecords) files['evidence.json'] = strToU8(JSON.stringify(snapshot.evidenceRecords, null, 2));
+  if (snapshot.citations) files['citations.json'] = strToU8(JSON.stringify(snapshot.citations, null, 2));
+  if (snapshot.gate) files['验证报告/门禁.json'] = strToU8(JSON.stringify(snapshot.gate, null, 2));
   const excluded: DeliveryManifest['excluded'] = [];
   let total = Object.values(files).reduce((sum, file) => sum + file.byteLength, 0);
   for (const attachment of attachments) {
@@ -59,10 +64,24 @@ export function buildDeliveryPackage(snapshot: DeliverySnapshot, options: Delive
     files[`附件/${attachment.name}`] = Uint8Array.from(attachment.bytes);
   }
   if (total > 32 * 1024 * 1024) throw new Error('交付包未压缩内容超过 32 MiB，请缩小证据范围');
-  const manifest: DeliveryManifest = { schemaVersion: 1, taskId: snapshot.taskId, revision: options.revision, generatedAt: snapshot.capturedAt, sourceSnapshotSha256: deliveryHash(rawSnapshot), files: Object.entries(files).map(([name, bytes]) => ({ name, size: bytes.byteLength, sha256: deliveryHash(bytes) })), excluded };
+  const manifest: DeliveryManifest = { schemaVersion: 1, taskId: snapshot.taskId, revision: options.revision, generatedAt: snapshot.capturedAt, sourceSnapshotSha256: deliveryHash(rawSnapshot), files: Object.entries(files).map(([name, bytes]) => ({ name, size: bytes.byteLength, sha256: deliveryHash(bytes) })), excluded, ...(snapshot.gate ? { gate: snapshot.gate } : {}) };
   files['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2));
   const captured = new Date(snapshot.capturedAt);
   if (!Number.isFinite(captured.valueOf()) || captured.getUTCFullYear() < 1980 || captured.getUTCFullYear() > 2107) throw new Error('交付证据采集时间无效');
   const bytes = zipSync(files, { level: 6, mtime: captured });
   return { bytes, sha256: deliveryHash(bytes), markdown, manifest };
+}
+
+export function portableDeliveryValue<T>(value: T): T {
+  const redact = (item: unknown): unknown => {
+    if (typeof item === 'string') return item
+      .replace(/(?:[A-Za-z]:[\\/]|\\\\|file:\/\/\/)[^\r\n"'，。；]+/g, '[本机路径]')
+      .replace(/(^|[\s"'(=])\/(?:[^/\s"'<>]+\/)+[^\s"'<>]+/g, '$1[本机路径]');
+    if (Array.isArray(item)) return item.map(redact);
+    if (item && typeof item === 'object') return Object.fromEntries(Object.entries(item)
+      .filter(([key]) => !['workspacePath', 'workingDirectory', 'outputPath', 'storageKey', 'originalStorageKey', 'absolutePath', 'baseUrl'].includes(key))
+      .map(([key, child]) => [key, redact(child)]));
+    return item;
+  };
+  return redact(value) as T;
 }

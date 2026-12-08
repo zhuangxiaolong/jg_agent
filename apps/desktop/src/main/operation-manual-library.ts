@@ -203,13 +203,14 @@ export class OperationManualLibrary {
       ...(enabled ? { resumeStatus: undefined } : { resumeStatus: current.status === 'disabled' ? current.resumeStatus : current.status === 'processing' ? (current.chunkCount ? 'ready' : 'pending') : current.status }),
     };
     this.store.saveOperationManual(updated);
-    if (enabled && !current.chunkCount) this.reparse(id);
+    if (enabled && !current.chunkCount && current.originalStorageKey) this.reparse(id);
     return updated;
   }
 
   reparse(id: string): ManualImportJob {
     const manual = this.store.getOperationManual(id);
     if (!manual) throw new Error('手册不存在。');
+    if (!manual.originalStorageKey) throw new Error('手册来自知识包，请先上传原文件再重新解析。');
     const existing = this.store.listOperationManualJobs(id).find(job => job.status === 'queued' || job.status === 'running');
     if (existing) return existing;
     const job: ManualImportJob = { id: randomUUID(), manualId: id, status: 'queued', stage: 'validate', progress: 0, updatedAt: new Date().toISOString() };
@@ -245,6 +246,7 @@ export class OperationManualLibrary {
     if (!manual) return;
     if (manual.bundled) throw new Error('安装包内置手册不能删除，可停用或重新上传替换。');
     for (const job of this.store.listOperationManualJobs(id).filter(item => item.status === 'queued' || item.status === 'running')) await this.cancel(job.id);
+    if (!manual.originalStorageKey) { this.store.deleteOperationManual(id); return; }
     const sourcePath = this.resolveStoredFile(manual.originalStorageKey);
     const directory = path.dirname(sourcePath);
     const quarantineRoot = path.resolve(this.dataRoot, 'knowledge', 'manuals', 'deleted');

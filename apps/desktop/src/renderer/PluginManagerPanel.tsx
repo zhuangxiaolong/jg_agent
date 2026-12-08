@@ -1,7 +1,6 @@
 import { useTransientError } from './use-transient-error';
 import { useEffect, useState } from 'react';
 import type { PluginDetail, PluginManagerApi, PluginRecord, PluginSkillRecord, Project, SkillScopeRecord, SkillUsageEvent } from '../../../../packages/domain/src';
-import { skillCompatibilityStatus } from '../../../../packages/domain/src/skill-intelligence';
 import { Icon } from './ui';
 import './plugin-manager.css';
 
@@ -136,7 +135,7 @@ export function PluginManagerPanel({ api, projects }: { api: PluginManagerApi; p
 
   return <section className="plugin-manager" aria-label="插件管理">
     <header className="plugin-manager-heading"><div><h3>插件管理</h3><p>导入 Codex 插件、检查能力并管理受控 Codex 配置。</p></div><div className="plugin-manager-heading-actions"><button type="button" className="secondary-button" disabled={!!busy} onClick={() => void importCodexPlugins()}>{busy === 'import-codex' ? '扫描中…' : '从 Codex 加载插件'}</button><button type="button" className="icon-button" aria-label="刷新插件列表" title="刷新插件列表" disabled={!!busy} onClick={() => void run('refresh', () => refresh(), '插件列表已刷新。', false)}><Icon name="refresh" /></button></div></header>
-    <div className="plugin-manager-note"><Icon name="shield" /><p>插件默认不受信任。Jinggong Runtime 对已信任 Skill 按需推荐和加载；Codex 当前按插件粒度生效（非单 Skill 隔离）；Claude/Grok 仅识别元数据。禁用范围可阻止新会话推荐；快照内选择不会被后续设置修改。</p></div>
+    <div className="plugin-manager-note"><Icon name="shield" /><p>插件默认不受信任。Codex 按插件粒度加载，Claude 识别插件元数据。禁用范围可阻止新会话推荐；快照内选择不会被后续设置修改。</p></div>
 
     <form className="plugin-import-form" onSubmit={event => void importPlugin(event)}>
       <label>来源类型<select value={sourceType} disabled={!!busy} onChange={event => setSourceType(event.target.value as typeof sourceType)}><option value="zip">ZIP 压缩包</option><option value="folder">本地目录</option></select></label>
@@ -177,8 +176,7 @@ export function PluginManagerPanel({ api, projects }: { api: PluginManagerApi; p
             {!detail.skills.length && <p className="plugin-muted">没有发现 Skill。</p>}
             {detail.skills.map(skill => {
               const currentScope = scopeValue(skill.id);
-              const status = skillCompatibilityStatus('jinggong', skill.enabled, detail.plugin.enabled, detail.plugin.trustStatus === 'trusted');
-              return <div className="plugin-skill-row" key={skill.id}><div><strong>{skill.name}</strong><p>{skill.description || '未提供说明'}</p><small>{skill.skillDir} · Jinggong {status} · Codex Partial（插件粒度） · Claude/Grok MetadataOnly</small><label className="plugin-skill-scope">推荐范围<select value={currentScope} disabled={!!busy} onChange={event => setScope(skill.id, event.target.value)}><option value="disabled">不推荐</option><option value="global">全部项目</option>{projects.map(project => <option key={project.id} value={`project:${project.id}`}>{project.name}（仅此项目）</option>)}{currentScope.startsWith('project:') && !projects.some(project => `project:${project.id}` === currentScope) && <option value={currentScope}>已配置项目（不可用）</option>}</select></label></div><button type="button" className="secondary-button" disabled={!!busy} onClick={() => void showSkill(skill)}>预览</button></div>;
+              return <div className="plugin-skill-row" key={skill.id}><div><strong>{skill.name}</strong><p>{skill.description || '未提供说明'}</p><small>{skill.skillDir} · Codex（插件粒度） · Claude（元数据）</small><label className="plugin-skill-scope">推荐范围<select value={currentScope} disabled={!!busy} onChange={event => setScope(skill.id, event.target.value)}><option value="disabled">不推荐</option><option value="global">全部项目</option>{projects.map(project => <option key={project.id} value={`project:${project.id}`}>{project.name}（仅此项目）</option>)}{currentScope.startsWith('project:') && !projects.some(project => `project:${project.id}` === currentScope) && <option value={currentScope}>已配置项目（不可用）</option>}</select></label></div><button type="button" className="secondary-button" disabled={!!busy} onClick={() => void showSkill(skill)}>预览</button></div>;
             })}
           </section>
           <section className="plugin-subsection"><h5>MCP Server <span>{detail.mcpServers.length}</span></h5>

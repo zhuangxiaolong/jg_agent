@@ -1,4 +1,13 @@
 import type { AgentTask, DeliveryPackageRecord, ImpactReport, JiraIssue, JiraWritebackRecord, ReviewRun, TaskEvidenceRecord, TaskPlan, TaskPlanStep, VerificationRunSummary } from './index';
+import type { EvidenceRecord, SourceRef } from './evidence';
+
+export interface DeliveryGate {
+  passed: boolean;
+  reasons: string[];
+  record?: { runId: string; type: string; status: string; exitCode: number | null; finishedAt: string; recordHash: string; manifestHash: string };
+  gateOverridden?: boolean;
+  overrideReason?: string;
+}
 
 export interface DeliveryRequest {
   projectId: string;
@@ -7,6 +16,7 @@ export interface DeliveryRequest {
   jiraKey?: string;
   implementationNotes?: string;
   remainingItems?: string;
+  gateOverrideReason?: string;
 }
 export interface DeliverySnapshot {
   schemaVersion: 1;
@@ -27,10 +37,15 @@ export interface DeliverySnapshot {
   impacts: ImpactReport[];
   reviews: ReviewRun[];
   capturedAt: string;
+  gate?: DeliveryGate;
+  evidenceRecords?: EvidenceRecord[];
+  citations?: Array<{ messageId: string; refs: SourceRef[]; coverage: number; unverifiedParagraphs: number[] }>;
 }
-export interface DeliveryPreview { id: string; revision: number; snapshot: DeliverySnapshot; markdown: string; expiresAt: string }
+export interface DeliveryPreview { id: string; revision: number; snapshot: DeliverySnapshot; markdown: string; expiresAt: string; blocked?: boolean }
 export interface DeliveryWritebackPreview { record: JiraWritebackRecord; issue: { key: string; summary: string; status: string; updated?: string }; expiresAt: string }
 export interface DeliveryApi {
+  exportProject(projectId: string): Promise<{ filePath: string; sha256: string } | null>;
+  previewProjectImport(): Promise<{ projectName: string; exportedAt: string; counts: Record<string, number> } | null>;
   preview(input: DeliveryRequest): Promise<DeliveryPreview>;
   exportPackage(previewId: string): Promise<DeliveryPackageRecord | null>;
   listPackages(input: { projectId: string; taskId?: string }): Promise<DeliveryPackageRecord[]>;

@@ -16,7 +16,7 @@ import { RUNTIME_EXECUTION_RULES_VERSION } from '../../../../packages/agent-runt
 import { AuthorizedDirectoryBroker } from '../../../../packages/agent-runtime/src/authorized-directory-broker';
 import type { RuntimeAdapter } from '../../../../packages/agent-runtime/src/manager';
 import { assertAgentRunTransition, type AgentDelegationMode, type AgentEvent, type AgentOrchestrationAvailability, type AgentRunEvent, type AgentRunRecord, type AgentTaskEvent, type ConversationAttachment, type JiraIssue, type RequirementAdmission, type RequirementResolutionAction, type RuntimeAccess, type RuntimeKind, type Session, type UpdateMode, type UpdateStatus, type VerificationRunSummary, type WorkMode } from '../../../../packages/domain/src';
-import { isGrokModel } from '../../../../packages/domain/src/runtime-compatibility';
+import { isGrokModel, isRetiredRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import { JiraConnector, MAX_JIRA_IMAGE_BYTES, MAX_JIRA_SESSION_IMAGE_BYTES } from '../../../../packages/jira-connector/src';
 import { DocumentExtractionLimitError, importDocumentFile, readDocumentTextFile, SUPPORTED_DOCUMENT_TEXT_EXTENSIONS } from '../../../../packages/knowledge/src';
 import { applicableDocuments, buildDeveloperContext, buildRequiredDeveloperContext, evaluateRequirements, parsePolicy } from '../../../../packages/policy/src';
@@ -53,7 +53,8 @@ import { JiraTestImages, jiraAttachmentSourcesSchema, jiraFlowSchema, sessionTes
 import { ensureBuiltinDictionaries } from './bundled-dictionaries';
 import { ensureBundledOperationManuals } from './bundled-operation-manuals';
 import { evaluateBuildRun, evaluateTestRun } from '../../../../packages/verification/src';
-import { VerificationRunService, listVerificationHistory, readVerificationArtifact, verificationProfile, type VerificationProfileId, type VerificationRunRecord, type VerificationRunResult } from './verification-service';
+import { VerificationRunService, currentWorkspaceFingerprint, listVerificationHistory, readVerificationArtifact, verificationProfile, type VerificationProfileId, type VerificationRunRecord, type VerificationRunResult } from './verification-service';
+import { evaluateVerificationGate } from './verification-gate';
 import { WeComDesktopNotificationService, type WeComDeliveryRepository } from '../../../../packages/wecom-notification/src/desktop-service';
 import { WorkspaceService, type WorkspaceAccess, type WorkspaceRepositoryRole } from '../../../../packages/workspace/src';
 import { calculateRequirementAdmission, createDefaultRequirementAdmission, hashRequirementSnapshot, validateRequirementResolution } from '../../../../packages/requirements/src';
@@ -86,9 +87,13 @@ import { registerTaskGovernanceIpc } from './task-governance-ipc';
 import { registerIterationIpc, assembleProjectContext } from './iteration-ipc';
 import { registerImpactAnalysisIpc } from './impact-analysis-ipc';
 import { registerDeliveryIpc } from './delivery-ipc';
+import { registerDeliveryProjectPack } from './delivery-project-pack';
 import { DeliverySchedules } from './delivery-schedules';
 import { registerDiagnosticsIpc } from './diagnostics-ipc';
+import { DesktopContextEngine } from './context-engine-ipc';
+import { registerKnowledgePackIpc } from './knowledge-pack-ipc';
 import { KnowledgeEngine } from './knowledge-engine';
+import { registerUsageIpc } from './usage-ipc';
 
 app.setName('精工Agent');
 let browsers: BrowserManager;
@@ -130,6 +135,7 @@ let images: JiraImageStore;
 let tray: Tray | undefined;
 const runtimes = new SessionRuntimes();
 let runtimePrewarm: RuntimePrewarmService | undefined;
+let contextEngine: DesktopContextEngine;
 let codexAppServerPrewarm: CodexAppServerPrewarm | undefined;
 let agentTaskRunner: AgentTaskRunner | undefined;
 let deliverySchedules: DeliverySchedules | undefined;
@@ -399,7 +405,7 @@ async function automaticBuildVerification(session: Session, ticket: RunTicket): 
   try {
     runs.assertCurrent(ticket);
     const result = await promise;
-    store.registerVerificationExecution({ runId: result.record.runId, sessionId: result.record.sessionId, ...(session.projectId ? { projectId: session.projectId } : {}), recordHash: taskContentHash(result.record), manifestHash: taskContentHash(result.manifest), createdAt: new Date().toISOString() });
+    store.registerVerificationExecution({ runId: result.record.runId, sessionId: result.record.sessionId, ...(session.projectId ? { projectId: session.projectId } : {}), kind: result.record.runType === 'test' ? 'test_report' : 'build_log', recordHash: taskContentHash(result.record), manifestHash: taskContentHash(result.manifest), createdAt: new Date().toISOString() });
     publishVerification({ runId, sessionId: session.id, state: 'completed', status: result.record.status, processStatus: result.record.processStatus, exitCode: result.record.exitCode });
     return result;
   } catch (error) {
@@ -463,7 +469,11 @@ async function checkForUpdate(): Promise<UpdateStatus> {
   publishUpdate({ state: 'checking', message: '正在检查更新…' });
   try {
     const result = await autoUpdater.checkForUpdates();
-    if (updateStatus.state === 'checking' && result?.updateInfo?.version && result.updateInfo.version !== app.getVersion()) publishUpdate({ state: 'available', version: result.updateInfo.version, message: `发现版本 ${result.updateInfo.version}` });
+    if (updateStatus.state === 'checking' && result?.updateInfo?.version && result.updateInfo.version !== app.getVersion()) {
+      const version = result.updateInfo.version;
+      const skipped = store.getPreferences().skippedUpdateVersion === version;
+      publishUpdate(skipped ? { state: 'not-available', version, message: `已跳过版本 ${version}` } : { state: 'available', version, message: `发现版本 ${version}` });
+    }
     return updateStatus;
   } catch (error) {
     return publishUpdate({ state: 'error', message: redact(error instanceof Error ? error.message : String(error)) });
@@ -803,8 +813,8 @@ function saveSessionJiraIssue(session: Session, issue: JiraIssue): Session {
   store.saveSession(updated);
   return updated;
 }
-function emit(sessionId: string, type: AgentEvent['type'], text: string, requestId?: number | string, terminalOverride?: 'session.cancelled', approval?: AgentEvent['approval'], activity?: AgentEvent['activity'], attachments?: ConversationAttachment[], expert?: AgentEvent['expert']): void {
-  const event: AgentEvent = { id: randomUUID(), sessionId, type, text: ['user', 'message', 'delta'].includes(type) ? text : clean(text), requestId, ...(approval ? { approval } : {}), ...(activity ? { activity } : {}), ...(expert ? { expert } : {}), ...(attachments ? { attachments } : {}), createdAt: new Date().toISOString() };
+function emit(sessionId: string, type: AgentEvent['type'], text: string, requestId?: number | string, terminalOverride?: 'session.cancelled', approval?: AgentEvent['approval'], activity?: AgentEvent['activity'], attachments?: ConversationAttachment[], expert?: AgentEvent['expert'], citations?: AgentEvent['citations']): void {
+  const event: AgentEvent = { id: randomUUID(), sessionId, type, text: ['user', 'message', 'delta'].includes(type) ? text : clean(text), requestId, ...(approval ? { approval } : {}), ...(activity ? { activity } : {}), ...(expert ? { expert } : {}), ...(citations ? { citations } : {}), ...(attachments ? { attachments } : {}), createdAt: new Date().toISOString() };
   store.appendEvent(event);
   const ticket = runs.get(sessionId);
   if (ticket && type !== 'message' && type !== 'delta') {
@@ -1334,6 +1344,7 @@ async function getRuntime(ticket: RunTicket, session: Session, skillPrompt = '')
     }
     const terminal = event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text);
     if (terminal) {
+      if (event.usage) store.saveUsage({ id: ticket.runId, sessionId: current.id, projectId: current.projectId, runId: ticket.runId, runtimeKind: current.runtimeKind ?? kind, model: current.model, ...event.usage, createdAt: new Date().toISOString() });
       terminalSessions.add(current.id);
       terminalOutcomes.set(current.id, event.text as 'completed' | 'failed' | 'interrupted');
       await waitForSessionSteers(current.id);
@@ -1344,7 +1355,8 @@ async function getRuntime(ticket: RunTicket, session: Session, skillPrompt = '')
       if (!runs.isCurrent(ticket) || ticket.cancelled) { terminalSessions.delete(current.id); terminalOutcomes.delete(current.id); return; }
     }
     const speaker = event.type === 'message' || event.type === 'delta' ? expertSpeaker : undefined;
-    emit(current.id, event.type, event.text, event.requestId, undefined, event.approval, event.activity, undefined, speaker);
+    const citations = event.type === 'message' ? contextEngine.review(current.id, event.text) : undefined;
+    emit(current.id, event.type, event.text, event.requestId, undefined, event.approval, event.activity, undefined, speaker, citations);
     if (event.type === 'status' && event.text === 'completed' && current.projectId && current.workspacePath) {
       try {
         const diffs = (await sessionGit.prepare(current)).diffs;
@@ -1456,6 +1468,8 @@ if (primaryInstance) app.whenReady().then(async () => {
   if (migration.source && migration.copied.length) console.info(`已从旧版数据目录迁移 ${migration.copied.length} 项配置：${migration.source}`);
   for (const folder of ['database', 'workspaces', 'sessions', 'config', 'runtime/home', 'exports', 'logs', 'knowledge', 'attachments']) mkdirSync(path.join(dataRoot, folder), { recursive: true });
   store = await LocalStore.open(path.join(dataRoot, 'database/jinggong-agent.db'), undefined, { recoverUnfinished: !cliMode, wal: true });
+  if (!cliMode) store.recoverDiagnosticStageRuns();
+  if (!cliMode) setImmediate(() => void store.backfillEvidence().catch(error => console.warn('历史证据索引回填失败', error)));
   if (!cliMode) operationManualLibrary = new OperationManualLibrary(store, dataRoot, path.join(__dirname, 'operation-manual-worker.cjs'));
   pluginManager = new PluginManagerService({ store, dataRoot, executable, environment: runtimeEnvironment, credentialVault: new DpapiCredentialVault(path.join(dataRoot, 'config/secrets/mcp')) });
   await pluginManager.importCodexPlugins().catch(error => console.warn('默认导入 Codex 插件失败：', error instanceof Error ? error.message : String(error)));
@@ -1465,11 +1479,12 @@ if (primaryInstance) app.whenReady().then(async () => {
     if (bundledManuals.installed) console.info(`已安装 ${bundledManuals.installed} 份内置操作手册（${bundledManuals.version}）`);
   }
   git = new GitConnector(path.join(dataRoot, 'workspaces'));
-  knowledgeEngine = new KnowledgeEngine(store, git, () => operationManualLibrary);
   sessionGit = new SessionGitService(git, path.join(dataRoot, 'session-git'));
   await migrateLegacySessionWorkspaces();
   grokSettings = new GrokSettingsService(store, dataRoot, assertIdle);
   settings = new SettingsService(store, dataRoot, assertIdle, app.getVersion(), grokSettings);
+  contextEngine = new DesktopContextEngine(store, text => redact(text) !== text, () => settings.credentialScanner());
+  knowledgeEngine = new KnowledgeEngine(store, git, () => operationManualLibrary, contextEngine);
   if (process.platform === 'win32') {
     const preferences = store.getPreferences();
     app.setLoginItemSettings({ openAtLogin: preferences.startWithWindows !== false, args: ['--hidden'] });
@@ -1566,12 +1581,12 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('app:bootstrap', async (modeValue: unknown) => {
     const mode: WorkMode = modeValue === undefined ? 'development' : z.enum(['delivery', 'development']).parse(modeValue);
     const selected = store.getRuntimeKind();
-    const [jinggong, codex, claude_agent_sdk, grok_build_acp] = (['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp'] as const).map(kind => runtimePrewarm!.snapshot(kind));
+    const [codex, claude_agent_sdk] = (['codex', 'claude_agent_sdk'] as const).map(kind => runtimePrewarm!.snapshot(kind));
     const gitVersion = mode === 'development' ? await git.version().catch(() => '未检测到 Git，请安装官方 Git for Windows') : '';
     const sessions = store.listSessions().filter(session => (session.workMode ?? 'development') === mode);
     const recent = sessions[0];
     if (recent && (recent.runtimeKind ?? 'codex') === 'codex') void prewarmCodexSession(recent.id).catch(() => undefined);
-    return { mode, projects: mode === 'development' ? store.listProjects() : [], deliveryProjects: mode === 'delivery' ? store.listDeliveryTaskProjects() : [], sessions, activeSessionIds: runs.tickets.map(ticket => ticket.sessionId).filter(id => sessions.some(session => session.id === id)), provider: settings.defaultProvider(), settings: settings.snapshot(updateStatus, mode), layout: store.getLayout(), runtime: selected === 'jinggong' ? jinggong : selected === 'claude_agent_sdk' ? claude_agent_sdk : selected === 'grok_build_acp' ? grok_build_acp : codex, runtimes: { jinggong, codex, claude_agent_sdk, grok_build_acp }, dataDirectory: dataRoot, closeToTray: !!tray && !tray.isDestroyed(), gitVersion };
+    return { mode, projects: mode === 'development' ? store.listProjects() : [], deliveryProjects: mode === 'delivery' ? store.listDeliveryTaskProjects() : [], sessions, activeSessionIds: runs.tickets.map(ticket => ticket.sessionId).filter(id => sessions.some(session => session.id === id)), provider: settings.defaultProvider(), settings: settings.snapshot(updateStatus, mode), layout: store.getLayout(), runtime: selected === 'claude_agent_sdk' || isRetiredRuntime(selected) ? claude_agent_sdk : codex, runtimes: { codex, claude_agent_sdk }, dataDirectory: dataRoot, closeToTray: !!tray && !tray.isDestroyed(), gitVersion };
   });
   registerExpertCenter({handle,store,session:sessionById,idle:assertSessionIdle,manuals:()=>operationManualLibrary,
     manualEnabled:()=>performanceService?.telemetry.getSettings().contextSources.operation_manual !== false,
@@ -1601,9 +1616,37 @@ if (primaryInstance) app.whenReady().then(async () => {
     resolveContext: async checkpoint => { const current=checkpoint.projectId ? await assembleProjectContext(store,checkpoint.projectId,checkpoint.taskId) : undefined; const saved=checkpoint.projectId ? store.listProjectContextSnapshots(checkpoint.projectId).find(item=>item.id===checkpoint.contextSnapshotId) : undefined; const same=!!current&&!!saved&&current.snapshot.contextHash===saved.contextHash; return {contextUnchanged:same,contextSnapshotId:same?saved.id:current?.snapshot.id,validationStillApplicable:undefined}; },
   });
   registerImpactAnalysisIpc({handle,store,git,project:iterationProject,session:developmentSessionById,selectExportPath:async defaultPath=>{const result=await dialog.showSaveDialog(window,{defaultPath,filters:[{name:'Markdown',extensions:['md']}]});return result.canceled?undefined:result.filePath;}});
+  registerDeliveryProjectPack({ handle, store, window, scan: value => settings.assertCleanText(value) });
   registerDeliveryIpc({handle,store,git,project:iterationProject,
     selectOutput:async defaultPath=>{const result=await dialog.showSaveDialog(window,{defaultPath,filters:[{name:'交付包',extensions:['zip']}]});return result.canceled?null:result.filePath??null;},
     jira:jiraConnector,jiraScope:jiraCacheScope,assertJiraScope,assertCleanText:text=>settings.assertCleanText(text),
+    evidence: store,
+    verificationGate: async target => {
+      const sessions = store.listSessions().filter(item => item.projectId === target.projectId && (!target.sessionId || item.id === target.sessionId));
+      const root = path.join(dataRoot, 'verification');
+      const records: VerificationRunRecord[] = [];
+      for (const candidate of sessions) {
+        const session = { ...candidate, workspacePath: target.workspacePath };
+        const history = await listVerificationHistory(root, target.projectId, session.id);
+        const sourceRecords = history.map(item => item.record).filter(record => {
+          if (!target.taskId) return true;
+          const registration = store.getVerificationExecution(session.id, record.runId);
+          return registration?.taskId === target.taskId || store.listTaskEvidence(session.id, target.taskId)
+            .some(proof => proof.integrityVerified && proof.manifestRef?.includes('/' + record.runId + '/'));
+        });
+        const reviews = await inspectVerificationHistory(root, session, sourceRecords.slice(0, 1), store, { full: true });
+        records.push(...reviews.map(review => ({ ...review.record, status: review.status })));
+      }
+      const current = records.length ? await currentWorkspaceFingerprint(target.workspacePath).catch(() => undefined) : undefined;
+      const gate = evaluateVerificationGate({ records, currentFingerprint: current, now: new Date().toISOString(),
+        maxAgeHours: store.getPreferences().verificationMaxAgeHours ?? 24 });
+      const record = gate.record;
+      const registration = record ? store.getVerificationExecution(record.sessionId, record.runId) : undefined;
+      return { passed: gate.passed, reasons: gate.reasons, ...(record && registration ? {
+        record: { runId: record.runId, type: record.runType, status: record.status, exitCode: record.exitCode,
+          finishedAt: record.finishedAt, recordHash: registration.recordHash, manifestHash: registration.manifestHash },
+      } : {}) };
+    },
     verificationRuns:async(projectId,sessionId)=>{const sessions=store.listSessions().filter(item=>item.projectId===projectId&&(!sessionId||item.id===sessionId));const root=path.join(dataRoot,'verification');const summaries:VerificationRunSummary[]=[];for(const session of sessions){const records=await listVerificationHistory(root,projectId,session.id);const reviews=await inspectVerificationHistory(root,session,records.map(item=>item.record),store,{full:true});summaries.push(...reviews.map(verificationSummary));}return summaries;},
   });
   registerIterationIpc({ handle, store, project: iterationProject, dataRoot,
@@ -1612,7 +1655,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     reveal: file => shell.showItemInFolder(file),
   });
   registerDiagnosticsIpc({ handle, store, dataRoot, settings,
-    manuals: () => operationManualLibrary,
+    context: contextEngine,
     manualEnabled: () => performanceService?.telemetry.getSettings().contextSources.operation_manual !== false,
     runtime: () => {
       const runtimeKind = store.getRuntimeKind();
@@ -1854,6 +1897,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   });
   async function createSession(value: unknown): Promise<Session> {
     const input = sessionCreateSchema.parse(value);
+    if (isRetiredRuntime(input.runtimeKind)) throw new Error('该运行时已停用，请选择 Codex 或 Claude Runtime');
     if (input.workspaceId) workspaceService.getById(input.workspaceId);
     const selectedPluginIds = input.workMode === 'development' && input.pluginIds === undefined && input.runtimeKind === 'codex'
       ? (await pluginManager.listPlugins()).filter(plugin => plugin.enabled && plugin.trustStatus === 'trusted').map(plugin => plugin.id)
@@ -2224,7 +2268,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     const session = sessionById(value); assertSessionIdle(session.id); const options = sessionOptionsSchema.parse(input);
     const runtimeKind = options.runtimeKind ?? session.runtimeKind ?? 'codex';
     if (runtimeKind !== 'codex' && options.delegationMode !== undefined && options.delegationMode !== 'off') throw new Error('只有 Codex Runtime 可以配置原生或治理型 Multi-Agent');
-    if (session.runtimeKind === 'grok_build_acp' && (session.runtimeThreadId || session.grokBinding) && runtimeKind !== session.runtimeKind) throw new Error('Grok 会话已绑定 Runtime，请新建会话后切换 Runtime');
+    if (options.runtimeKind && isRetiredRuntime(runtimeKind)) throw new Error('该运行时已停用，请选择 Codex 或 Claude Runtime');
     if (runtimes.hasActive(session.id)) throw new Error('请等待当前会话任务结束后再修改会话');
     creating.add(session.id);
     try {
@@ -2237,7 +2281,7 @@ if (primaryInstance) app.whenReady().then(async () => {
         return updated;
       }
       if (Object.keys(options).length === 1 && options.runtimeKind !== undefined) {
-        if (runtimeKind === 'claude_agent_sdk') assertClaudeModelCompatible({ ...session, runtimeKind });
+        if (runtimeKind === 'claude_agent_sdk' && !isRetiredRuntime(session.runtimeKind)) assertClaudeModelCompatible({ ...session, runtimeKind });
         if (runtimeKind === (session.runtimeKind ?? 'codex')) {
           if (session.modelRouteTaskType) {
             const updated = { ...session, modelRouteTaskType: undefined };
@@ -2253,8 +2297,10 @@ if (primaryInstance) app.whenReady().then(async () => {
         }
         await runtimes.closeSession(session.id);
         const delegationMode = runtimeKind === 'codex' ? session.delegationMode ?? 'native' : 'off';
-        const updated: Session = { ...session, runtimeKind, delegationMode, modelRouteTaskType: undefined, runtimeThreadId: undefined, runtimeNativeSessionId: undefined, runtimeVersion: undefined, runtimeCapabilitiesVersion: undefined, grokBinding: undefined };
-        store.saveSession(updated); return updated;
+        const updated: Session = { ...session, ...(isRetiredRuntime(session.runtimeKind) ? { providerId: undefined, model: '' } : {}), runtimeKind, delegationMode, modelRouteTaskType: undefined, runtimeThreadId: undefined, runtimeNativeSessionId: undefined, runtimeVersion: undefined, runtimeCapabilitiesVersion: undefined, grokBinding: undefined };
+        store.saveSession(updated);
+        if (isRetiredRuntime(session.runtimeKind)) emit(session.id, 'status', '已确认切换停用的运行时，历史消息已保留。');
+        return updated;
       }
       const providerId = options.providerId ?? session.providerId;
       const model = options.model ?? session.model;
@@ -2288,7 +2334,9 @@ if (primaryInstance) app.whenReady().then(async () => {
       const updated: Session = !configurationChanged
         ? { ...session, ...options, delegationMode, modelRouteTaskType, runtimeKind }
         : { ...session, ...options, delegationMode, modelRouteTaskType, runtimeKind, runtimeThreadId: undefined, runtimeNativeSessionId: undefined, runtimeVersion: undefined, runtimeCapabilitiesVersion: undefined, grokBinding: undefined };
-      store.saveSession(updated, { rememberModelDefaults: true }); return updated;
+      store.saveSession(updated, { rememberModelDefaults: true });
+      if (isRetiredRuntime(session.runtimeKind) && !isRetiredRuntime(runtimeKind)) emit(session.id, 'status', '已确认切换停用的运行时，历史消息已保留。');
+      return updated;
     } finally { creating.delete(session.id); agentTaskRunner?.refreshSchedule(); }
   });
   handle('session:bind-project', async (value: unknown, input: unknown) => {
@@ -2417,7 +2465,8 @@ if (primaryInstance) app.whenReady().then(async () => {
     const expertRunId = randomUUID();
     let speaker: AgentEvent['expert'];
     const publishReply = (type: 'delta' | 'message', text: string) => {
-      emit(session.id, type, text, undefined, undefined, undefined, undefined, undefined, speaker);
+      const citations = type === 'message' ? contextEngine.review(session.id, text) : undefined;
+      emit(session.id, type, text, undefined, undefined, undefined, undefined, undefined, speaker, citations);
     };
     const knownSecrets = settings.memorySecrets().filter(Boolean);
     const publishDelta = (chunk: string) => {
@@ -2450,10 +2499,14 @@ if (primaryInstance) app.whenReady().then(async () => {
         try { historyContext = sessionHistoryContext(sessionHistoryCandidates(store, session, userPrompt, knownSecrets)); }
         catch { console.warn('[session-history] 本轮历史会话检索失败'); }
       }
-      const referenceContext = professional + (memories.length ? '\n' + buildDeveloperContext([], memories) : '') + historyContext;
+      const indexedContext = await contextEngine.forSession(session, userPrompt);
+      const referenceContext = indexedContext + professional + (memories.length ? '\n' + buildDeveloperContext([], memories) : '') + historyContext;
+      let quickChatUsage: import('../../../../packages/domain/src/usage').RuntimeUsage | undefined;
       const output = await streamQuickChat({
         baseUrl: baseUrl!, apiKey, model: session.model, backend, messages, signal: controller.signal, onDelta: publishDelta, fetcher: fetchForSession, referenceContext,
+        onUsage: usage => { quickChatUsage = usage; },
       });
+      if (quickChatUsage) store.saveUsage({ id: randomUUID(), sessionId: session.id, projectId: session.projectId, runtimeKind, model: session.model, ...quickChatUsage, createdAt: new Date().toISOString() });
       if (bufferedDelta) {
         const safe = settings.redact(bufferedDelta);
         if (safe) publishReply('delta', safe);
@@ -2528,6 +2581,7 @@ if (primaryInstance) app.whenReady().then(async () => {
 
   sendSessionTurn = async (value: unknown, input: unknown, queuedTurnId?: string) => {
     let session = sessionById(value);
+    if (isRetiredRuntime(session.runtimeKind)) throw new Error('该运行时已停用，请先切换为 Claude Runtime');
     const parsed = typeof input === 'string' ? { prompt: promptSchema.parse(input), attachmentIds: [] } : sessionSendSchema.parse(input);
     const attachments = (parsed.attachmentIds ?? []).map(id => pendingAttachments(session.id).get(id)).filter((item): item is PendingConversationAttachment => !!item);
     if (attachments.length !== (parsed.attachmentIds ?? []).length) throw new Error('会话附件已失效，请重新选择后发送');
@@ -2664,7 +2718,9 @@ if (primaryInstance) app.whenReady().then(async () => {
       emit(session.id, 'status', 'running');
       // 主会话配置与 Runtime 就绪后再产生子任务，避免失败会话仍请求模型。
       automaticTaskIds = createAutomaticAgentTasks(session, parsed.prompt);
-      let runtimePrompt = prompt;
+      const indexedContext = await contextEngine.forSession(session, parsed.prompt);
+      runs.assertCurrent(ticket);
+      let runtimePrompt = prompt + '\n\n【本轮来源引用】\n' + indexedContext;
       if (automaticTaskIds.length && agentTaskRunner) {
         emit(session.id, 'message', `已按任务需要自动拆分 ${automaticTaskIds.length} 个分析子 Agent，并行分析后交给主 Agent 继续处理。`);
         await agentTaskRunner.startForSession(session.id);
@@ -2779,7 +2835,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     await mkdir(cwd, { recursive: true });
     try { return await adapter.testConnection(cwd); } finally { await adapter.close(); }
   });
-  handle('settings:runtime', (value: unknown) => settings.saveRuntimeKind(value));
+  handle('settings:runtime', (value: unknown) => settings.saveRuntimeKind(z.enum(['codex', 'claude_agent_sdk']).parse(value)));
   handle('grok:runtime-save', (value: unknown) => grokSettings.saveRuntime(value));
   handle('grok:models-save', (value: unknown) => {
     const input = z.object({ providerId: profileIdSchema, models: z.unknown() }).strict().parse(value);
@@ -3076,6 +3132,9 @@ if (primaryInstance) app.whenReady().then(async () => {
     const input = z.object({ productTypes: z.array(z.enum(['MES5', 'MES6', 'WMS', 'SRM', 'JMOM', 'PDA', 'COMMON'])).min(1).max(7), query: z.string().trim().min(1).max(2000) }).strict().parse(value);
     return operationManualLibrary!.search(input.productTypes as ManualProductType[], input.query, 20);
   });
+  contextEngine.register(handle);
+  registerUsageIpc(store, handle);
+  registerKnowledgePackIpc({ handle, store, window, dataRoot, credentialScanner: () => settings.credentialScanner() });
   handle('knowledge:sources', () => knowledgeEngine!.listSources());
   handle('knowledge:search', (value: unknown) => {
     const input = z.object({ query: z.string().trim().min(1).max(2000), system: z.enum(['MES5', 'MES6', 'WMS', '前端', '通用']).optional(), projectId: projectIdSchema.optional(), limit: z.number().int().min(1).max(100).optional() }).strict().parse(value);
@@ -3143,7 +3202,7 @@ if (primaryInstance) app.whenReady().then(async () => {
       activeVerifications.set(session.id, { runId, controller, promise });
       publishVerification({ runId, sessionId: session.id, state: 'started', processStatus: 'running' });
       void promise.then(result => {
-        store.registerVerificationExecution({ runId: result.record.runId, sessionId: result.record.sessionId, projectId: result.record.projectId, recordHash: taskContentHash(result.record), manifestHash: taskContentHash(result.manifest), createdAt: new Date().toISOString() });
+        store.registerVerificationExecution({ runId: result.record.runId, sessionId: result.record.sessionId, projectId: result.record.projectId, kind: result.record.runType === 'test' ? 'test_report' : 'build_log', recordHash: taskContentHash(result.record), manifestHash: taskContentHash(result.manifest), createdAt: new Date().toISOString() });
         publishVerification({ runId, sessionId: session.id, state: 'completed', status: result.record.status, processStatus: result.record.processStatus, exitCode: result.record.exitCode });
       }).catch(error => {
         const message = clean(error instanceof Error ? error.message : String(error));
@@ -3381,7 +3440,9 @@ if (primaryInstance) app.whenReady().then(async () => {
         updateDownloaded = true;
         publishUpdate({ state: 'downloaded', version: info.version, progress: 100, message: `版本 ${info.version} 已下载，重启后完成更新` });
       });
-      autoUpdater.on('update-available', info => publishUpdate({ state: 'available', version: info.version, message: `发现版本 ${info.version}` }));
+      autoUpdater.on('update-available', info => publishUpdate(store.getPreferences().skippedUpdateVersion === info.version
+        ? { state: 'not-available', version: info.version, message: `已跳过版本 ${info.version}` }
+        : { state: 'available', version: info.version, message: `发现版本 ${info.version}` }));
       autoUpdater.on('update-not-available', info => publishUpdate({ state: 'not-available', version: info.version, message: `当前已是最新版本 ${info.version}` }));
       autoUpdater.on('download-progress', info => publishUpdate({ state: 'downloading', progress: Math.round(info.percent), message: `正在下载更新 ${Math.round(info.percent)}%` }));
       autoUpdater.on('error', error => { publishUpdate({ state: 'error', message: redact(error.message) }); console.warn('[online-update]', redact(error.message)); });

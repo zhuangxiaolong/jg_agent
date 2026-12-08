@@ -41,7 +41,7 @@ export interface TaskEvidenceRecord {
   testCount?: number; reportRef?: string; limitations?: string[];
 }
 export interface TaskAcceptanceRecord { reviewer: string; comment: string; codeRef: string; evidenceIds: string[]; contractVersion: number; reviewedAt: string }
-export interface VerificationExecutionRecord { runId: string; sessionId: string; projectId?: string; recordHash: string; manifestHash: string; createdAt: string }
+export interface VerificationExecutionRecord { runId: string; sessionId: string; projectId?: string; taskId?: string; kind?: 'build_log' | 'test_report'; recordHash: string; manifestHash: string; createdAt: string }
 export interface TaskAuditAppend { eventType: string; actor: string; payload: Record<string, unknown>; correlationId?: string }
 export interface TaskAuditSnapshot {
   taskId: string; sessionId: string; contractVersion: number; stateVersion: number;

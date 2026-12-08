@@ -13,6 +13,7 @@ import { AuthorizedDirectoryBroker, AUTHORIZED_DIRECTORY_TOOLS, type AuthorizedD
 import { BROWSER_TOOL, browserActionSchema } from './browser-tool';
 import { ProjectReadBroker, PROJECT_READ_TOOLS, PROJECT_WRITE_TOOLS } from './project-read-broker';
 import { buildClaudeExecutionInstructions, claudeReasoningOptions } from './claude-execution';
+import { normalizeRuntimeUsage } from '../../domain/src/usage';
 
 /** 当前 PoC 锁定的官方 SDK 版本。正式打包时必须与 native binary 一起锁定。 */
 export const CLAUDE_AGENT_SDK_RUNTIME_VERSION = '0.3.319';
@@ -552,6 +553,7 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
       if (this.options.reasoningEffort === 'minimal') this.emit({ threadId, type: 'status', text: 'Claude SDK 没有 minimal 原生档位，本轮使用其最低原生档 effort=low。' });
       const normalizeMessage = createClaudeSdkMessageNormalizer(this.options.apiKey);
       for await (const message of this.queryMessages(query, controller)) {
+        let usage: RuntimeEvent['usage'];
         if (message && typeof message === 'object') {
           const value = message as Record<string, unknown>;
           if (value.type === 'assistant' || value.type === 'result') {
@@ -560,6 +562,10 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
               : typeof value.user_message_uuid === 'string' ? [value.user_message_uuid] : [];
             for (const id of received) if (typeof id === 'string') session.pendingSteerIds?.delete(id);
             if (value.type === 'result' && session.pendingSteerIds?.size && value.subtype === 'success' && value.is_error !== true) continue;
+            if (value.type === 'result') {
+              const raw = value.usage as Record<string, unknown> | undefined;
+              usage = normalizeRuntimeUsage(raw?.input_tokens, raw?.output_tokens, raw?.cache_read_input_tokens);
+            }
           }
         }
         for (const normalized of normalizeMessage(message)) {
@@ -578,7 +584,8 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
             inputQueue?.close();
             terminalStatus = normalized.text;
           }
-          this.emit({ threadId, type: normalized.type, text: normalized.text, ...(normalized.performance ? { performance: normalized.performance } : {}) });
+          this.emit({ threadId, type: normalized.type, text: normalized.text, ...(normalized.performance ? { performance: normalized.performance } : {}),
+            ...(normalized.terminal && usage ? { usage } : {}) });
         }
         if (terminalStatus) break;
       }

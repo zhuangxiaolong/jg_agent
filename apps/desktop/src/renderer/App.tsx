@@ -2,7 +2,7 @@ import { useTransientError } from './use-transient-error';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactElement, type SetStateAction, type UIEvent } from 'react';
 import type { AgentDelegationMode, AgentEvent, Bootstrap, BrowserPanelState, CompletionSound, ConversationAttachment, DeliveryTaskProject, FileDiff, LayoutPreferences, ProductSystem, ReasoningEffort, RequirementResolutionAction, RuntimeHealth, RuntimeKind, Session, SessionStatus, SettingsSnapshot, UserProfile, WorkMode } from '../../../../packages/domain/src';
 import { requiresRequirementAdmission } from '../../../../packages/domain/src/jira-requirements';
-import { isGrokModel } from '../../../../packages/domain/src/runtime-compatibility';
+import { isGrokModel, isRetiredRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import { Icon, Mark } from './ui';
 import { SettingsPanel, type SettingsTab } from './SettingsPanel';
 import { conversationTypographyStyle } from './conversation-typography';
@@ -29,6 +29,7 @@ import { AgentTasksPanel } from './AgentTasksPanel';
 import { TaskWorkbench } from './TaskWorkbench';
 import { DeliveryTaskWorkbench } from './DeliveryTaskWorkbench';
 import { DeliverySchedulesPage } from './DeliverySchedulesPage';
+import { DiagnosticsPage } from './DiagnosticsPage';
 import { IterationWorkbench } from './IterationWorkbench';
 import { agentTasksToReveal } from './agent-task-state';
 import { useSessionAgentTasks } from './use-session-agent-tasks';
@@ -59,6 +60,8 @@ interface ModeSelection { projectId: string; sessionId: string }
 interface DiffTreeNode { name: string; path: string; children: DiffTreeNode[]; file?: FileDiff }
 function time(value: string) { return formatClockTime(value); }
 function message(error: unknown) { return engineText(error instanceof Error ? error.message : String(error)); }
+function activeRuntime(kind?: RuntimeKind): 'codex' | 'claude_agent_sdk' { return kind === 'codex' ? 'codex' : 'claude_agent_sdk'; }
+
 function runtimeLabel(kind?: RuntimeKind): string { return kind === 'grok_build_acp' ? 'Grok Runtime' : kind === 'claude_agent_sdk' ? 'Claude Agent SDK Runtime' : 'Codex Runtime'; }
 function reasoningLabel(value?: ReasoningEffort): string { return value ? reasoningLabels[value] : '模型默认'; }
 function displayUserMessageText(text: string): string {
@@ -114,7 +117,7 @@ function mergeRendererEvents(saved: AgentEvent[], current: AgentEvent[], runtime
   return mergeEvents(rendererEvents(saved, runtimeKind), rendererEvents(current, runtimeKind));
 }
 function timeline(events: AgentEvent[], runtimeKind?: RuntimeKind) {
-  const rows: { id: string; type: AgentEvent['type'] | 'tool-group'; text: string; createdAt: string; expert?: AgentEvent['expert']; durationMs?: number; attachments?: ConversationAttachment[]; toolEvents?: AgentEvent[] }[] = [];
+  const rows: { id: string; type: AgentEvent['type'] | 'tool-group'; text: string; createdAt: string; expert?: AgentEvent['expert']; durationMs?: number; attachments?: ConversationAttachment[]; toolEvents?: AgentEvent[]; citations?: AgentEvent['citations'] }[] = [];
   const durations = assistantMessageDurations(events);
   let currentToolGroup: (typeof rows)[number] | undefined;
   for (const event of events) {
@@ -146,6 +149,7 @@ function timeline(events: AgentEvent[], runtimeKind?: RuntimeKind) {
     else if (display.type === 'message' && last?.type === 'delta' && last.expert?.id === display.expert?.id && last.text.trim() === display.text.trim()) {
       last.type = 'message';
       last.text = display.text;
+      last.citations = display.citations;
       if (display.durationMs !== undefined) last.durationMs = display.durationMs;
     }
     else rows.push(display);
@@ -179,6 +183,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const [jiraLocalProjectId, setJiraLocalProjectId] = useState('');
   const [sessionId, selectSessionId] = useState('');
   const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const showSchedules = mode === 'delivery' && schedulesOpen && !sessionId;
   function setSessionId(id: string) {
     if (id) setSchedulesOpen(false);
@@ -307,9 +312,10 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const browserOpen = !!session && !!browserState?.visible;
   const sessionProject = data?.projects.find(item => item.id === session?.projectId);
   const sessionRuntimeKind = session?.runtimeKind ?? 'codex';
+  const runtimeRetired = isRetiredRuntime(sessionRuntimeKind);
   const assistantName = '精工Agent';
   const userProfile = data?.settings.preferences.userProfile ?? defaultUserProfile;
-  const sessionRuntimeHealth = sessionRuntimeKind === 'grok_build_acp' ? data?.runtimes?.grok_build_acp : data?.runtimes?.[sessionRuntimeKind] ?? data?.runtime;
+  const sessionRuntimeHealth = data?.runtimes?.[sessionRuntimeKind] ?? data?.runtime;
   const sessionTitle = session ? sessionDisplayName(session) : '';
   const status = sessionId ? statuses[sessionId] || session?.status || 'idle' : 'idle';
   // status 是持久化展示状态，异常退出后可能仍为 running；输入锁定只看当前进程实际活动任务。
@@ -361,8 +367,6 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const configuredModel = configuredProvider?.models.find(item => item.id === session?.model);
   const configuredBackend = configuredModel?.backend || (sessionRuntimeKind === 'grok_build_acp' ? 'Responses' : sessionRuntimeKind === 'claude_agent_sdk' ? 'Anthropic Messages' : 'Responses');
   const claudeGrokSelection = sessionRuntimeKind === 'claude_agent_sdk' && !!configuredProvider && !!session?.model && isGrokModel(configuredProvider, session.model);
-  const grokProviderReady = providerChoices.some(provider => provider.enabled && provider.hasKey && provider.models.some(model => model.enabled));
-  const grokSelectable = Boolean((data?.runtimes?.grok_build_acp?.compatible || data?.runtimes?.grok_build_acp?.warmingUp) && grokProviderReady);
   completionSoundRef.current = data?.settings?.preferences.completionSound ?? 'chime';
   const selectedProvider = providerChoices.find(item => item.id === draftProvider);
   const projectBindingChanged = !!session && (mode === 'development' ? bindProjectId !== (session.projectId || '') : bindDeliveryProjectId !== (session.deliveryProjectId || ''));
@@ -671,12 +675,11 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   }
   async function switchSessionRuntime(kind: RuntimeKind) {
     if (!session || kind === sessionRuntimeKind || running || busy) return;
-    if (kind === 'grok_build_acp') { setError('该运行时已隐藏，请新建会话选择其他运行时。'); return; }
-    if (session.runtimeThreadId && sessionRuntimeKind === 'grok_build_acp') { setError('此会话已建立 Runtime 绑定，无法切换运行时。'); return; }
+    if (isRetiredRuntime(kind)) return;
     const choices = sessionProviderChoices(data?.settings, kind);
     const usableProvider = (item: typeof choices[number]) => item.enabled && item.hasKey && item.models.some(model => model.enabled);
     const provider = choices.find(item => item.id === session.providerId && usableProvider(item)) || choices.find(usableProvider);
-    if (kind === 'claude_agent_sdk' && !provider) { setSessionSettingsOpen(true); setError('Claude Runtime 不支持 Grok 模型，请先配置带有效凭据的非 Grok 模型。'); return; }
+    if (kind === 'claude_agent_sdk' && !provider && !runtimeRetired) { setSessionSettingsOpen(true); setError('Claude Runtime 不支持 Grok 模型，请先配置带有效凭据的非 Grok 模型。'); return; }
     setBusy('runtime'); setError(''); setNotice('');
     try {
       const model = provider?.models.find(item => item.id === session.model && item.enabled) || provider?.models.find(item => item.enabled);
@@ -1177,14 +1180,14 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
             const modelId = session?.model || defaultProvider?.models.find(m => m.enabled)?.id || '';
             const modelName = configuredModel?.name || '';
             const autoRuntime = runtimeForSelectedModel(modelId, modelName);
-            const deliveryRuntime = autoRuntime ?? lastDeliveryRuntime ?? 'claude_agent_sdk';
+            const deliveryRuntime = activeRuntime(autoRuntime ?? lastDeliveryRuntime);
             return { workMode: mode, ...(selectedProjectId ? { deliveryProjectId: selectedProjectId } : {}), runtimeKind: deliveryRuntime };
           })()
         : (async () => {
             const modelId = session?.model || defaultProvider?.models.find(model => model.enabled)?.id || '';
             const modelName = configuredModel?.name || '';
             const matchedRuntime = runtimeForSelectedModel(modelId, modelName);
-            return { workMode: mode, ...(selectedProjectId ? { projectId: selectedProjectId, baseBranch: await resolveBaseBranch(selectedProjectId) } : {}), runtimeKind: matchedRuntime ?? session?.runtimeKind ?? data?.settings.runtimeKind ?? 'codex' };
+            return { workMode: mode, ...(selectedProjectId ? { projectId: selectedProjectId, baseBranch: await resolveBaseBranch(selectedProjectId) } : {}), runtimeKind: activeRuntime(matchedRuntime ?? session?.runtimeKind ?? data?.settings.runtimeKind ?? 'codex') };
           })()));
       if (selectedProjectId && mode === 'development') await api.setProjectCollapsed(selectedProjectId, false);
       if (selectedProjectId && mode === 'delivery') await api.setDeliveryProjectCollapsed(selectedProjectId, false);
@@ -1197,7 +1200,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     if (!jiraAssociationId) return undefined;
     setBusy('jira-session'); setError(''); setNotice('');
     try {
-      const created = await api.createSession({ workMode: 'development', projectId: jiraAssociationId, jiraIssueKey: key, jiraProjectKey, baseBranch: await resolveBaseBranch(jiraAssociationId), runtimeKind: session?.runtimeKind ?? 'claude_agent_sdk' });
+      const created = await api.createSession({ workMode: 'development', projectId: jiraAssociationId, jiraIssueKey: key, jiraProjectKey, baseBranch: await resolveBaseBranch(jiraAssociationId), runtimeKind: activeRuntime(session?.runtimeKind) });
       await refresh(); setProjectId(created.projectId || ''); setSessionId(created.id);
       if (created.jiraIssue) {
         setSessionDrafts(current => ({ ...current, [created.id]: { prompt: jiraTaskPrompt(created.jiraIssue!), attachments: [] } }));
@@ -1216,9 +1219,9 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   async function send(event?: FormEvent) {
     event?.preventDefault();
     if ((!prompt.trim() && !conversationAttachments.length) || !session || busy) return;
+    if (runtimeRetired) { setError('该运行时已停用，请先切换为 Claude Runtime。'); return; }
     if (claudeGrokSelection) { setSessionSettingsOpen(true); setError('Claude Runtime 不支持 Grok 模型，请在会话设置中选择其他模型后应用。'); return; }
     if (!configuredProvider?.hasKey) { setSessionSettingsOpen(true); setError('请先在当前会话设置中选择已配置密钥的中转站，或管理中转站凭据。'); return; }
-    if (sessionRuntimeKind === 'grok_build_acp' && (!configuredProvider.enabled || !configuredModel?.enabled || !grokSelectable)) { setError('当前会话运行时或模型不可用，请检查运行时组件状态和会话模型选择。'); return; }
     if (projectBindingChanged) { setError('请先应用本地项目选择，再发送任务。'); return; }
     const text = prompt.trim() || '请分析本轮上传的附件。';
     const attachmentIds = conversationAttachments.map(item => item.id);
@@ -1296,11 +1299,11 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     if (busy || running) throw new Error('当前会话仍在处理其他操作');
     setBusy('task-resume'); setError(''); setNotice('');
     try {
-      const created = await api.createSession({ projectId: input.projectId, baseBranch: await resolveBaseBranch(input.projectId), runtimeKind: sessionRuntimeKind });
+      const created = await api.createSession({ projectId: input.projectId, baseBranch: await resolveBaseBranch(input.projectId), runtimeKind: activeRuntime(sessionRuntimeKind) });
       let target = created;
       try {
         target = await api.configureSession(created.id, {
-          runtimeKind: sessionRuntimeKind,
+          runtimeKind: activeRuntime(sessionRuntimeKind),
           ...(session?.providerId ? { providerId: session.providerId } : {}),
           ...(session?.model ? { model: session.model } : {}),
           ...(session?.system ? { system: session.system } : {}),
@@ -1444,11 +1447,14 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   } as CSSProperties;
   const conversationStyle = conversationTypographyStyle(data?.settings.preferences);
   const sessionList = data?.sessions ?? [];
+  if (diagnosticsOpen && api.diagnostics) return <DiagnosticsPage api={api.diagnostics} mode={mode}
+    onModeChange={next => { if (next !== mode) { setDiagnosticsOpen(false); void switchWorkMode(next); } }}
+    transitioning={modeTransitioning} onClose={() => setDiagnosticsOpen(false)} />;
   return <div className={`app-shell dock-layout ${layout.leftVisible ? '' : 'left-panel-hidden'} ${layout.rightVisible ? '' : 'right-panel-hidden'} ${layout.bottomVisible ? '' : 'bottom-panel-hidden'} ${modeTransitioning ? 'mode-transitioning' : ''}`} style={layoutStyle}>
     <aside id="project-sidebar" className="sidebar" aria-label="项目和会话" hidden={!layout.leftVisible} inert={showSettings} aria-hidden={showSettings || undefined}>
        <div className="brand"><Mark /><div><strong>精工Agent</strong><span>{mode === 'delivery' ? '交付助手' : '研发助手'}</span></div><span className="version">v{data?.settings.appVersion?.split('-')[0] || "…"}</span></div>
         <div className="work-mode-switch" role="group" aria-label="工作模式"><button type="button" className={mode === 'delivery' ? 'active' : ''} aria-pressed={mode === 'delivery'} onClick={() => switchWorkMode('delivery')}>交付模式</button><button type="button" className={mode === 'development' ? 'active' : ''} aria-pressed={mode === 'development'} onClick={() => switchWorkMode('development')}>开发模式</button></div>
-        <div className="sidebar-section top-nav"><button ref={newSessionButtonRef} className="nav-item" disabled={!data || !!busy} onContextMenu={(event: ReactMouseEvent<HTMLButtonElement>) => { event.preventDefault(); event.stopPropagation(); setNewSessionMenu({ x: event.clientX, y: event.clientY }); }} onClick={() => { setSessionSettingsOpen(false); openCreateSession(); }} title="新建会话 (Ctrl+N)" aria-keyshortcuts="Control+N"><Icon name="plus" />新建会话</button><button type="button" className={`nav-item ${!session && !showSchedules ? 'active' : ''}`} disabled={!data || !!busy} onClick={() => { setSessionSettingsOpen(false); setSchedulesOpen(false); setSessionId(''); }}><Icon name="layers" />{mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</button>{mode === 'delivery' && <button type="button" className={`nav-item ${showSchedules ? 'active' : ''}`} aria-current={showSchedules ? 'page' : undefined} disabled={!data || !!busy} onClick={() => { setSessionSettingsOpen(false); setSessionId(''); setSchedulesOpen(true); }}><Icon name="clock" />定时任务</button>}</div>
+        <div className="sidebar-section top-nav"><button ref={newSessionButtonRef} className="nav-item" disabled={!data || !!busy} onContextMenu={(event: ReactMouseEvent<HTMLButtonElement>) => { event.preventDefault(); event.stopPropagation(); setNewSessionMenu({ x: event.clientX, y: event.clientY }); }} onClick={() => { setSessionSettingsOpen(false); openCreateSession(); }} title="新建会话 (Ctrl+N)" aria-keyshortcuts="Control+N"><Icon name="plus" />新建会话</button><button type="button" className={`nav-item ${!session && !showSchedules && !diagnosticsOpen ? 'active' : ''}`} disabled={!data || !!busy} onClick={() => { setSessionSettingsOpen(false); setSchedulesOpen(false); setSessionId(''); }}><Icon name="layers" />{mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</button>{mode === 'delivery' && <button type="button" className={`nav-item ${showSchedules ? 'active' : ''}`} aria-current={showSchedules ? 'page' : undefined} disabled={!data || !!busy} onClick={() => { setSessionSettingsOpen(false); setSessionId(''); setSchedulesOpen(true); }}><Icon name="clock" />定时任务</button>}{api.diagnostics && <button type="button" className={`nav-item ${diagnosticsOpen ? 'active' : ''}`} aria-current={diagnosticsOpen ? 'page' : undefined} disabled={!data || !!busy} onClick={() => setDiagnosticsOpen(true)}><Icon name="shield" />现场问题诊断</button>}</div>
       {newSessionMenu && <div ref={newSessionMenuRef} className="new-session-menu" role="menu" aria-label="新建会话方式" style={{ left: newSessionMenu.x, top: newSessionMenu.y }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}><button type="button" role="menuitem" disabled={!data || !!busy} onClick={openIndependentSession}><Icon name="chat" />新建独立会话</button>{projectId && <button type="button" role="menuitem" disabled={!data || !!busy} onClick={() => { setNewSessionMenu(null); openCreateSession(projectId); }}><Icon name="folder" />新建项目会话</button>}</div>}
       <div className="project-list">
         <div className="sidebar-section projects-heading"><span>{mode === 'delivery' ? '交付项目' : '本地项目'}</span><button className="icon-button" onClick={() => { if (mode === 'delivery') openDeliveryProjectDialog(); else void addProject(); }} disabled={!!busy} title={mode === 'delivery' ? '新建交付项目' : '添加 Git 项目'} aria-label={mode === 'delivery' ? '新建交付项目' : '添加 Git 项目'}><Icon name="plus" /></button></div>
@@ -1459,7 +1465,9 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
       </div>
       {!!sessionList.length && <><button type="button" className="panel-resize-handle standalone-resize-handle" role="separator" aria-label="调整会话列表区域高度" aria-orientation="horizontal" aria-valuemin={15} aria-valuemax={75} aria-valuenow={layout.standaloneSessionsHeight ?? 30} title="上下拖动调整会话列表区域高度" onPointerDown={event => beginResize('standalone', event)} onKeyDown={event => adjustResize('standalone', event)} onDoubleClick={() => changeLayout({ standaloneSessionsHeight: 30 })} /><section className="standalone-sessions" aria-label="会话列表"><div className="standalone-sessions-heading">会话列表</div>{sessionList.map(sessionItem => <SessionRow key={sessionItem.id} session={sessionItem} status={statuses[sessionItem.id] || sessionItem.status} running={isSessionRunActive(sessionItem.id, runningSessions.current, sendingSessions)} selected={sessionItem.id === sessionId} disabled={!!busy || running} unread={!!unread[sessionItem.id]} onSelect={() => { readSession(sessionItem.id); setProjectId(mode === 'delivery' ? sessionItem.deliveryProjectId || '' : sessionItem.projectId || ''); setSessionId(sessionItem.id); }} onRenamed={async () => { await refresh(); }} onDeleted={async () => { const next = await refresh(); if (sessionId === sessionItem.id) setSessionId(next.sessions[0]?.id || ''); }} />)}</section></>}
       <div className="sidebar-footer">
-        <div className="sidebar-actions"><button onClick={() => openSettings()} disabled={!data}><Icon name="settings" />全局设置</button></div>
+        <div className="sidebar-actions">
+          <button onClick={() => openSettings()} disabled={!data}><Icon name="settings" />全局设置</button>
+        </div>
         <div className="local-caption"><Icon name="shield" />数据保存在当前 Windows 用户本机</div>
       </div>
        <button type="button" className="panel-resize-handle sidebar-resize-handle" role="separator" aria-label="调整项目和会话栏宽度" aria-orientation="vertical" aria-valuemin={200} aria-valuemax={520} aria-valuenow={Math.min(layout.leftWidth ?? 220, 520)} title="拖动调整项目和会话栏宽度" onPointerDown={event => beginResize('left', event)} onKeyDown={event => adjustResize('left', event)} onDoubleClick={() => changeLayout({ leftWidth: 220 })} />
@@ -1494,6 +1502,12 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
                      {canCopy && <button type="button" className="icon-button message-copy-button" aria-label={copied ? '已复制 Markdown 回复' : '复制 Markdown 回复'} title={copied ? '已复制 Markdown' : '复制 Markdown'} onClick={() => void copyMessageMarkdown(row.text, row.id)}><Icon name={copied ? 'check' : 'copy'} /></button>}
                    </div>
                    <div className="message-text">{row.type === 'user' ? session?.jiraIssue ? <MarkdownContent text={displayUserMessageText(row.text)} jiraIssue={session.jiraIssue} sessionId={sessionId} onFilePath={openMessageFile} onFileContextMenu={showMessageFileContextMenu} /> : displayUserMessageText(row.text) : <MarkdownContent text={row.type === 'error' ? engineText(row.text) : row.text} onFilePath={openMessageFile} onFileContextMenu={showMessageFileContextMenu} />}</div>
+                   {row.citations && <details className="message-citations">
+                     <summary>来源引用（{row.citations.refs.length} 条） · 覆盖率 {Math.round(row.citations.report.coverage * 100)}%</summary>
+                     {row.citations.refs.map(ref => <details key={ref.id}><summary>{ref.title}</summary><p>{ref.locator} · {ref.trust}{ref.version ? ' · ' + ref.version : ''}</p></details>)}
+                     {!!row.citations.report.unverifiedParagraphs.length && <p>未验证段落 · {row.citations.report.unverifiedParagraphs.join('、')}</p>}
+                     {!!row.citations.report.unknownRefs.length && <p>无法核对的引用 · {row.citations.report.unknownRefs.join('、')}</p>}
+                   </details>}
                    {row.type === 'user' && row.attachments?.length ? <div className="message-images" aria-label="消息附件">{row.attachments.map(attachment => attachment.kind === 'image' ? <ConversationImagePreview key={attachment.id} sessionId={sessionId} attachment={attachment} /> : <ConversationFilePreview key={attachment.id} attachment={attachment} onContextMenu={(x, y) => showConversationAttachmentContextMenu(attachment, x, y)} />)}</div> : null}
                  </div>
                </article>;
@@ -1542,7 +1556,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
                     <ExpertSession key={session.id} session={session} running={running} latestExpert={latestTurnExpert} settingsOpen={showSettings} open={() => { setSettingsTab('experts'); setShowSettings(true); }} />
                     {mode === 'development' ? <><label className="session-branch-picker" title="选择当前会话的本地项目"><Icon name="branch" /><select aria-label="当前会话本地项目" value={bindProjectId} onChange={event => { void bindCurrentSession(event.target.value); }} disabled={running || !!busy}><option value="">不关联项目</option>{data?.projects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>{bindProjectId && !session?.projectId && <label className="session-branch-picker" title="选择当前会话的基准分支"><Icon name="branch" /><select aria-label="当前会话基准分支" value={baseBranch} onChange={event => setBaseBranch(event.target.value)} disabled={running || !!busy || branchLoading || !branchOptions.length}>{!branchOptions.length && <option value="">{branchLoading ? '读取分支…' : '默认分支'}</option>}{branchOptions.map(branch => <option key={branch} value={branch}>{branch}</option>)}</select></label>}</> : <label className="session-branch-picker" title="选择当前会话的交付项目"><Icon name="folder" /><select aria-label="当前会话交付项目" value={bindDeliveryProjectId} onChange={event => { void bindCurrentDeliveryProject(event.target.value); }} disabled={running || !!busy}><option value="">不归属项目</option>{data?.deliveryProjects?.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
                   </div>
-                  {running && <button className="cancel-button" type="button" onClick={cancel}><Icon name="stop" />停止</button>}<button className="send-button" type="submit" disabled={(!prompt.trim() && !conversationAttachments.length) || !(sessionRuntimeHealth?.compatible || sessionRuntimeHealth?.warmingUp) || projectBindingChanged || claudeGrokSelection || !!busy} aria-label="发送任务" title={claudeGrokSelection ? 'Claude Runtime 不支持当前 Grok 模型，请更换模型' : projectBindingChanged ? '请先应用项目选择' : running ? conversationAttachments.length ? '排队发送补充任务（Enter；本轮结束后执行）' : sessionRuntimeKind === 'claude_agent_sdk' ? '补充当前任务（Enter；引导本轮）' : '补充当前任务（Enter；不支持即时补充时排队执行）' : '发送任务（Enter）'}><Icon name="arrow" /></button>
+                  {running && <button className="cancel-button" type="button" onClick={cancel}><Icon name="stop" />停止</button>}<button className="send-button" type="submit" disabled={runtimeRetired || (!prompt.trim() && !conversationAttachments.length) || !(sessionRuntimeHealth?.compatible || sessionRuntimeHealth?.warmingUp) || projectBindingChanged || claudeGrokSelection || !!busy} aria-label="发送任务" title={claudeGrokSelection ? 'Claude Runtime 不支持当前 Grok 模型，请更换模型' : projectBindingChanged ? '请先应用项目选择' : running ? conversationAttachments.length ? '排队发送补充任务（Enter；本轮结束后执行）' : sessionRuntimeKind === 'claude_agent_sdk' ? '补充当前任务（Enter；引导本轮）' : '补充当前任务（Enter；不支持即时补充时排队执行）' : '发送任务（Enter）'}><Icon name="arrow" /></button>
                 </div>
               </form>
               <div className="composer-caption"><div className="composer-caption-controls"><span className="composer-shortcuts">Enter 发送 · Shift + Enter 换行 · Ctrl + V 粘贴文件</span><div className="session-settings-anchor" ref={sessionSettingsRef}><button ref={sessionSettingsTriggerRef} className="session-settings-trigger" type="button" aria-label="打开当前会话设置" title={(configuredProvider?.name || '选择中转站') + ' / ' + (session.model || '选择模型') + ' / ' + configuredBackend} aria-expanded={sessionSettingsOpen} aria-controls="session-configuration" onClick={() => setSessionSettingsOpen(value => !value)}><Icon name="box" /><span>{configuredProvider?.name || '选择中转站'} · {session.model || '选择模型'} · {configuredBackend}</span><Icon name="chevron" /></button>
@@ -1558,7 +1572,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
               <button className="text-button session-provider-manage" type="button" onClick={() => openSettings('providers')}>管理中转站与凭据</button>
               <p className="session-requirements-note"><Icon name="shield" />开发任务将参考 {data?.settings.documents.filter(item => item.enabled && item.kind === 'requirement' && (item.system === '通用' || item.system === (session.system || '通用'))).length ?? 0} 份当前系统开发要求；执行时遵循当前 Runtime 配置和本机安全策略；提交前检查规范。</p>
             </div>}
-</div><span className="session-reasoning-indicator" aria-label={`当前会话推理强度：${reasoningLabel(draftReasoning || undefined)}`} title="当前会话推理强度">推理 {reasoningLabel(draftReasoning || undefined)}</span>{sessionRuntimeKind === 'grok_build_acp' ? <span className="session-runtime-picker" aria-label="当前会话运行时" title="当前会话运行时"><Icon name="terminal" />当前引擎</span> : <label className="session-runtime-picker"><Icon name="terminal" /><select aria-label="当前会话运行时" title="仅切换当前会话的 Runtime" value={sessionRuntimeKind} disabled={running || !!busy} onChange={event => { void switchSessionRuntime(event.target.value as RuntimeKind); }}><option value="claude_agent_sdk">Claude Runtime</option><option value="codex">Codex Runtime</option></select></label>}</div></div>
+</div><span className="session-reasoning-indicator" aria-label={`当前会话推理强度：${reasoningLabel(draftReasoning || undefined)}`} title="当前会话推理强度">推理 {reasoningLabel(draftReasoning || undefined)}</span>{runtimeRetired ? <button type="button" className="session-runtime-picker" disabled={running || !!busy} onClick={() => void switchSessionRuntime('claude_agent_sdk')}><Icon name="terminal" />该运行时已停用 · 切换到 Claude Runtime</button> : <label className="session-runtime-picker"><Icon name="terminal" /><select aria-label="当前会话运行时" title="仅切换当前会话的 Runtime" value={sessionRuntimeKind} disabled={running || !!busy} onChange={event => { void switchSessionRuntime(event.target.value as RuntimeKind); }}><option value="claude_agent_sdk">Claude Runtime</option><option value="codex">Codex Runtime</option></select></label>}</div></div>
             </div>
           </> : data ? mode === 'delivery'
             ? <DeliveryTaskWorkbench api={api} projects={data.deliveryProjects ?? []} sessions={data.sessions} statuses={statuses} onOpenSession={item => { readSession(item.id); setProjectId(item.deliveryProjectId ?? ''); setSessionId(item.id); }} onCreateSession={targetProjectId => openCreateSession(targetProjectId || projectId)} onCreateProject={openDeliveryProjectDialog} />

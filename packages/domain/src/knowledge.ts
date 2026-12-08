@@ -1,4 +1,5 @@
 import type { ProductSystem } from './index';
+import type { KnowledgePackApi } from './knowledge-pack';
 
 export type KnowledgeSourceKind = 'operation_manual' | 'managed_document' | 'project_file' | 'code_index' | 'project_memory' | 'expert';
 export type KnowledgeTrust = 'system' | 'user_confirmed' | 'untrusted_project_data' | 'inferred';
@@ -20,6 +21,7 @@ export interface KnowledgeSource {
   updatedAt: string;
   lastIndexedAt?: string;
   error?: string;
+  imported?: boolean;
 }
 
 export interface KnowledgeDocument {
@@ -108,7 +110,7 @@ export interface KnowledgeIndexJob {
   updatedAt: string;
 }
 
-export interface KnowledgeApi {
+export interface KnowledgeApi extends KnowledgePackApi {
   listSources(): Promise<KnowledgeSource[]>;
   search(input: { query: string; system?: ProductSystem; projectId?: string; limit?: number }): Promise<{ hits: KnowledgeSearchHit[]; semanticSearchConfigured: boolean }>;
   indexProject(input: { projectId: string; sourceId?: string }): Promise<KnowledgeIndexJob>;

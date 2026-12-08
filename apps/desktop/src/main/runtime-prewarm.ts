@@ -4,7 +4,7 @@ import { Worker } from 'node:worker_threads';
 import type { RuntimeHealth, RuntimeKind } from '../../../../packages/domain/src';
 import type { RuntimeManifest, RuntimePrewarmRequest, RuntimePrewarmResponse } from './runtime-prewarm-protocol';
 
-const kinds: RuntimeKind[] = ['codex', 'claude_agent_sdk', 'grok_build_acp'];
+const kinds: RuntimeKind[] = ['codex', 'claude_agent_sdk'];
 interface Pending { worker: Worker; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
 interface Options {
   workerFile: string;
@@ -57,7 +57,7 @@ export class RuntimePrewarmService {
   start(preferred: RuntimeKind): void {
     if (this.started || this.stopped) return;
     this.started = true;
-    this.queue.push(preferred, ...kinds.filter(kind => kind !== preferred));
+    this.queue.push(...(kinds.includes(preferred) ? [preferred, ...kinds.filter(kind => kind !== preferred)] : kinds));
     this.arm(this.options.initialDelayMs ?? 1500);
   }
 

@@ -85,7 +85,7 @@ export class PerformanceTelemetry {
   private readonly spanClocks = new Map<string, number>();
   private readonly runtimeSpans = new Map<string, string>();
   private persistTimer?: ReturnType<typeof setTimeout>;
-  constructor(private readonly options: { load?: () => unknown; save?: (state: PerformanceState) => void; redact?: (text: string) => string; now?: () => number } = {}) {
+  constructor(private readonly options: { load?: () => unknown; save?: (state: PerformanceState, finished?: PerformanceTrace) => void; redact?: (text: string) => string; now?: () => number } = {}) {
     let loaded: PerformanceState | undefined;
     try { const candidate = options.load?.() as PerformanceState | undefined; if (candidate?.version === 1 && candidate.settings && typeof candidate.settings === 'object' && Array.isArray(candidate.traces)) loaded = candidate; } catch { /* 性能历史不可用时不阻断开发流程。 */ }
     this.state = loaded
@@ -98,9 +98,9 @@ export class PerformanceTelemetry {
     this.prune(); this.persist();
   }
   private now(): number { return this.options.now?.() ?? performance.now(); }
-  private persist(immediate = false): void {
+  private persist(immediate = false, finished?: PerformanceTrace): void {
     if (!this.options.save) return;
-    const save = () => { try { this.options.save?.(structuredClone(this.state)); } catch { /* 遥测存储失败不能导致原始任务失败。 */ } };
+    const save = () => { try { this.options.save?.(structuredClone(this.state), finished && structuredClone(finished)); } catch { /* 遥测存储失败不能导致原始任务失败。 */ } };
     if (immediate) { if (this.persistTimer) clearTimeout(this.persistTimer); this.persistTimer = undefined; save(); return; }
     if (!this.persistTimer) { this.persistTimer = setTimeout(() => { this.persistTimer = undefined; save(); }, 200); this.persistTimer.unref(); }
   }
@@ -216,7 +216,7 @@ export class PerformanceTelemetry {
     const started = this.clocks.get(trace.id);
     trace.status = status; trace.endedAt = new Date().toISOString(); if (started !== undefined) trace.totalDurationMs = Math.max(0, this.now() - started);
     for (const span of trace.spans) if (span.status === 'running') this.endSpan(span.id, status === 'completed' ? 'interrupted' : status);
-    this.clocks.delete(trace.id); for (const key of this.runtimeSpans.keys()) if (key.startsWith(`${trace.id}:`)) this.runtimeSpans.delete(key); this.prune(); this.persist(true);
+    this.clocks.delete(trace.id); for (const key of this.runtimeSpans.keys()) if (key.startsWith(`${trace.id}:`)) this.runtimeSpans.delete(key); this.prune(); this.persist(true, trace);
   }
   report(sessionId: string): PerformanceReport {
     const traces = this.state.traces.filter(item => item.sessionId === sessionId);

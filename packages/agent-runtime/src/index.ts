@@ -14,6 +14,7 @@ import { COMPUTER_TOOL, normalizeComputerToolInput, parseComputerAction } from '
 import { MAX_JIRA_IMAGE_BYTES, MAX_JIRA_IMAGES, MAX_JIRA_SESSION_IMAGE_BYTES, validateJiraImage, type JiraImageMimeType } from '../../jira-connector/src';
 import { buildRuntimeExecutionInstructions, RUNTIME_EXECUTION_RULES_VERSION } from './execution-instructions';
 import { ReadonlyToolConcurrency } from './readonly-tool-concurrency';
+import { normalizeRuntimeUsage, type RuntimeUsage } from '../../domain/src/usage';
 
 export type { AuthorizedDirectory, AuthorizedDirectoryPolicy } from './authorized-directory-broker';
 
@@ -27,6 +28,7 @@ export const CODEX_STREAM_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 export const CODEX_REQUEST_MAX_RETRIES = 0;
 export const CODEX_STREAM_MAX_RETRIES = 0;
 export interface RuntimeEvent {
+  usage?: import('../../domain/src/usage').RuntimeUsage;
   threadId?: string;
   type: AgentEvent['type'];
   text: string;
@@ -211,6 +213,7 @@ export class CodexRuntime {
   private readonly pending = new Map<string | number, Pending>();
   private readonly active = new Map<string, string>();
   private readonly turnErrors = new Map<string, { turnId: string; messages: Set<string> }>();
+  private readonly turnUsage = new Map<string, RuntimeUsage>();
   private readonly turnAbortControllers = new Map<string, AbortController>();
   private readonly terminalTurns = new Set<string>();
   private readonly sessions = new Set<string>();
@@ -631,6 +634,13 @@ export class CodexRuntime {
       this.turnErrors.set(threadId, { turnId: params.turn.id, messages: new Set() });
       this.setActive(threadId, params.turn.id);
       this.emit({ threadId, type: 'status', text: 'running' });
+    } else if (message.method === 'thread/tokenUsage/updated' && threadId) {
+      const last = params.tokenUsage?.last;
+      const usage = normalizeRuntimeUsage(last?.inputTokens, last?.outputTokens, last?.cachedInputTokens);
+      if (usage && typeof params.turnId === 'string') {
+        if (this.turnUsage.size >= 256) this.turnUsage.delete(this.turnUsage.keys().next().value!);
+        this.turnUsage.set(params.turnId, usage);
+      }
     } else if (message.method === 'turn/completed' && threadId) {
       if (typeof params.turn?.id === 'string') {
         this.terminalTurns.add(params.turn.id);
@@ -639,7 +649,9 @@ export class CodexRuntime {
       if (params.turn?.status === 'failed') this.reportTurnError(threadId, String(params.turn?.id ?? ''), params.turn.error?.message ?? '模型调用失败');
       this.clearActive(threadId);
       const status = params.turn?.status;
-      this.emit({ threadId, type: 'status', text: status === 'completed' ? 'completed' : status === 'interrupted' ? 'interrupted' : 'failed' });
+      const usage = this.turnUsage.get(params.turn?.id);
+      this.turnUsage.delete(params.turn?.id);
+      this.emit({ threadId, type: 'status', text: status === 'completed' ? 'completed' : status === 'interrupted' ? 'interrupted' : 'failed', ...(usage ? { usage } : {}) });
     } else if (message.method === 'error') {
       const text = params.error?.message ?? 'Runtime 执行异常';
       if (threadId) {

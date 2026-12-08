@@ -108,22 +108,22 @@ async function until(predicate: () => boolean | Promise<boolean>): Promise<void>
   }
 }
 
-test('启动先返回预热快照，用户忙时推迟，按选择顺序逐个检查且失败不阻断后续组件', async () => {
-  const item = await fixture({ delays: { jinggong: 60 }, errors: ['codex'] });
+test('启动先返回预热快照，用户忙时推迟，停用的默认 Runtime 不进入后台队列', async () => {
+  const item = await fixture({ delays: { codex: 60 }, errors: ['codex'] });
   try {
-    assert.equal(item.service.snapshot('jinggong').warmingUp, true);
+    assert.equal(item.service.snapshot('codex').warmingUp, true);
     assert.deepEqual(await item.events(), [], '快照读取不应启动或等待 Worker');
     item.setBusy(true);
     item.service.start('jinggong');
     await delay(75);
     assert.deepEqual(await item.events(), [], '工作繁忙时不启动后台组件检查');
     item.setBusy(false);
-    await until(() => item.published.length === 4);
+    await until(() => item.published.length === 2);
     const events = await item.events();
-    assert.deepEqual(events.filter(event => event.state === 'begin').map(event => event.kind), ['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp']);
+    assert.deepEqual(events.filter(event => event.state === 'begin').map(event => event.kind), ['codex', 'claude_agent_sdk']);
     assert.ok(events.filter(event => event.state === 'begin').every(event => event.active === 1), '后台预热只能单并发');
     assert.equal(item.service.snapshot('codex').available, false);
-    assert.equal(item.service.snapshot('grok_build_acp').compatible, true);
+    assert.equal(item.service.snapshot('claude_agent_sdk').compatible, true);
   } finally { await item.close(); }
 });
 

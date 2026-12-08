@@ -1,6 +1,6 @@
 {
   "name": "jinggong-agent",
-  "version": "0.9.9-20261205.153835",
+  "version": "0.9.9-20261208.140332x",
   "private": true,
   "description": "精工Agent Windows 桌面客户端",
   "author": "精工研发",
@@ -13,13 +13,14 @@
     "test": "tsx --test tests/*.test.ts",
     "test:runtime-contract": "tsx --test tests/runtime*.test.ts tests/task-governance.test.ts",
     "benchmark:context": "tsx scripts/context-benchmark.ts",
+    "eval": "tsx scripts/eval-run.mjs",
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "test:ui:grok": "node scripts/grok-ui-smoke.mjs",
     "runtime:probe": "node scripts/probes/runtime-probe.mjs",
     "runtime:build:jinggong": "node scripts/build-jinggong-runtime.mjs",
     "pack": "node scripts/stamp-build-version.mjs && npm run build && node scripts/stage-runtime.mjs && electron-builder --win --x64 --dir",
-    "dist": "node scripts/stamp-build-version.mjs && npm run build && node scripts/stage-runtime.mjs && electron-builder --win nsis --x64",
-    "release:win": "node scripts/stamp-build-version.mjs && npm run build && node scripts/stage-runtime.mjs && node scripts/release-win.mjs"
+    "dist": "node scripts/stamp-build-version.mjs && npm run build && node scripts/stage-runtime.mjs && electron-builder --win nsis --x64 && node scripts/release-manifest.mjs",
+    "release:win": "node scripts/stamp-build-version.mjs && npm run build && node scripts/stage-runtime.mjs && node scripts/release-win.mjs && node scripts/release-manifest.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.319",

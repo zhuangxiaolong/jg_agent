@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { normalizeRuntimeUsage, type RuntimeUsage } from '../../../../packages/domain/src/usage';
 
 export type QuickChatBackend = 'responses' | 'chat_completions' | 'messages';
 
@@ -16,6 +17,7 @@ export interface QuickChatRequest {
   messages: QuickChatMessage[];
   signal: AbortSignal;
   onDelta: (text: string) => void;
+  onUsage?: (usage: RuntimeUsage) => void;
   fetcher?: typeof fetch;
   systemPrompt?: string;
   referenceContext?: string;
@@ -185,9 +187,19 @@ async function readJsonResponse(response: Response, request: QuickChatRequest): 
   const text = await readBoundedText(response, MAX_RESPONSE_BYTES, request.signal);
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new Error('模型返回了无效 JSON'); }
+  collectUsage(value as Record<string, unknown> | null, request);
   const output = extractText(value, request.backend);
   if (output) request.onDelta(output);
   return output;
+}
+
+function collectUsage(value: Record<string, unknown> | null, request: QuickChatRequest): void {
+  const raw = (value?.usage ?? (value?.response as Record<string, unknown> | undefined)?.usage
+    ?? (value?.message as Record<string, unknown> | undefined)?.usage) as Record<string, unknown> | undefined;
+  const cached = (raw?.input_tokens_details ?? raw?.prompt_tokens_details) as Record<string, unknown> | undefined;
+  const usage = normalizeRuntimeUsage(raw?.input_tokens ?? raw?.prompt_tokens, raw?.output_tokens ?? raw?.completion_tokens,
+    cached?.cached_tokens ?? raw?.cache_read_input_tokens);
+  if (usage) request.onUsage?.(usage);
 }
 
 async function readEventStream(response: Response, request: QuickChatRequest): Promise<string> {
@@ -212,6 +224,7 @@ async function readEventStream(response: Response, request: QuickChatRequest): P
     if (data.trim() === '[DONE]') { completed = true; return; }
     let event: Record<string, unknown>;
     try { event = JSON.parse(data) as Record<string, unknown>; } catch { throw new Error('模型流式响应格式无效'); }
+    collectUsage(event, request);
     if (event.type === 'error' || event.type === 'response.failed' || event.type === 'response.incomplete') {
       throw new Error(streamFailureMessage(event));
     }

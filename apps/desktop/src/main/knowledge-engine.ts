@@ -1,17 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { CodeIndexSymbol, KnowledgeApi, KnowledgeDocument, KnowledgeIndexJob, KnowledgeSearchHit, KnowledgeSource, Project, ProjectKnowledgeItem } from '../../../../packages/domain/src';
-import { chunkKnowledgeText, scanCodeRepository, tokenizeKnowledge } from '../../../../packages/knowledge/src';
+import { chunkKnowledgeText, scanCodeRepository } from '../../../../packages/knowledge/src';
 import type { LocalStore } from '../../../../packages/storage/src';
 import type { GitConnector } from '../../../../packages/git-connector/src';
 import { detectProductSystem } from '../../../../packages/system-detection/src';
 import type { OperationManualLibrary } from './operation-manual-library';
-import type { ManualProductType } from '../../../../packages/operation-manuals/src';
+import type { DesktopContextEngine } from './context-engine-ipc';
 
 function hash(value: string): string { return createHash('sha256').update(value).digest('hex'); }
-function scoreText(text: string, terms: string[]): number { const haystack = text.toLowerCase(); return terms.reduce((score, term) => score + (haystack.includes(term) ? 1 : 0), 0); }
 
-export class KnowledgeEngine implements KnowledgeApi {
-  constructor(private readonly store: LocalStore, private readonly git: GitConnector, private readonly manuals: () => OperationManualLibrary | undefined) {}
+export class KnowledgeEngine implements Pick<KnowledgeApi, 'listSources' | 'search' | 'indexProject' | 'listProjectKnowledge' | 'saveProjectKnowledge'> {
+  constructor(private readonly store: LocalStore, private readonly git: GitConnector, private readonly manuals: () => OperationManualLibrary | undefined, private readonly context: DesktopContextEngine) {}
 
   async listSources(): Promise<KnowledgeSource[]> {
     const sources = this.store.listKnowledgeSources();
@@ -57,29 +56,13 @@ export class KnowledgeEngine implements KnowledgeApi {
   }
 
   async search(input: { query: string; system?: import('../../../../packages/domain/src').ProductSystem; projectId?: string; limit?: number }): Promise<{ hits: KnowledgeSearchHit[]; semanticSearchConfigured: boolean }> {
-    const terms = tokenizeKnowledge(input.query);
-    if (!terms.length) return { hits: [], semanticSearchConfigured: false };
-    const limit = Math.min(input.limit ?? 20, 100);
-    const hits: KnowledgeSearchHit[] = [];
-    const manualTypes: ManualProductType[] = input.system && ['MES5', 'MES6', 'WMS'].includes(input.system) ? [input.system as 'MES5' | 'MES6' | 'WMS'] : ['MES5', 'MES6', 'WMS', 'SRM', 'JMOM', 'PDA', 'COMMON'];
-    for (const hit of this.manuals()?.search(manualTypes, input.query, Math.min(input.limit ?? 20, 20)) ?? []) {
-      const system = ['MES5', 'MES6', 'WMS'].includes(hit.manual.productType) ? hit.manual.productType as 'MES5' | 'MES6' | 'WMS' : '通用';
-      hits.push({ id: `manual:${hit.manual.id}:${hit.chunk.id}`, sourceId: `manual:${hit.manual.id}`, title: hit.manual.name, text: hit.chunk.content, locator: hit.citation, score: hit.score, trust: 'user_confirmed', system, version: hit.manual.manualVersion ?? hit.manual.productVersion, reasons: ['产品操作手册关键词索引命中'] });
-    }
-    const documents = this.store.listKnowledgeDocuments();
-    const documentById = new Map(documents.map(document => [document.id, document]));
-    for (const chunk of this.store.listKnowledgeChunks({ projectId: input.projectId })) {
-      const document = documentById.get(chunk.documentId);
-      if (!document || input.system && document.system && document.system !== input.system) continue;
-      const score = scoreText(`${document.title} ${chunk.text}`, terms);
-      if (score > 0) hits.push({ id: chunk.id, sourceId: document.sourceId, documentId: document.id, title: document.title, text: chunk.text, locator: chunk.locator, score, trust: document.kind === 'code' ? 'untrusted_project_data' : 'user_confirmed', system: document.system, projectId: document.projectId, version: document.version, reasons: ['本地关键词索引命中'] });
-    }
-    for (const document of this.store.listDocuments().filter(item => item.enabled && (!input.system || item.system === input.system))) {
-      const score = scoreText(`${document.name} ${document.content}`, terms);
-      if (!score) continue;
-      hits.push({ id: `document:${document.id}`, sourceId: `document:${document.id}`, title: document.name, text: document.content.slice(0, 1600), locator: document.name, score, trust: 'user_confirmed', system: document.system, reasons: ['已导入资料关键词命中'] });
-    }
-    return { hits: hits.sort((left, right) => right.score - left.score || left.title.localeCompare(right.title)).slice(0, limit), semanticSearchConfigured: false };
+    const result = await this.context.query({ text: input.query, system: input.system, projectId: input.projectId, maxItems: input.limit });
+    return {
+      hits: result.hits.map(hit => ({ id: hit.id, sourceId: hit.sourceId ?? hit.id, title: hit.title, text: hit.snippet,
+        locator: hit.locator, score: hit.score, trust: hit.trust, reasons: hit.scoreReasons, system: hit.system,
+        projectId: hit.projectId, version: hit.version })),
+      semanticSearchConfigured: false,
+    };
   }
 
   listProjectKnowledge(projectId: string): Promise<ProjectKnowledgeItem[]> { return Promise.resolve(this.store.listProjectKnowledge(projectId)); }

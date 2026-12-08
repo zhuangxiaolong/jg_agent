@@ -26,6 +26,8 @@ function lastUserRequest(events: AgentEvent[]): string | undefined {
 export function DeliveryTaskWorkbench({ api, projects, sessions, statuses, onOpenSession, onCreateSession, onCreateProject }: DeliveryTaskWorkbenchProps) {
   const [requestsBySession, setRequestsBySession] = useState<Record<string, string>>({});
   const [contentWarning, setContentWarning] = useState('');
+  const [packBusy, setPackBusy] = useState(false);
+  const [packMessage, setPackMessage] = useState('');
   const latestSessions = useMemo(() => [...sessions].sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, 12), [sessions]);
   const contentSessionKey = latestSessions.map(session => session.id).join('|');
 
@@ -72,14 +74,33 @@ export function DeliveryTaskWorkbench({ api, projects, sessions, statuses, onOpe
     </button>;
   }
 
+  async function projectPack(id?: string) {
+    if (!api.delivery) return;
+    setPackBusy(true); setPackMessage('');
+    try {
+      if (id) {
+        const result = await api.delivery.exportProject(id);
+        if (result) setPackMessage('已保存交付项目包 ' + result.filePath + ' · SHA-256 ' + result.sha256);
+      } else {
+        const result = await api.delivery.previewProjectImport();
+        const labels: Record<string, string> = { tasks: '任务', milestones: '里程碑', issues: '问题与风险', meetings: '会议', documents: '资料', packages: '已成功交付包', verification: '验证记录' };
+        if (result) setPackMessage(result.projectName + ' · ' + result.exportedAt + ' · ' +
+          Object.entries(result.counts).map(([key, count]) => labels[key] + ' ' + count).join(' · '));
+      }
+    } catch (error) { setPackMessage(error instanceof Error ? error.message : String(error)); }
+    finally { setPackBusy(false); }
+  }
+
   return <div className="task-workbench delivery-workbench">
     <header className="task-workbench-header">
       <div><h1>交付任务工作台</h1><span>交付会话与任务进展</span></div>
       <div className="task-workbench-actions">
+        <button type="button" className="secondary-button" disabled={packBusy} onClick={() => void projectPack()}>预览交付项目包</button>
         <button type="button" className="secondary-button" onClick={onCreateProject}><Icon name="folder" />新建交付项目</button>
         <button type="button" className="primary-button" onClick={() => onCreateSession()}><Icon name="plus" />新建会话</button>
       </div>
     </header>
+    {packMessage && <p role="status">{packMessage}</p>}
 
     <section className="task-workbench-stats" aria-label="交付任务统计">
       <article><span>全部会话</span><strong>{summaries.total}</strong></article>
@@ -102,7 +123,7 @@ export function DeliveryTaskWorkbench({ api, projects, sessions, statuses, onOpe
           .filter((request): request is string => !!request)
           .slice(0, 2);
         return <article className="delivery-project-card" key={project.id}>
-          <header><div><h3>{project.name}</h3><span>{projectSessions.length} 个会话 · 处理中 {active} · 已完成 {completed}{attention ? ` · 需关注 ${attention}` : ''}</span></div><button type="button" className="secondary-button" onClick={() => onCreateSession(project.id)}><Icon name="plus" />新建会话</button></header>
+          <header><div><h3>{project.name}</h3><span>{projectSessions.length} 个会话 · 处理中 {active} · 已完成 {completed}{attention ? ` · 需关注 ${attention}` : ''}</span></div><button type="button" className="secondary-button" disabled={packBusy} onClick={() => void projectPack(project.id)}>导出项目包</button><button type="button" className="secondary-button" onClick={() => onCreateSession(project.id)}><Icon name="plus" />新建会话</button></header>
           {recentRequests.length ? <p className="delivery-project-summary">近期任务：{recentRequests.join('；')}</p> : <p className="delivery-project-summary task-workbench-muted">暂无可用任务内容摘要。</p>}
           {projectSessions.length ? <div className="delivery-session-list">{[...projectSessions].sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, 4).map(renderSession)}</div> : <p className="task-workbench-muted">该项目暂无交付会话。</p>}
         </article>;

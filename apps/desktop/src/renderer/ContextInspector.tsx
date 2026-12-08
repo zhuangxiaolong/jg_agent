@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { DesktopApi, ManagedDocument, Project, Session } from '../../../../packages/domain/src';
+import type { ContextRunResult, DesktopApi, ManagedDocument, Project, Session } from '../../../../packages/domain/src';
 import type { OperationManual } from '../../../../packages/operation-manuals/src';
 import { manualProductScope } from '../../../../packages/operation-manuals/src/product-scope';
 import type { PerformanceReport } from '../../../../packages/performance/src/types';
@@ -33,6 +33,7 @@ type IndexStatus = Awaited<ReturnType<NonNullable<DesktopApi['performance']>['in
 
 export function ContextInspector({ api, session, project, provider, running, runtimeName, reasoning, backend, documents, dataDirectory, gitVersion, engine, onManage }: Props) {
   const [report, setReport] = useState<PerformanceReport>();
+  const [retrieval, setRetrieval] = useState<ContextRunResult | null>(null);
   const [reportError, setReportError] = useState(false);
   const [index, setIndex] = useState<IndexStatus>();
   const [manuals, setManuals] = useState<OperationManual[]>();
@@ -45,16 +46,19 @@ export function ContextInspector({ api, session, project, provider, running, run
     if (!service) return;
     let active = true, pending = false;
     let timer: number;
+    setRetrieval(null);
     async function refresh() {
       if (!service || pending || !active || document.hidden) return;
       pending = true;
-      const [result, indexed] = await Promise.allSettled([
+      const [result, indexed, context] = await Promise.allSettled([
         service.report(session.id), bound ? service.indexStatus(session.id) : Promise.resolve(undefined),
+        api.context?.latest(session.id) ?? Promise.resolve(null),
       ]);
       if (!active) return;
       setReport(result.status === 'fulfilled' ? result.value : undefined);
       setReportError(result.status === 'rejected');
       setIndex(indexed.status === 'fulfilled' ? indexed.value : { status: '无法读取索引状态', fileCount: 0 });
+      setRetrieval(context.status === 'fulfilled' ? context.value : null);
       pending = false;
       timer = window.setTimeout(refresh, running ? 2000 : 5000);
     }
@@ -99,6 +103,22 @@ export function ContextInspector({ api, session, project, provider, running, run
       </dl></section>
     </div>
     <h2>上下文快照</h2>
+    {retrieval && <section className="ci-card" aria-label="本轮来源检索">
+      <h3>本轮来源检索</h3>
+      <p>{retrieval.text}</p>
+      <p>耗时 {Math.round(retrieval.result.stats.elapsedMs)} ms · 扫描 {retrieval.result.stats.scanned} 条 · 返回 {retrieval.result.stats.returned} 条</p>
+      {retrieval.citation && <p>引用覆盖率 {Math.round(retrieval.citation.coverage * 100)}%</p>}
+      {!retrieval.result.hits.length && <p>未检索到相关来源</p>}
+      {retrieval.result.hits.map(hit => <details key={hit.id}>
+        <summary>{hit.title} · {hit.score.toFixed(2)} · {hit.trust}</summary>
+        {hit.locators.map(locator => <p key={locator}>{locator}</p>)}
+        <p>{hit.scoreReasons.join('、')}</p>
+        <p>{hit.snippet}</p>
+      </details>)}
+      {!!retrieval.result.excluded.length && <details><summary>排除原因（{retrieval.result.excluded.length} 项）</summary>
+        <ul>{retrieval.result.excluded.map((item, index) => <li key={index}>{item.kind} · {item.title} · {item.reason}</li>)}</ul>
+      </details>}
+    </section>}
     {!api.performance ? <p className="ci-card">当前构建未提供上下文采集接口。</p>
       : reportError ? <p className="ci-card ci-warning" role="alert">读取上下文快照失败，稍后自动重试。</p>
       : report ? <ContextSnapshot session={session} report={report} running={running} />

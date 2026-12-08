@@ -8,6 +8,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { DiagnosticAnalysisPreview, DiagnosticCase, DiagnosticCaseDetails, DiagnosticOverview } from '../packages/domain/src/diagnostics';
 import { LocalStore } from '../packages/storage/src';
 import { registerDiagnosticsIpc } from '../apps/desktop/src/main/diagnostics-ipc';
+import { DesktopContextEngine } from '../apps/desktop/src/main/context-engine-ipc';
 import type { SettingsService } from '../apps/desktop/src/main/settings';
 
 async function fixture() {
@@ -21,7 +22,7 @@ async function fixture() {
   } as unknown as SettingsService;
   const handle = (channel: string, fn: (...args: any[]) => any) => handlers.set(channel, fn);
   registerDiagnosticsIpc({
-    handle, store, dataRoot: root, settings, manuals: () => undefined, manualEnabled: () => false,
+    handle, store, dataRoot: root, settings, context: new DesktopContextEngine(store, () => false), manualEnabled: () => false,
     runtime: () => { runtimeCalls += 1; return { runtimeKind: 'codex', model: 'test-model', baseUrl: 'https://test.invalid', apiKey: 'main-process-fixture' }; },
     secrets: () => [], selectEvidence: async () => [], selectSave: async () => undefined,
   });
