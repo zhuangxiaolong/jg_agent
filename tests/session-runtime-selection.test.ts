@@ -14,8 +14,8 @@ test('Claude 模型默认选择 Claude Agent SDK Runtime', () => {
   assert.equal(runtimeForSelectedModel('model-42', 'Claude 3.7 Sonnet'), 'claude_agent_sdk');
 });
 
-test('其他模型不覆盖手动选择的 Runtime', () => {
-  assert.equal(runtimeForSelectedModel('deepseek-v3'), undefined);
-  assert.equal(runtimeForSelectedModel('chatgpt-compatible-model'), undefined);
-  assert.equal(runtimeForSelectedModel('o3-mini'), undefined);
+test('非 Claude 模型默认选择 Codex Runtime', () => {
+  assert.equal(runtimeForSelectedModel('deepseek-v3'), 'codex');
+  assert.equal(runtimeForSelectedModel('chatgpt-compatible-model'), 'codex');
+  assert.equal(runtimeForSelectedModel('o3-mini'), 'codex');
 });

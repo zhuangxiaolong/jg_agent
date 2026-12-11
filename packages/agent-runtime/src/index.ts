@@ -23,10 +23,12 @@ export const RUNTIME_CAPABILITIES_VERSION = 10;
 // Codex 内部的模型 SSE 可能在命令执行、数据库操作或网络抖动期间长时间没有增量。
 // 这里不设置短任务时限；24 小时只作为协议层的最长空闲保护，避免断线后无限挂起。
 export const CODEX_STREAM_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-// 模型网关可能返回很长的 Retry-After；自动退避会让用户看不到进展地等待数十分钟。
-// 与独立 CLI 一致，由用户在明确的失败提示后决定何时继续。
-export const CODEX_REQUEST_MAX_RETRIES = 0;
-export const CODEX_STREAM_MAX_RETRIES = 0;
+// HTTP 错误也由原生 Responses 重试处理。统一预算，避免 HTTP 重试与流重试叠加。
+export const CODEX_MODEL_RETRY_OVERRIDES = {
+  'model_providers.jinggong.request_max_retries': 0,
+  'model_providers.jinggong.stream_max_retries': 10,
+  'features.unbounded_connection_retries': false,
+} as const;
 export interface RuntimeEvent {
   usage?: import('../../domain/src/usage').RuntimeUsage;
   threadId?: string;
@@ -315,8 +317,7 @@ export class CodexRuntime {
       'model_providers.jinggong.requires_openai_auth': false,
       'model_providers.jinggong.wire_api': 'responses',
       'model_providers.jinggong.supports_websockets': false,
-      'model_providers.jinggong.request_max_retries': CODEX_REQUEST_MAX_RETRIES,
-      'model_providers.jinggong.stream_max_retries': CODEX_STREAM_MAX_RETRIES,
+      ...CODEX_MODEL_RETRY_OVERRIDES,
       'model_providers.jinggong.stream_idle_timeout_ms': CODEX_STREAM_IDLE_TIMEOUT_MS,
       ...runtimeConfigOverrides(this.options),
     };
@@ -654,7 +655,9 @@ export class CodexRuntime {
       this.emit({ threadId, type: 'status', text: status === 'completed' ? 'completed' : status === 'interrupted' ? 'interrupted' : 'failed', ...(usage ? { usage } : {}) });
     } else if (message.method === 'error') {
       const text = params.error?.message ?? 'Runtime 执行异常';
-      if (threadId) {
+      if (params.willRetry === true) {
+        this.emit({ threadId, type: 'tool', text: `模型连接暂时中断，正在自动重试：${text}` });
+      } else if (threadId) {
         const turnId = typeof params.turnId === 'string' ? params.turnId : this.active.get(threadId) ?? this.turnErrors.get(threadId)?.turnId ?? '';
         this.reportTurnError(threadId, turnId, text);
       } else this.emit({ type: 'error', text });

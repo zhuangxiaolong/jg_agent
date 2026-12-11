@@ -1,5 +1,7 @@
-import type { AgentEvent, RuntimeKind, Session } from '../../../../packages/domain/src';
+import type { AgentEvent, ReasoningEffort, RuntimeKind, Session } from '../../../../packages/domain/src';
 import { sessionDisplayTitle } from '../../../../packages/domain/src/session-title';
+
+export const reasoningLabels: Record<ReasoningEffort, string> = { none: '无', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高' };
 
 export function sessionDisplayName(session: Pick<Session, 'title' | 'alias' | 'jiraIssue' | 'titleSource'>): string {
   return sessionDisplayTitle(session);

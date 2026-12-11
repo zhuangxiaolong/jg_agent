@@ -2616,7 +2616,10 @@ export class LocalStore {
     return detail && (!queried || detail.issue.fetchedAt >= queried.fetchedAt) ? detail.issue : queried;
   }
 
-  listDocuments(): ManagedDocument[] { return this.rows<ManagedDocument>('SELECT value FROM documents ORDER BY created_at DESC, rowid DESC'); }
+  listDocuments(kind?: ManagedDocument['kind']): ManagedDocument[] {
+    return kind ? this.rows('SELECT value FROM documents WHERE kind = ? ORDER BY created_at DESC, rowid DESC', [kind])
+      : this.rows('SELECT value FROM documents ORDER BY created_at DESC, rowid DESC');
+  }
 
   saveDocument(document: ManagedDocument): void {
     assertDocumentTextSize(document.content, document.kind);

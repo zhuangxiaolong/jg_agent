@@ -1,4 +1,4 @@
-import type { RuntimeKind, SessionStatus } from './index';
+import type { ReasoningEffort, RuntimeKind, SessionStatus } from './index';
 
 export const deliveryScheduleRuntimes = ['claude_agent_sdk', 'codex'] as const;
 export type DeliveryScheduleRuntime = typeof deliveryScheduleRuntimes[number];
@@ -16,6 +16,9 @@ export interface DeliveryScheduleInput {
   name: string;
   prompt: string;
   deliveryProjectId?: string;
+  providerId?: string;
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
   runtimeKind: DeliveryScheduleRuntime;
   schedule: DeliveryScheduleTime;
 }

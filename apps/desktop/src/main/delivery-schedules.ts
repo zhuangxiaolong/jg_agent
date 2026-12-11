@@ -1,23 +1,37 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Session } from '../../../../packages/domain/src';
+import type { ProviderProfile, RuntimeKind, Session } from '../../../../packages/domain/src';
 import type { DeliverySchedule, DeliveryScheduleTime, DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
 import { deliveryScheduleRuntimes, isDeliveryScheduleRuntime } from '../../../../packages/domain/src/delivery-schedules';
+import { isGrokModel } from '../../../../packages/domain/src/runtime-compatibility';
 import type { LocalStore } from '../../../../packages/storage/src';
-import { idSchema, promptSchema, sessionAliasSchema } from './security';
+import { idSchema, modelSchema, profileIdSchema, promptSchema, reasoningEffortSchema, sessionAliasSchema } from './security';
 
 const timeSchema = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, '请输入有效的执行时间');
 const inputSchema = z.object({
   name: sessionAliasSchema.refine(value => !!value, '请输入任务名称'),
   prompt: promptSchema,
   deliveryProjectId: idSchema.optional(),
+  providerId: profileIdSchema.optional(),
+  model: modelSchema.optional(),
+  reasoningEffort: reasoningEffortSchema.optional(),
   runtimeKind: z.enum(deliveryScheduleRuntimes, '请选择 Claude Runtime 或 Codex Runtime'),
   schedule: z.discriminatedUnion('frequency', [
     z.object({ frequency: z.literal('once'), dateTime: z.string().regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/, '请选择执行日期和时间') }).strict(),
     z.object({ frequency: z.literal('daily'), time: timeSchema }).strict(),
     z.object({ frequency: z.literal('weekly'), time: timeSchema, weekday: z.number().int().min(0).max(6) }).strict(),
   ]),
-}).strict();
+}).strict().refine(input => !input.model || !!input.providerId, '指定模型前请选择中转站');
+
+export function resolveDeliveryScheduleProvider(profiles: ProviderProfile[], providerId: string, runtimeKind: RuntimeKind, model?: string): ProviderProfile {
+  const provider = profiles.find(item => item.id === providerId);
+  if (!provider) throw new Error('定时任务指定的中转站已删除，请重新选择');
+  if (!provider.hasKey) throw new Error('请为定时任务指定的中转站配置 API Key');
+  const models = runtimeKind === 'claude_agent_sdk' ? provider.models.filter(id => !isGrokModel(provider, id)) : provider.models;
+  if (model && !models.includes(model)) throw new Error('定时任务指定的模型已停用、移除或与运行引擎不兼容，请重新选择');
+  if (!models.length) throw new Error('定时任务指定的中转站没有与运行引擎兼容的已启用模型');
+  return { ...provider, models: model ? [model] : models };
+}
 
 export function nextDeliveryRun(schedule: DeliveryScheduleTime, now: Date): string | undefined {
   if (schedule.frequency === 'once') {
@@ -44,6 +58,7 @@ function scheduledDeliveryPrompt(prompt: string): string {
 
 interface Dependencies {
   store: Pick<LocalStore, 'listDeliverySchedules' | 'saveDeliverySchedules' | 'listDeliveryTaskProjects' | 'getSession'>;
+  providers: () => ProviderProfile[];
   handle: (channel: string, fn: (...args: any[]) => unknown) => void;
   createSession: (task: DeliverySchedule) => Promise<Session>;
   sendTurn: (sessionId: string, prompt: string) => Promise<unknown>;
@@ -123,6 +138,7 @@ export class DeliverySchedules {
     const existing = idValue === undefined ? undefined : this.get(idValue);
     this.deps.assertCleanText(input.name);
     this.deps.assertCleanText(input.prompt);
+    if (input.providerId) resolveDeliveryScheduleProvider(this.deps.providers(), input.providerId, input.runtimeKind, input.model);
     if (input.deliveryProjectId && !this.deps.store.listDeliveryTaskProjects().some(item => item.id === input.deliveryProjectId)) {
       throw new Error('交付项目不存在');
     }
@@ -131,7 +147,7 @@ export class DeliverySchedules {
     if (scheduleChanged && !upcoming) throw new Error('请选择有效且尚未到达的执行时间');
     const enabled = existing ? existing.enabled && isDeliveryScheduleRuntime(existing.runtimeKind) : true;
     this.update({
-      ...existing, ...input, id: existing?.id ?? randomUUID(), enabled, deliveryProjectId: input.deliveryProjectId,
+      ...input, id: existing?.id ?? randomUUID(), enabled, lastRun: existing?.lastRun,
       nextRunAt: enabled ? upcoming : undefined,
     });
   }

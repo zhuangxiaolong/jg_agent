@@ -36,9 +36,9 @@
 }
 .inspector-resize-handle {
   top: 0;
-  left: -6px;
+  left: 0;
   bottom: 0;
-  width: 12px;
+  width: 8px;
   cursor: col-resize;
 }
 .activity-resize-handle {
@@ -55,8 +55,8 @@
   background: currentColor;
   opacity: .65;
 }
-.sidebar-resize-handle::after,
-.inspector-resize-handle::after { top: 50%; left: 5px; width: 3px; height: 48px; transform: translateY(-50%); background: var(--muted); }
+.sidebar-resize-handle::after { top: 50%; left: 5px; width: 3px; height: 48px; transform: translateY(-50%); background: var(--muted); }
+.inspector-resize-handle::after { top: 50%; left: 2px; width: 3px; height: 48px; transform: translateY(-50%); background: var(--muted); }
 .activity-resize-handle::after,
 .composer-resize-handle::after { top: 5px; left: 50%; width: 52px; height: 3px; transform: translateX(-50%); background: var(--muted); }
 .dock-layout .composer-container { position: relative; padding: 12px 10px 8px; }

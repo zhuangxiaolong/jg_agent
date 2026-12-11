@@ -524,9 +524,17 @@ export class GitConnector {
     const branch = `refs/heads/${current.branch}`;
     const head = (await this.run(workspace, ['rev-parse', '--verify', branch])).text.trim();
     const remoteHead = (await this.run(workspace, [...transport, 'ls-remote', '--heads', url, branch])).text.split(/\s/)[0];
-    if (!/^[a-f0-9]{40,64}$/.test(remoteHead)) throw new Error('远程尚无同名分支，无法核验本会话推送范围，请先配置项目分支');
     let outgoing: string[];
-    try { outgoing = (await this.run(workspace, ['rev-list', `${remoteHead}..${head}`])).text.trim().split(/\r?\n/).filter(Boolean); }
+    try {
+      if (/^[a-f0-9]{40,64}$/.test(remoteHead)) {
+        outgoing = (await this.run(workspace, ['rev-list', `${remoteHead}..${head}`])).text.trim().split(/\r?\n/).filter(Boolean);
+      } else {
+        const firstSessionCommit = commits.find(hash => /^[a-f0-9]{40,64}$/.test(hash));
+        if (!firstSessionCommit) throw new Error('会话没有可核验的提交记录');
+        const base = (await this.run(workspace, ['rev-parse', '--verify', `${firstSessionCommit}^`])).text.trim();
+        outgoing = (await this.run(workspace, ['rev-list', `${base}..${head}`])).text.trim().split(/\r?\n/).filter(Boolean);
+      }
+    }
     catch { throw new Error('远程分支已变化，请先获取远程更新再核验会话提交'); }
     if (!outgoing.length) throw new Error('本会话没有需要推送的提交');
     if (outgoing.some(hash => !commits.includes(hash))) throw new Error('待推送提交包含其他会话或外部提交，已停止推送；请先核对项目提交历史');
@@ -626,6 +634,9 @@ export class GitConnector {
 
   private async repositoryState(workspace: string): Promise<GitState> {
     const branch = (await this.run(workspace, ['branch', '--show-current'])).text.trim() || '(detached)';
+    const upstream = branch === '(detached)'
+      ? undefined
+      : (await this.run(workspace, ['for-each-ref', '--format=%(upstream:short)', `refs/heads/${branch}`])).text.trim() || undefined;
     const raw = (await this.run(workspace, ['log', '-50', '--format=%H%x00%h%x00%an%x00%aI%x00%s%x00'])).text;
     const fields = raw.split('\0');
     const commits: GitState['commits'] = [];
@@ -635,7 +646,7 @@ export class GitConnector {
     }
     const remotes = (await this.run(workspace, ['remote'])).text.split(/\r?\n/).filter(Boolean);
     const dirty = Boolean((await this.run(workspace, [...await this.filterOverrides(workspace), 'status', '--porcelain=v1', '-z', '--untracked-files=all'])).text);
-    return { branch, commits, remotes, dirty };
+    return { branch, upstream, commits, remotes, dirty };
   }
 
   private async projectRepository(project: Project): Promise<Project> {
@@ -856,7 +867,7 @@ export class GitConnector {
   private async validateCommitPath(workspace: string, file: string): Promise<void> {
     if (!file || isAbsolute(file) || /[:\x00-\x1f]/.test(file)) throw new Error('提交文件路径无效');
     const segments = file.split(/[\\/]/);
-    if (segments.some((part) => !part || part === '.' || part === '..' || /^\.(?:git|codex|ssh|aws|azure)(?:$|[.])|^\.env(?:\.|$)|^(?:\.npmrc|\.pypirc|web\.config|appsettings(?:\..*)?\.json)$|(?:^|[._-])(?:secrets?|credentials?|passwords?|tokens?)(?:[._-]|$)|\.(?:pem|pfx|p12|key|keystore|jks|kdbx)$/i.test(part))) throw new Error('提交包含敏感文件或元数据路径，已拒绝');
+    if (segments.some((part) => !part || part === '.' || part === '..')) throw new Error('提交文件路径无效');
     let current = workspace;
     for (const part of segments) {
       current = resolve(current, part);

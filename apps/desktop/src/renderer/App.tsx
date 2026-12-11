@@ -18,7 +18,7 @@ import { DiffPreview } from './DiffPreview';
 import { JiraPanel } from './JiraPanel';
 import { jiraTaskPrompt } from './JiraIssueDetails';
 import { RequirementAdmissionPanel } from './RequirementAdmissionPanel';
-import { compactAgentEvent, engineText, engineVersion, hidesRuntimeToolEvents, sessionDisplayName, toolPlatformText } from './branding';
+import { compactAgentEvent, engineText, engineVersion, hidesRuntimeToolEvents, reasoningLabels, sessionDisplayName, toolPlatformText } from './branding';
 import { isSessionRunActive } from './session-run-state';
 import { isJiraSessionCreating } from './jira-create-state';
 import { ProjectRow } from './ProjectRow';
@@ -47,7 +47,6 @@ import './runtime-approval.css';
 
 
 const statusLabels: Record<SessionStatus, string> = { idle: '就绪', running: '运行中', 'waiting-approval': '等待审批', completed: '已完成', failed: '失败', interrupted: '已中断' };
-const reasoningLabels: Record<ReasoningEffort, string> = { none: '无', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高' };
 const defaultUserProfile: UserProfile = { name: '您', avatar: 'preset-green', profession: '' };
 const defaultLayout: LayoutPreferences = { leftVisible: true, rightVisible: true, bottomVisible: false, leftWidth: 220, rightWidth: 420, bottomHeight: 180 };
 type ResizeKind = 'left' | 'right' | 'bottom' | 'composer' | 'standalone';
@@ -1481,7 +1480,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
       {(error || notice) && <div className={`banner ${error ? 'error' : 'notice'}`} role={error ? 'alert' : 'status'}><Icon name={error ? 'alert' : 'check'} /><span>{error || notice}</span>{updateAvailableVersion && !updateDownloadedVersion && <button className="secondary-button update-restart" onClick={() => { void api.downloadUpdate().then(status => { if (status.state === 'error') setError(status.message ?? '更新下载失败'); }).catch(reason => setError(message(reason))); }}>下载更新</button>}{updateDownloadedVersion && notice.includes('更新已下载') && <button className="secondary-button update-restart" onClick={() => { void restartToUpdate(); }}>重启并更新</button>}<button className="icon-button" aria-label="关闭提示" onClick={() => { setError(''); setNotice(''); setUpdateAvailableVersion(''); }}><Icon name="close" /></button></div>}
       <div className={`workspace-body ${browserOpen ? 'with-browser' : ''} ${inspector === 'git' ? 'with-git-inspector' : ''} ${inspector === 'jira' ? 'with-jira-inspector' : ''}`}>
         <main id="agent-conversation" className="conversation" tabIndex={-1} aria-label="Agent 会话" style={conversationStyle}>
-          {showSchedules && data ? <DeliverySchedulesPage api={api} projects={data.deliveryProjects ?? []} defaultRuntime={runtimeForSelectedModel(defaultProvider?.models.find(model => model.enabled)?.id ?? '') ?? data.sessions[0]?.runtimeKind ?? 'claude_agent_sdk'} onOpenSession={openScheduledSession} /> : session ? <>
+          {showSchedules && data ? <DeliverySchedulesPage api={api} projects={data.deliveryProjects ?? []} settings={data.settings} defaultRuntime={runtimeForSelectedModel(defaultProvider?.models.find(model => model.enabled)?.id ?? '') ?? data.sessions[0]?.runtimeKind ?? 'claude_agent_sdk'} onOpenSession={openScheduledSession} /> : session ? <>
 
             {mode === 'development' && requiresRequirementAdmission(session.jiraIssue) && <RequirementAdmissionPanel admission={session.requirementAdmission} historyHint={session.imported ? '导入会话无准入快照；不会补造历史结论' : '历史任务/尚未执行需求检查'} onRefresh={() => refreshRequirementAdmission()} refreshing={requirementBusy} disabled={running || !!busy || requirementBusy} resolveAvailable={session.requirementAdmission?.status !== 'stale' && session.requirementAdmission?.status !== 'error'} onResolve={(itemId, action, valueText, reason) => resolveRequirementItem(itemId, action, valueText, reason)} />}
             <RunRecoveryPanel api={api} session={session} disabled={running || !!busy} onError={reason => setError(message(reason))} />
@@ -1502,7 +1501,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
                      {canCopy && <button type="button" className="icon-button message-copy-button" aria-label={copied ? '已复制 Markdown 回复' : '复制 Markdown 回复'} title={copied ? '已复制 Markdown' : '复制 Markdown'} onClick={() => void copyMessageMarkdown(row.text, row.id)}><Icon name={copied ? 'check' : 'copy'} /></button>}
                    </div>
                    <div className="message-text">{row.type === 'user' ? session?.jiraIssue ? <MarkdownContent text={displayUserMessageText(row.text)} jiraIssue={session.jiraIssue} sessionId={sessionId} onFilePath={openMessageFile} onFileContextMenu={showMessageFileContextMenu} /> : displayUserMessageText(row.text) : <MarkdownContent text={row.type === 'error' ? engineText(row.text) : row.text} onFilePath={openMessageFile} onFileContextMenu={showMessageFileContextMenu} />}</div>
-                   {row.citations && <details className="message-citations">
+                   {row.citations && (row.citations.refs.length > 0 || row.citations.report.unknownRefs.length > 0) && <details className="message-citations">
                      <summary>来源引用（{row.citations.refs.length} 条） · 覆盖率 {Math.round(row.citations.report.coverage * 100)}%</summary>
                      {row.citations.refs.map(ref => <details key={ref.id}><summary>{ref.title}</summary><p>{ref.locator} · {ref.trust}{ref.version ? ' · ' + ref.version : ''}</p></details>)}
                      {!!row.citations.report.unverifiedParagraphs.length && <p>未验证段落 · {row.citations.report.unverifiedParagraphs.join('、')}</p>}

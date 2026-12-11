@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Session } from '../packages/domain/src';
 import type { DeliverySchedule, DeliveryScheduleView } from '../packages/domain/src/delivery-schedules';
-import { DeliverySchedules, nextDeliveryRun } from '../apps/desktop/src/main/delivery-schedules';
+import { DeliverySchedules, nextDeliveryRun, resolveDeliveryScheduleProvider } from '../apps/desktop/src/main/delivery-schedules';
 
 test('按本机日历计算下一次执行，拒绝无效的一次性日期', () => {
   const now = new Date(2026, 11, 2, 9, 0);
@@ -20,8 +20,12 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
   let createdSessionId = '';
   let finish: (() => void) | undefined;
   const dispatched: string[] = [];
+  const providerId = 'legacy-default';
+  const model = 'claude-sonnet';
+  const profiles = [{ id: providerId, name: '测试中转站', baseUrl: 'https://relay.example.invalid/v1', hasKey: true, models: ['grok-4', 'claude-sonnet'] }];
   const scheduler = new DeliverySchedules({
     handle: (channel, fn) => handlers.set(channel, fn),
+    providers: () => profiles,
     store: {
       listDeliverySchedules: () => structuredClone(tasks),
       saveDeliverySchedules: next => { tasks = structuredClone(next); },
@@ -29,6 +33,9 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
       getSession: id => session?.id === id ? session : undefined,
     },
     createSession: async task => {
+      assert.equal(task.providerId, providerId);
+      assert.equal(task.model, model);
+      assert.equal(task.reasoningEffort, 'high');
       assert.equal(tasks[0].enabled, false);
       assert.equal(tasks[0].nextRunAt, undefined);
       session = { id: 'session-1', workMode: 'delivery', title: task.name, status: 'idle', workspacePath: '', model: '', createdAt: new Date().toISOString() };
@@ -52,10 +59,19 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     tasks.push(legacy);
     assert.throws(() => handlers.get('delivery-schedule:save')!({ name: legacy.name, prompt: legacy.prompt, runtimeKind: 'jinggong', schedule: legacy.schedule }), /Claude Runtime 或 Codex Runtime/);
     assert.throws(() => handlers.get('delivery-schedule:run')!(legacyId), /受支持的运行引擎/);
-    handlers.get('delivery-schedule:save')!({
-      name: '到点执行', prompt: '汇总交付进展', runtimeKind: 'codex',
+    assert.throws(() => handlers.get('delivery-schedule:save')!({
+      name: legacy.name, prompt: legacy.prompt, runtimeKind: 'codex', schedule: legacy.schedule, providerId: legacyId,
+    }), /中转站已删除/);
+    assert.deepEqual(resolveDeliveryScheduleProvider(profiles, providerId, 'claude_agent_sdk').models, [model]);
+    assert.deepEqual(resolveDeliveryScheduleProvider(profiles, providerId, 'codex', model).models, [model]);
+    const input = {
+      name: '到点执行', prompt: '汇总交付进展', runtimeKind: 'codex', providerId, model, reasoningEffort: 'high',
       schedule: { frequency: 'once', dateTime: '2026-12-02T09:00' },
-    });
+    };
+    assert.throws(() => handlers.get('delivery-schedule:save')!({ ...input, providerId: undefined }), /指定模型前请选择中转站/);
+    assert.throws(() => handlers.get('delivery-schedule:save')!({ ...input, model: 'removed-model' }), /指定的模型已停用/);
+    assert.throws(() => handlers.get('delivery-schedule:save')!({ ...input, runtimeKind: 'claude_agent_sdk', model: 'grok-4' }), /与运行引擎不兼容/);
+    handlers.get('delivery-schedule:save')!(input);
     scheduler.start();
     const legacyView = (handlers.get('delivery-schedule:list')!() as DeliveryScheduleView[]).find(task => task.id === legacyId);
     assert.equal(legacyView?.enabled, false);
@@ -79,6 +95,14 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     const [result] = handlers.get('delivery-schedule:list')!() as DeliveryScheduleView[];
     assert.equal(result.runStatus, 'completed');
     assert.equal(result.resultSessionId, createdSessionId);
+    assert.equal(result.providerId, providerId);
+    assert.equal(result.model, model);
+    assert.equal(result.reasoningEffort, 'high');
+    const { name, prompt, schedule } = result;
+    handlers.get('delivery-schedule:save')!({ name, prompt, schedule, runtimeKind: 'codex' }, result.id);
+    assert.equal(tasks[0].providerId, undefined);
+    assert.equal(tasks[0].model, undefined);
+    assert.equal(tasks[0].reasoningEffort, undefined);
 
     handlers.get('delivery-schedule:save')!({ name: legacy.name, prompt: legacy.prompt, runtimeKind: 'claude_agent_sdk', schedule: legacy.schedule }, legacyId);
     assert.equal(tasks[1].enabled, false);

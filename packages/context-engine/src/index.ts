@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { stableTaskJson } from '../../agent-orchestrator/src';
 import type { ContextHit, ContextQuery, ContextResult } from '../../domain/src/context';
+import type { WorkMode } from '../../domain/src';
 import type { SourceKind, SourceRef } from '../../domain/src/evidence';
 
 export type ContextCandidate = Omit<ContextHit, 'id' | 'ref' | 'score' | 'scoreReasons' | 'locators'> & {
@@ -9,9 +10,10 @@ export type ContextCandidate = Omit<ContextHit, 'id' | 'ref' | 'score' | 'scoreR
   symbol?: string;
   fileKey?: string;
 };
+export type ContextSearchQuery = ContextQuery & { workMode?: WorkMode };
 export interface ContextAdapter {
   kinds: SourceKind[];
-  search(query: ContextQuery, terms: string[], signal: AbortSignal): Promise<ContextCandidate[]>;
+  search(query: ContextSearchQuery, terms: string[], signal: AbortSignal): Promise<ContextCandidate[]>;
 }
 interface Related { fromId: string; toId: string }
 const weights: Record<SourceRef['trust'], number> = { system: 0.30, user_confirmed: 0.25, untrusted_project_data: 0.05, inferred: 0 };
@@ -91,7 +93,7 @@ function rank(candidates: ContextCandidate[], query: ContextQuery, terms: string
   return { hits: [...dedup.values()], excluded };
 }
 
-async function searchAdapter(adapter: ContextAdapter, input: ContextQuery, terms: string[]): Promise<ContextCandidate[]> {
+async function searchAdapter(adapter: ContextAdapter, input: ContextSearchQuery, terms: string[]): Promise<ContextCandidate[]> {
   const controller = new AbortController();
   const started = performance.now();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -110,7 +112,7 @@ export class ContextEngine {
   private revision = '';
   constructor(private readonly adapters: ContextAdapter[], private readonly changes: () => string, private readonly relations: () => Related[] = () => []) {}
 
-  async query(input: ContextQuery): Promise<ContextResult> {
+  async query(input: ContextSearchQuery): Promise<ContextResult> {
     const started = performance.now();
     const now = new Date();
     const day = now.toISOString().slice(0, 10);

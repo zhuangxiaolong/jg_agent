@@ -54,7 +54,7 @@ export function localContextAdapters(store: LocalStore, scan: (text: string) => 
   let dictionaryKey = '';
   let broker: DictionaryBroker | undefined;
   const dictionary = adapter(['business_dictionary'], async (query, terms, signal) => {
-    const documents = store.listDocuments().filter(item => item.enabled && item.kind === 'dictionary');
+    const documents = store.listDocuments('dictionary').filter(item => item.enabled);
     const revision = taskContentHash(documents.map(item => [item.id, item.digest, item.name, item.system]));
     if (!broker || revision !== dictionaryKey) { dictionaryKey = revision; broker = new DictionaryBroker(documents); }
     const byId = new Map(documents.map(item => [item.id, item]));
@@ -91,7 +91,8 @@ export function localContextAdapters(store: LocalStore, scan: (text: string) => 
     .map(item => ({ key: item.id, kind: 'project_knowledge', sourceId: item.id, title: item.title, snippet: excerpt(item.content, terms),
       locator: '项目知识 ' + item.id + ' · ' + item.title, projectId: item.projectId, contentHash: taskContentHash(item.content),
       trust: 'user_confirmed', updatedAt: item.updatedAt })) : [];
-    const managed: ContextCandidate[] = store.listDocuments().filter(item => item.enabled && item.kind === 'requirement' && matches(item.name + '\n' + item.content, terms))
+    if (query.workMode === 'delivery') return local;
+    const managed: ContextCandidate[] = store.listDocuments('requirement').filter(item => item.enabled && matches(item.name + '\n' + item.content, terms))
       .map(item => ({ key: item.id, kind: 'project_knowledge', sourceId: item.id, title: item.name,
         snippet: excerpt(item.content, terms), locator: '研发资料 ' + item.name, contentHash: item.digest,
         trust: 'user_confirmed', system: item.system, version: item.remote?.version, updatedAt: item.createdAt }));

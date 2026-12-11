@@ -1,8 +1,8 @@
 import { z } from 'zod';
-import { ContextEngine } from '../../../../packages/context-engine/src';
+import { ContextEngine, type ContextSearchQuery } from '../../../../packages/context-engine/src';
 import { localContextAdapters } from '../../../../packages/context-engine/src/adapters';
 import { citationReport, contextInstructions } from '../../../../packages/context-engine/src/citations';
-import type { ContextQuery, ContextRunResult } from '../../../../packages/domain/src/context';
+import type { ContextRunResult } from '../../../../packages/domain/src/context';
 import type { Session } from '../../../../packages/domain/src';
 import type { LocalStore } from '../../../../packages/storage/src';
 
@@ -24,7 +24,7 @@ export class DesktopContextEngine {
     this.engine = new ContextEngine(localContextAdapters(store, scan), () => store.contextRevision(), () => store.listKnowledgeRelations());
   }
 
-  async query(input: ContextQuery) {
+  async query(input: ContextSearchQuery) {
     const result = await this.engine.query(input);
     const matchesCredential = this.credentialScanner();
     const hits = result.hits.filter(hit => {
@@ -46,7 +46,7 @@ export class DesktopContextEngine {
       return true;
     });
     const query = text.slice(0, 12000);
-    const result = await this.query({ text: query, projectId, sessionId: session.id, system: session.system, kinds });
+    const result = await this.query({ text: query, projectId, sessionId: session.id, system: session.system, kinds, workMode: session.workMode });
     if (this.latest.size >= 50 && !this.latest.has(session.id)) this.latest.delete(this.latest.keys().next().value!);
     this.latest.set(session.id, { text: this.scan(query) || this.credentialScanner()(query) ? '查询含敏感内容' : query, result });
     return contextInstructions(result);
@@ -69,7 +69,7 @@ export class DesktopContextEngine {
         if (!session) throw new Error('会话不存在');
         const projectId = session.projectId ?? session.deliveryProjectId;
         if (input.projectId && input.projectId !== projectId) throw new Error('检索范围与会话所属项目不一致');
-        return this.query({ ...input, projectId, system: input.system ?? session.system });
+        return this.query({ ...input, projectId, system: input.system ?? session.system, workMode: session.workMode });
       }
       return this.query(input);
     });

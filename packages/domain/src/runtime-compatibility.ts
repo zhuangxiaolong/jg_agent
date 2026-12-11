@@ -16,6 +16,11 @@ export function isGrokModel(provider: Pick<ProviderProfile, 'id' | 'name' | 'mod
   const catalogModel = provider.modelCatalog?.find(model => model.id === modelId);
   return hasGrokMarker(catalogModel?.id) || hasGrokMarker(catalogModel?.name);
 }
+
+export function isClaudeModel(provider: { id?: string; modelCatalog?: ProviderProfile['modelCatalog'] }, modelId: string): boolean {
+  const catalogModel = provider.modelCatalog?.find(model => model.id === modelId);
+  return /(?:^|[^a-z])claude(?:$|[^a-z])/i.test(`${modelId} ${catalogModel?.name ?? ''}`);
+}
 export function isRetiredRuntime(kind?: string): boolean {
   return kind === 'jinggong' || kind === 'grok_build_acp';
 }

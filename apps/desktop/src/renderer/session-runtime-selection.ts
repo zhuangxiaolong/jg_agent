@@ -4,6 +4,5 @@ import type { RuntimeKind } from '../../../../packages/domain/src';
 export function runtimeForSelectedModel(modelId: string, modelName?: string): RuntimeKind | undefined {
   const identity = `${modelId} ${modelName ?? ''}`;
   if (/(?:^|[^a-z])claude(?=$|[^a-z])/i.test(identity)) return 'claude_agent_sdk';
-  if (/(?:^|[^a-z])gpt(?=$|[^a-z])/i.test(identity)) return 'codex';
-  return undefined;
+  return 'codex';
 }

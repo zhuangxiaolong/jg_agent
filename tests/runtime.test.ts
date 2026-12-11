@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { CODEX_REQUEST_MAX_RETRIES, CODEX_RUNTIME_VERSION, CODEX_STREAM_IDLE_TIMEOUT_MS, CODEX_STREAM_MAX_RETRIES, CodexRuntime, JsonLinesDecoder, buildDeveloperInstructions, createJinggongRuntimeAdapter, explainRuntimeError, redactRuntimeText, runtimeEnvironment } from '../packages/agent-runtime/src/index';
+import { CODEX_MODEL_RETRY_OVERRIDES, CODEX_RUNTIME_VERSION, CODEX_STREAM_IDLE_TIMEOUT_MS, CodexRuntime, JsonLinesDecoder, buildDeveloperInstructions, createJinggongRuntimeAdapter, explainRuntimeError, redactRuntimeText, runtimeEnvironment } from '../packages/agent-runtime/src/index';
 import { GitConnector } from '../packages/git-connector/src/index';
 import { ProjectReadBroker } from '../packages/agent-runtime/src/project-read-broker';
 
@@ -19,11 +19,12 @@ test('JSONL 协议处理跨行分帧和超长行', () => {
   assert.deepEqual(decoder.push(`${unboundedLine}\n`), [unboundedLine]);
 });
 
-test('Runtime 保持长 SSE 空闲保护且关闭模型请求自动重试', () => {
+test('Runtime 保持长 SSE 空闲保护且对中转站波动自动重试十次', () => {
   assert.equal(CODEX_RUNTIME_VERSION, '0.156.1');
   assert.equal(CODEX_STREAM_IDLE_TIMEOUT_MS, 24 * 60 * 60 * 1000);
-  assert.equal(CODEX_REQUEST_MAX_RETRIES, 0);
-  assert.equal(CODEX_STREAM_MAX_RETRIES, 0);
+  assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.request_max_retries'], 0);
+  assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.stream_max_retries'], 10);
+  assert.equal(CODEX_MODEL_RETRY_OVERRIDES['features.unbounded_connection_retries'], false);
   assert.ok(CODEX_STREAM_IDLE_TIMEOUT_MS > 30_000);
   assert.match(explainRuntimeError('stream disconnected before completion: idle timeout waiting for SSE'), /设备网络可用时也可能是模型流中断/);
 });
@@ -45,6 +46,21 @@ test('同一轮重复收到 Runtime 错误和失败终态时仅显示一条错�
   state.receive({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn', status: 'failed', error: { message: error } } } });
   assert.equal(events.filter(event => event.type === 'error').length, 1);
   assert.deepEqual(events.filter(event => event.type === 'status').map(event => event.text), ['failed']);
+  await runtime.close();
+});
+
+test('Runtime 重试通知保持任务运行，只有最终失败才报告错误', async () => {
+  const runtime = new CodexRuntime({ executable: '', home: '', baseUrl: 'https://model.example.invalid/v1', model: 'fixture-model' });
+  const state = runtime as any;
+  const events: Array<{ type: string; text: string }> = [];
+  runtime.onEvent(event => events.push({ type: event.type, text: event.text }));
+  state.sessions.add('thread');
+  state.setActive('thread', 'turn');
+  state.receive({ method: 'error', params: { threadId: 'thread', turnId: 'turn', willRetry: true, error: { message: 'Reconnecting... 1/10' } } });
+  assert.equal(events.filter(event => event.type === 'error').length, 0);
+  assert.match(events[0].text, /正在自动重试/);
+  state.receive({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn', status: 'failed', error: { message: '503' } } } });
+  assert.equal(events.filter(event => event.type === 'error').length, 1);
   await runtime.close();
 });
 

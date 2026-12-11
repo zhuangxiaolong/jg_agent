@@ -7,6 +7,9 @@ import { ContextEngine, contextTerms } from '../packages/context-engine/src';
 import { localContextAdapters } from '../packages/context-engine/src/adapters';
 import { citationReport, contextInstructions } from '../packages/context-engine/src/citations';
 import { LocalStore } from '../packages/storage/src';
+import { DesktopContextEngine } from '../apps/desktop/src/main/context-engine-ipc';
+import type { ContextResult, ContextRunResult } from '../packages/domain/src/context';
+import type { Session } from '../packages/domain/src';
 
 const timestamp = '2026-12-05T08:00:00.000Z';
 const digest = 'e'.repeat(64);
@@ -57,6 +60,53 @@ test('统一检索同时返回符号、手册、字典、审核案例和记忆�
     assert.ok(limited.hits.length <= 2 && limited.stats.chars <= 13);
     store.deleteMemory('active');
     assert.ok(!(await engine.query(query)).hits.some(item => item.kind === 'memory'));
+  } finally { store.close(); await rm(dir, { force: true, recursive: true }); }
+});
+
+test('交付会话在读库前跳过开发规范，保留交付项目知识、数据字典和操作手册', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'jg-context-delivery-'));
+  const store = await LocalStore.open(join(dir, 'local.db'));
+  try {
+    const project = store.createDeliveryTaskProject('现场交付');
+    const base: Session = { id: 'delivery', title: '过站', workspacePath: dir, status: 'idle', model: 'demo', createdAt: timestamp, system: 'MES6' };
+    const delivery: Session = { ...base, workMode: 'delivery', deliveryProjectId: project.id };
+    const development: Session = { ...base, id: 'development' };
+    store.saveSession(delivery);
+    store.saveSession(development);
+    store.saveProjectKnowledge({ id: 'project', projectId: project.id, title: '过站客户约定', content: '本项目使用专用过站流程',
+      confirmed: true, source: 'user_confirmed', createdAt: timestamp, updatedAt: timestamp });
+    store.saveDocument({ id: 'rules', name: 'MES6 开发规范', system: 'MES6', kind: 'requirement',
+      content: '过站开发规定，请复用主事务。', enabled: true, createdAt: timestamp, digest });
+    store.saveDocument({ id: 'dictionary', name: '过站字典', system: 'MES6', kind: 'dictionary',
+      content: '表名,用途\nPASS_STATION,过站记录', enabled: true, createdAt: timestamp, digest: 'a'.repeat(64) });
+    store.completeOperationManualIndex({
+      id: 'manual', name: 'MES6 操作手册', originalName: 'manual.pdf', originalStorageKey: '', fileExtension: '.pdf',
+      fileSize: 0, sha256: digest, status: 'ready', productType: 'MES6', chunkCount: 1, extractedChars: 17,
+      createdAt: timestamp, updatedAt: timestamp,
+    }, [{ id: 'chunk', manualId: 'manual', productType: 'MES6', sectionPath: ['过站'], locator: { kind: 'pdf', page: 3 },
+      content: '过站时校验工单状态。', contentHash: 'c'.repeat(64), tokenEstimate: 10, ordinal: 0 }]);
+
+    const reads = t.mock.method(store, 'listDocuments');
+    const engine = new DesktopContextEngine(store, () => false);
+    const handlers = new Map<string, (input: unknown) => unknown>();
+    engine.register((channel, callback) => handlers.set(channel, callback));
+    const query = handlers.get('context:query')!;
+    const latest = handlers.get('context:latest')!;
+    const text = '过站';
+    assert.match(await engine.forSession(development, text), /MES6 开发规范/);
+    reads.mock.resetCalls();
+
+    const instructions = await engine.forSession(delivery, text);
+    assert.doesNotMatch(instructions, /开发规范|主事务/);
+    const run = latest(delivery.id) as ContextRunResult;
+    assert.deepEqual(new Set(run.result.hits.map(hit => hit.sourceId)), new Set(['project', 'dictionary', 'manual']));
+    assert.deepEqual(reads.mock.calls.map(call => call.arguments), [['dictionary']]);
+
+    const requested = await query({ text, sessionId: delivery.id, kinds: ['project_knowledge'] }) as ContextResult;
+    assert.deepEqual(requested.hits.map(hit => hit.sourceId), ['project']);
+    assert.deepEqual(reads.mock.calls.map(call => call.arguments), [['dictionary']]);
+    const devRequested = await query({ text, sessionId: development.id, kinds: ['project_knowledge'] }) as ContextResult;
+    assert.deepEqual(devRequested.hits.map(hit => hit.sourceId), ['rules']);
   } finally { store.close(); await rm(dir, { force: true, recursive: true }); }
 });
 

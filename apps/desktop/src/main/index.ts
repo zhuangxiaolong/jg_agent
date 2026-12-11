@@ -10,13 +10,13 @@ import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { jiraSnapshot, LocalStore } from '../../../../packages/storage/src';
 import { addWindowsGitToPath, GitConnector } from '../../../../packages/git-connector/src';
-import { CLAUDE_AGENT_SDK_RUNTIME_VERSION, CODEX_RUNTIME_VERSION, RUNTIME_CAPABILITIES_VERSION, runtimeEnvironment, createClaudeAgentSdkRuntimeAdapter, createCodexRuntimeAdapter, createJinggongRuntimeAdapter, createGrokBuildRuntimeAdapter, createRuntimeManager, grokRuntimeReuseKey, GROK_BUILD_RUNTIME_VERSION, JINGGONG_RUNTIME_VERSION, type RuntimeOptions, type GrokRuntimeOptions } from '../../../../packages/agent-runtime/src';
+import { CLAUDE_AGENT_SDK_RUNTIME_VERSION, CODEX_MODEL_RETRY_OVERRIDES, CODEX_RUNTIME_VERSION, RUNTIME_CAPABILITIES_VERSION, runtimeEnvironment, createClaudeAgentSdkRuntimeAdapter, createCodexRuntimeAdapter, createJinggongRuntimeAdapter, createGrokBuildRuntimeAdapter, createRuntimeManager, grokRuntimeReuseKey, GROK_BUILD_RUNTIME_VERSION, JINGGONG_RUNTIME_VERSION, type RuntimeOptions, type GrokRuntimeOptions } from '../../../../packages/agent-runtime/src';
 import type { ClaudeRuntimeOptions } from '../../../../packages/agent-runtime/src';
 import { RUNTIME_EXECUTION_RULES_VERSION } from '../../../../packages/agent-runtime/src/execution-instructions';
 import { AuthorizedDirectoryBroker } from '../../../../packages/agent-runtime/src/authorized-directory-broker';
 import type { RuntimeAdapter } from '../../../../packages/agent-runtime/src/manager';
 import { assertAgentRunTransition, type AgentDelegationMode, type AgentEvent, type AgentOrchestrationAvailability, type AgentRunEvent, type AgentRunRecord, type AgentTaskEvent, type ConversationAttachment, type JiraIssue, type RequirementAdmission, type RequirementResolutionAction, type RuntimeAccess, type RuntimeKind, type Session, type UpdateMode, type UpdateStatus, type VerificationRunSummary, type WorkMode } from '../../../../packages/domain/src';
-import { isGrokModel, isRetiredRuntime } from '../../../../packages/domain/src/runtime-compatibility';
+import { isClaudeModel, isGrokModel, isRetiredRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import { JiraConnector, MAX_JIRA_IMAGE_BYTES, MAX_JIRA_SESSION_IMAGE_BYTES } from '../../../../packages/jira-connector/src';
 import { DocumentExtractionLimitError, importDocumentFile, readDocumentTextFile, SUPPORTED_DOCUMENT_TEXT_EXTENSIONS } from '../../../../packages/knowledge/src';
 import { applicableDocuments, buildDeveloperContext, buildRequiredDeveloperContext, evaluateRequirements, parsePolicy } from '../../../../packages/policy/src';
@@ -88,7 +88,8 @@ import { registerIterationIpc, assembleProjectContext } from './iteration-ipc';
 import { registerImpactAnalysisIpc } from './impact-analysis-ipc';
 import { registerDeliveryIpc } from './delivery-ipc';
 import { registerDeliveryProjectPack } from './delivery-project-pack';
-import { DeliverySchedules } from './delivery-schedules';
+import { DeliverySchedules, resolveDeliveryScheduleProvider } from './delivery-schedules';
+import type { DeliveryScheduleInput } from '../../../../packages/domain/src/delivery-schedules';
 import { registerDiagnosticsIpc } from './diagnostics-ipc';
 import { DesktopContextEngine } from './context-engine-ipc';
 import { registerKnowledgePackIpc } from './knowledge-pack-ipc';
@@ -920,8 +921,7 @@ function cliConfigArgs(profile: { baseUrl: string; models: string[] }, runtimeAc
     'model_providers.jinggong.requires_openai_auth': false,
     'model_providers.jinggong.wire_api': 'responses',
     'model_providers.jinggong.supports_websockets': false,
-    'model_providers.jinggong.request_max_retries': 0,
-    'model_providers.jinggong.stream_max_retries': 0,
+    ...CODEX_MODEL_RETRY_OVERRIDES,
     sandbox_mode: 'danger-full-access',
     approval_policy: runtimeAccess === 'full' ? 'never' : 'on-request',
     'shell_environment_policy.inherit': 'core',
@@ -1895,7 +1895,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     store.saveSession(updated);
     return updated;
   });
-  async function createSession(value: unknown): Promise<Session> {
+  async function createSession(value: unknown, schedule?: Pick<DeliveryScheduleInput, 'providerId' | 'model' | 'reasoningEffort'>): Promise<Session> {
     const input = sessionCreateSchema.parse(value);
     if (isRetiredRuntime(input.runtimeKind)) throw new Error('该运行时已停用，请选择 Codex 或 Claude Runtime');
     if (input.workspaceId) workspaceService.getById(input.workspaceId);
@@ -1939,7 +1939,9 @@ if (primaryInstance) app.whenReady().then(async () => {
         workspacePath = conversationWorkspace;
       }
       const modelDefaults = store.getSessionModelDefaults();
-      const providers = input.runtimeKind === 'grok_build_acp'
+      const providers = schedule?.providerId
+        ? [resolveDeliveryScheduleProvider(settings.profiles(), schedule.providerId, input.runtimeKind, schedule.model)]
+        : input.runtimeKind === 'grok_build_acp'
         ? grokSettings.profiles().filter(item => item.enabled && item.hasKey).map(item => ({ id: item.id, models: item.models.filter(model => model.enabled).map(model => model.id) })).filter(item => item.models.length)
         : settings.profiles().map(provider => input.runtimeKind === 'claude_agent_sdk'
           ? { ...provider, models: provider.models.filter(model => !isGrokModel(provider, model)) }
@@ -1947,12 +1949,15 @@ if (primaryInstance) app.whenReady().then(async () => {
       const savedProvider = modelDefaults && providers.find(item => item.id === modelDefaults.providerId && item.models.includes(modelDefaults.model));
       const provider = savedProvider ?? providers[0];
       const model = savedProvider ? modelDefaults!.model : provider?.models[0] ?? '';
-      const reasoningEffort = savedProvider ? modelDefaults?.reasoningEffort : undefined;
+      const runtimeKind = input.runtimeKind === 'grok_build_acp'
+        ? input.runtimeKind
+        : provider && isClaudeModel(provider, model) ? 'claude_agent_sdk' : 'codex';
+      const reasoningEffort = schedule?.reasoningEffort ?? (savedProvider ? modelDefaults?.reasoningEffort : undefined);
       if (input.runtimeKind === 'grok_build_acp' && !provider) throw new Error('请在【模型中转站】中配置模型和 API Key，再在会话中选择');
       const createdAt = new Date().toISOString();
-      const delegationMode = input.runtimeKind === 'codex' ? input.delegationMode ?? 'native' : 'off';
-      if (input.runtimeKind !== 'codex' && input.delegationMode !== undefined && input.delegationMode !== 'off') throw new Error('Multi-Agent 委派模式仅适用于 Codex Runtime');
-      const session: Session = { id: sessionId, workMode: input.workMode, ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}), ...(project ? { projectId: project.id } : {}), ...(deliveryProject ? { deliveryProjectId: deliveryProject.id } : {}), title: initialSessionTitle(jiraIssue), ...(input.alias?.trim() ? { alias: input.alias.trim() } : {}), workspacePath, ...(branch ? { branch } : {}), ...(baseBranch ? { baseBranch } : {}), runtimeKind: input.runtimeKind, delegationMode, status: 'idle', createdAt, model, providerId: provider?.id, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}), readAccess: { mode: 'full', directories: [] }, ...(detected ? { system: detected.system } : {}), ...(jiraIssue ? { jiraIssue, jiraProjectKey, requirementAdmission } : {}) };
+      const delegationMode = runtimeKind === 'codex' ? input.delegationMode ?? 'native' : 'off';
+      if (runtimeKind !== 'codex' && input.delegationMode !== undefined && input.delegationMode !== 'off') throw new Error('Multi-Agent 委派模式仅适用于 Codex Runtime');
+      const session: Session = { id: sessionId, workMode: input.workMode, ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}), ...(project ? { projectId: project.id } : {}), ...(deliveryProject ? { deliveryProjectId: deliveryProject.id } : {}), title: initialSessionTitle(jiraIssue), ...(input.alias?.trim() ? { alias: input.alias.trim() } : {}), workspacePath, ...(branch ? { branch } : {}), ...(baseBranch ? { baseBranch } : {}), runtimeKind, delegationMode, status: 'idle', createdAt, model, providerId: provider?.id, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}), readAccess: { mode: 'full', directories: [] }, ...(detected ? { system: detected.system } : {}), ...(jiraIssue ? { jiraIssue, jiraProjectKey, requirementAdmission } : {}) };
       store.saveSession(session);
       sessionSaved = true;
       if (selectedPluginIds !== undefined) {
@@ -1984,7 +1989,7 @@ if (primaryInstance) app.whenReady().then(async () => {
       }
     }
   }
-  handle('session:create', createSession);
+  handle('session:create', value => createSession(value));
   handle('session:requirement-refresh', async (value: unknown) => {
     assertIdle();
     const session = sessionById(value);
@@ -2266,7 +2271,11 @@ if (primaryInstance) app.whenReady().then(async () => {
   });
   handle('session:configure', async (value: unknown, input: unknown) => {
     const session = sessionById(value); assertSessionIdle(session.id); const options = sessionOptionsSchema.parse(input);
-    const runtimeKind = options.runtimeKind ?? session.runtimeKind ?? 'codex';
+    let runtimeKind = options.runtimeKind ?? session.runtimeKind ?? 'codex';
+    if (runtimeKind !== 'grok_build_acp' && !isRetiredRuntime(runtimeKind)) {
+      const currentProvider = settings.profiles().find(item => item.id === session.providerId);
+      if (currentProvider && isClaudeModel(currentProvider, session.model)) runtimeKind = 'claude_agent_sdk';
+    }
     if (runtimeKind !== 'codex' && options.delegationMode !== undefined && options.delegationMode !== 'off') throw new Error('只有 Codex Runtime 可以配置原生或治理型 Multi-Agent');
     if (options.runtimeKind && isRetiredRuntime(runtimeKind)) throw new Error('该运行时已停用，请选择 Codex 或 Claude Runtime');
     if (runtimes.hasActive(session.id)) throw new Error('请等待当前会话任务结束后再修改会话');
@@ -2319,6 +2328,7 @@ if (primaryInstance) app.whenReady().then(async () => {
         const provider = settings.profiles().find(item => item.id === providerId);
         if (!provider || !provider.models.includes(model)) throw new Error(options.providerId !== undefined || options.model !== undefined ? '所选中转站或模型无效' : '请先选择有效的中转站和模型');
         if (routeTaskType && !provider.hasKey) throw new Error('任务路由目标中转站尚未配置 API Key');
+        runtimeKind = isClaudeModel(provider, model) ? 'claude_agent_sdk' : 'codex';
         if (runtimeKind === 'claude_agent_sdk') assertClaudeModelCompatible({ ...session, runtimeKind, providerId, model });
       }
       if (routeTaskType && runtimeKind === 'grok_build_acp') {
@@ -2756,9 +2766,10 @@ if (primaryInstance) app.whenReady().then(async () => {
   deliverySchedules = new DeliverySchedules({
     store,
     handle,
+    providers: () => settings.profiles(),
     createSession: task => createSession({
       workMode: 'delivery', deliveryProjectId: task.deliveryProjectId, alias: task.name, runtimeKind: task.runtimeKind,
-    }),
+    }, task),
     sendTurn: (sessionId, prompt) => sendSessionTurn(sessionId, prompt),
     canStart: () => !quitting && !agentStartBlocked(),
     isSessionRunning: id => !!runs.get(id) || quickChatControllers.has(id) || runtimes.hasActive(id) || terminalSessions.has(id),

@@ -187,6 +187,35 @@ test('仅提交本会话文件，保留项目无关已暂存内容、未跟踪�
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 
+test('开发模式允许用户主动提交敏感命名文件', async () => {
+  const f = await fixture();
+  try {
+    const session = f.session('sensitive-names');
+    await f.service.begin(session);
+    await writeFile(path.join(f.repo, '.env'), 'APP_MODE=development\n');
+    await f.service.finish(session);
+
+    const hash = await f.service.commit(session, await f.service.prepare(session), { message: '提交开发配置文件' });
+    assert.equal(await git(f.repo, ['show', `${hash}:.env`]), 'APP_MODE=development');
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('提交并推送时可首次创建远程同名分支', async () => {
+  const f = await fixture();
+  try {
+    const remote = path.join(f.root, 'remote.git');
+    await git(f.root, ['init', '--bare', remote]);
+    await git(f.repo, ['remote', 'add', 'origin', remote]);
+    const session = f.session('first-push');
+    await f.service.begin(session);
+    await writeFile(path.join(f.repo, 'first-push.txt'), '首次发布\\n');
+    await f.service.finish(session);
+    const hash = await f.service.commit(session, await f.service.prepare(session), { message: '首次提交并推送' });
+    await f.service.push(session, 'origin');
+    assert.equal(await git(remote, ['rev-parse', 'refs/heads/main']), hash);
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
 test('同一文件已有修改时按补丁提交本会话独立行，原有修改保留且不进入提交', async () => {
   const f = await fixture();
   try {

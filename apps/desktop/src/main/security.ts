@@ -9,6 +9,7 @@ export const projectIdSchema = z.string().regex(/^[a-f0-9]{24}$/);
 export const profileIdSchema = z.union([idSchema, z.literal('legacy-default')]);
 export const httpsUrlSchema = z.string().url().max(2000).refine(value => { const url = new URL(value); return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash; }, '地址必须为不含用户名、密码或查询参数的 HTTPS 地址');
 export const modelSchema = z.string().trim().min(1).max(160).regex(/^[a-zA-Z0-9._:/-]+$/);
+export const reasoningEffortSchema = z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']);
 export const modelApiKeySchema = z.string().trim().min(1, '请填写 API Key').max(8192)
   .refine(value => !/[\x00-\x1f\x7f]/.test(value), 'API Key 不能包含控制字符')
   .refine(value => !/^https?:\/\//i.test(value), 'API Key 不能填写网址，请填写中转站生成的密钥');
@@ -69,7 +70,7 @@ export const modelRoutingSchema = z.object({
     runtimeKind: z.enum(['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp'])
   }).strict()).max(MODEL_ROUTE_TASKS.length)
 }).strict().refine(value => new Set(value.rules.map(rule => rule.taskType)).size === value.rules.length, '同一任务类型只能配置一条模型路由');
-export const sessionOptionsSchema = z.object({ providerId: profileIdSchema.optional(), model: modelSchema.optional(), system: systemSchema.optional(), reasoningEffort: z.enum(['none', 'minimal', 'low', 'medium', 'high', 'xhigh']).optional(), runtimeKind: z.enum(['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp']).optional(), delegationMode: z.enum(['native', 'governed', 'off']).optional(), modelRouteTaskType: z.enum(['simple_question', 'code_change', 'architecture', 'long_context', 'code_review', 'document']).optional() }).strict().refine(value => (value.providerId === undefined) === (value.model === undefined) && Object.keys(value).length > 0 && (value.modelRouteTaskType === undefined || (value.providerId !== undefined && value.model !== undefined && value.runtimeKind !== undefined)), '会话配置无效');
+export const sessionOptionsSchema = z.object({ providerId: profileIdSchema.optional(), model: modelSchema.optional(), system: systemSchema.optional(), reasoningEffort: reasoningEffortSchema.optional(), runtimeKind: z.enum(['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp']).optional(), delegationMode: z.enum(['native', 'governed', 'off']).optional(), modelRouteTaskType: z.enum(['simple_question', 'code_change', 'architecture', 'long_context', 'code_review', 'document']).optional() }).strict().refine(value => (value.providerId === undefined) === (value.model === undefined) && Object.keys(value).length > 0 && (value.modelRouteTaskType === undefined || (value.providerId !== undefined && value.model !== undefined && value.runtimeKind !== undefined)), '会话配置无效');
 const jiraUrlSchema = z.string().trim().min(1).max(2000).transform((value, context) => {
   try { return normalizeJiraUrl(value); }
   catch { context.addIssue({ code: 'custom', message: '请输入有效的 HTTP 或 HTTPS Jira 地址，不能包含账号或密码。' }); return z.NEVER; }
