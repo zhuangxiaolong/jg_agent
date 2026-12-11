@@ -27,21 +27,22 @@ test('操作手册 IPC 接受受限的内置标识，同时保留 UUID 校验', 
   assert.equal(operationManualIdSchema.safeParse('../../manual').success, false);
   assert.equal(operationManualIdSchema.safeParse('builtin-operation-manual-../../manual').success, false);
 });
-test('会话附件 IPC 只接受有界的本机文件路径列表', () => {
+test('会话附件 IPC 校验本机文件路径格式并接受任意数量', () => {
   const sessionId = '00000000-0000-4000-8000-000000000001';
   assert.deepEqual(sessionAttachmentPathsSchema.parse({ sessionId, paths: ['C:\\Users\\Tester\\Desktop\\spec.txt'] }), { sessionId, paths: ['C:\\Users\\Tester\\Desktop\\spec.txt'] });
   assert.equal(sessionAttachmentPathsSchema.safeParse({ sessionId, paths: [] }).success, false);
-  assert.equal(sessionAttachmentPathsSchema.safeParse({ sessionId, paths: Array.from({ length: 21 }, (_, index) => `C:\\file-${index}.txt`) }).success, false);
+  assert.equal(sessionAttachmentPathsSchema.safeParse({ sessionId, paths: Array.from({ length: 21 }, (_, index) => `C:\\file-${index}.txt`) }).success, true);
   assert.equal(sessionAttachmentPathsSchema.safeParse({ sessionId, paths: ['C:\\bad\0path.txt'] }).success, false);
   assert.equal(sessionAttachmentPathsSchema.safeParse({ sessionId, paths: ['C:\\file.txt'], extra: true }).success, false);
 });
-test('会话附件 IPC 接受受限的剪贴板图片字节并拒绝伪造/超限数据', () => {
+test('会话附件 IPC 接受超过旧图片上限的剪贴板文件数据并校验 MIME 与空值', () => {
   const sessionId = '00000000-0000-4000-8000-000000000001';
   const image = { kind: 'clipboard-image', mimeType: 'image/png', bytes: new Uint8Array([137, 80, 78, 71]) };
   assert.equal(sessionAttachmentsSchema.safeParse({ sessionId, items: [image] }).success, true);
   assert.equal(sessionAttachmentsSchema.safeParse({ sessionId, items: [{ ...image, mimeType: 'text/html' }] }).success, false);
   assert.equal(sessionAttachmentsSchema.safeParse({ sessionId, items: [{ ...image, bytes: new Uint8Array(0) }] }).success, false);
-  assert.equal(sessionAttachmentsSchema.safeParse({ sessionId, items: [{ ...image, bytes: new Uint8Array(8 * 1024 * 1024 + 1) }] }).success, false);
+  assert.equal(sessionAttachmentsSchema.safeParse({ sessionId, items: [{ ...image, bytes: new Uint8Array(8 * 1024 * 1024 + 1) }] }).success, true);
+  assert.equal(sessionAttachmentsSchema.safeParse({ sessionId, items: Array.from({ length: 21 }, (_, index) => ({ kind: 'path', path: `C:\\file-${index}.txt` })) }).success, true);
   assert.equal(sessionAttachmentsSchema.safeParse({ sessionId, items: [image], extra: true }).success, false);
 });
 test('会话图片读取 IPC 只接受 UUID 与布尔缩放选项', () => {

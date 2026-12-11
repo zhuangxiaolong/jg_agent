@@ -8,10 +8,11 @@ import { strToU8, zipSync } from 'fflate';
 import { importDocumentFile, readDocumentTextFile } from '../packages/knowledge/src/index';
 
 const contentTypes = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>';
-const zip = (files: Record<string, string>) => zipSync(Object.fromEntries(Object.entries({ '[Content_Types].xml': contentTypes, ...files }).map(([name, value]) => [name, strToU8(value)])));
+const zip = (files: Record<string, string | Uint8Array>) => zipSync(Object.fromEntries(Object.entries({ '[Content_Types].xml': contentTypes, ...files }).map(([name, value]) => [name, typeof value === 'string' ? strToU8(value) : value])));
 const pptxPresentation = '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId1"/></p:sldIdLst></p:presentation>';
 const pptxRelationships = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/></Relationships>';
 const pptxSlide = (text: string) => `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`;
+const pptxImageSlide = '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:pic><p:blipFill><a:blip xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" r:embed="image1"/></p:blipFill></p:pic></p:spTree></p:cSld></p:sld>';
 
 function simplePdf(text: string): Buffer {
   const objects = [`1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n`, `2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n`, `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`, `4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`, `5 0 obj\n<< /Length ${text.length + 11} >>\nstream\nBT /F1 12 Tf (${text}) Tj ET\nendstream\nendobj\n`];
@@ -79,6 +80,22 @@ test('通用文档正文快照提取 PDF 与 PPTX，保留页/幻灯片边界且
     assert.ok(pptSnapshot.content.indexOf('WMS 上线验收') < pptSnapshot.content.indexOf('MES 实施计划'), '使用 presentation.xml 的真实页序，不按部件文件编号排序');
     assert.match(pptSnapshot.content, /第二页对应备注/);
     assert.doesNotMatch(pptSnapshot.content, /孤立页面|孤立备注/);
+    const imageOnlyPptx = join(root, '图片形式的演示文稿.pptx');
+    const slideImage = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    await writeFile(imageOnlyPptx, zip({
+      'ppt/presentation.xml': pptxPresentation,
+      'ppt/_rels/presentation.xml.rels': pptxRelationships,
+      'ppt/slides/slide1.xml': pptxSlide(''),
+      'ppt/slides/slide2.xml': pptxImageSlide,
+      'ppt/slides/_rels/slide2.xml.rels': '<Relationships><Relationship Id="image1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>',
+      'ppt/media/image1.png': slideImage
+    }));
+    await assert.rejects(readDocumentTextFile(imageOnlyPptx), /文档未包含可导入的文本/);
+    const imageOnlySnapshot = await readDocumentTextFile(imageOnlyPptx, { purpose: 'conversation-attachment' });
+    assert.equal(imageOnlySnapshot.content, '');
+    assert.equal(imageOnlySnapshot.embeddedImages?.length, 1);
+    assert.equal(imageOnlySnapshot.embeddedImages?.[0].slide, 1);
+    assert.deepEqual(imageOnlySnapshot.embeddedImages?.[0].bytes, slideImage);
     for (const extension of ['pptx', 'pptm']) {
       const file = join(root, `含二进制部件.${extension}`);
       await writeFile(file, zip({

@@ -14,7 +14,7 @@ const outputRoot = path.resolve(process.env.JINGGONG_TEST_OUTPUT || path.join(ro
 await mkdir(documents);
 const canonicalDocuments = await realpath(documents);
 await mkdir(outputRoot, { recursive: true });
-const zip = files => zipSync(Object.fromEntries(Object.entries({ '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>', ...files }).map(([name, value]) => [name, strToU8(value)])));
+const zip = files => zipSync(Object.fromEntries(Object.entries({ '[Content_Types].xml': '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>', ...files }).map(([name, value]) => [name, typeof value === 'string' ? strToU8(value) : value])));
 const pdfObjects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>', '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>', '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', '<< /Length 42 >>\nstream\nBT /F1 12 Tf (MES WMS document) Tj ET\nendstream'];
 let pdf = '%PDF-1.4\n';
 const offsets = [0];
@@ -26,7 +26,13 @@ const fixtures = {
   '资料.pdf': Buffer.from(pdf, 'latin1'),
   '资料.docx': zip({ 'word/document.xml': '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>MES WMS 合成 Word 正文</w:t></w:r></w:p></w:body></w:document>' }),
   '资料.xlsx': zip({ 'xl/workbook.xml': '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="实施计划" sheetId="1" r:id="rId1"/></sheets></workbook>', 'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>', 'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>MES WMS 合成 Excel 单元格</t></is></c></row></sheetData></worksheet>' }),
-  '资料.pptx': zip({ 'ppt/presentation.xml': '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>', 'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="rId1" Target="slides/slide1.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"/></Relationships>', 'ppt/slides/slide1.xml': '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:sp><p:txBody><a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:r><a:t>MES WMS 合成 PPT 文本</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>' }),
+  '资料.pptx': zip({
+    'ppt/presentation.xml': '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>',
+    'ppt/_rels/presentation.xml.rels': '<Relationships><Relationship Id="rId1" Target="slides/slide1.xml" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"/></Relationships>',
+    'ppt/slides/slide1.xml': '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:cSld><p:spTree><p:pic><p:blipFill><a:blip xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" r:embed="image1"/></p:blipFill></p:pic><p:sp><p:txBody><a:p xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:r><a:t>MES WMS 合成 PPT 文本</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>',
+    'ppt/slides/_rels/slide1.xml.rels': '<Relationships><Relationship Id="image1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/></Relationships>',
+    'ppt/media/image1.png': Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+  }),
 };
 for (const [name, bytes] of Object.entries(fixtures)) await writeFile(path.join(documents, name), bytes);
 const originalDigests = Object.fromEntries(Object.entries(fixtures).map(([name, bytes]) => [name, createHash('sha256').update(bytes).digest('hex')]));
@@ -128,14 +134,18 @@ try {
   await dialogReturns(Object.keys(fixtures).map(name => path.join(documents, name)), 1);
   await page.getByRole('button', { name: '添加附件', exact: true }).click();
   await expect(page.getByLabel('待发送附件').locator('.composer-attachment')).toHaveCount(5);
+  await expect(page.getByLabel('待发送附件').locator('.composer-image-card')).toHaveCount(0);
   for (const name of Object.keys(fixtures)) await expect(page.getByLabel('待发送附件')).toContainText(name);
+  checks.push('PPTX 原件作为单个附件显示，内嵌幻灯片图片不逐张显示');
   checks.push('PDF、DOCX、XLSX、PPTX、TXT 经主进程真实解析后显示附件，无解析失败');
 
   const legacy = path.join(documents, '旧版.doc');
   await writeFile(legacy, '合成旧版占位数据');
   await dialogReturns([legacy], 1);
-  await assert.rejects(page.evaluate(id => window.jinggong.pickAttachments(id), session.id), /旧版格式请另存为/);
-  checks.push('旧版二进制 Office 附件给出另存格式提示，不作为已解析正文');
+  const legacyAttachment = await page.evaluate(id => window.jinggong.pickAttachments(id), session.id);
+  assert.equal(legacyAttachment.length, 1);
+  assert.equal(legacyAttachment[0].name, '旧版.doc');
+  checks.push('旧版二进制 Office 文件可作为原件附件添加');
   for (const [name, digest] of Object.entries(originalDigests)) assert.equal(createHash('sha256').update(await readFile(path.join(documents, name))).digest('hex'), digest);
   checks.push('选择与解析前后所有合成源文件 SHA256 一致，没有写回源资料');
   await page.screenshot({ path: path.join(outputRoot, 'document-access-smoke.png'), fullPage: true });

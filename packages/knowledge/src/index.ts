@@ -22,6 +22,7 @@ export interface DocumentTextSnapshot {
   digest: string;
   size: number;
   embeddedImageCount?: number;
+  embeddedImages?: { slide: number; extension: string; mimeType: string; bytes: Uint8Array }[];
 }
 
 export interface DocumentTextReadOptions {
@@ -92,7 +93,7 @@ function readOfficeArchive(bytes: Uint8Array, limits: DocumentLimits): OfficeArc
       total += file.originalSize;
       if (/^word\/media\//i.test(name)) embeddedImageCount += 1;
       if (file.originalSize > limits.entryBytes || total > limits.archiveBytes || file.originalSize > Math.max(file.size, 1) * 500) throw new DocumentExtractionLimitError('Office 文档解压容量超过限制，请拆分文档。');
-      return /\.xml$|\.rels$/i.test(name);
+      return /\.xml$|\.rels$|^ppt\/media\/[^/]+\.(?:png|jpe?g|gif|webp)$/i.test(name);
     } });
   } catch (error) {
     if (error instanceof Error && /Office|不支持/.test(error.message)) throw error;
@@ -234,7 +235,7 @@ function extractXlsx(archive: Record<string, Uint8Array>, limits: DocumentLimits
   return sections.join('\n\n');
 }
 
-function extractPptx(archive: Record<string, Uint8Array>, limits: DocumentLimits): string {
+function extractPptx(archive: Record<string, Uint8Array>, limits: DocumentLimits): { content: string; embeddedImages: NonNullable<DocumentTextSnapshot['embeddedImages']> } {
   if (!archive['ppt/presentation.xml'] || !archive['ppt/_rels/presentation.xml.rels']) throw new Error('不是有效的 PPTX 演示文稿，缺少演示文稿目录或关系。');
   const element = (node: any, localName: string): any => {
     if (!node || typeof node !== 'object') return undefined;
@@ -279,6 +280,8 @@ function extractPptx(archive: Record<string, Uint8Array>, limits: DocumentLimits
     return target;
   });
   const sections: string[] = [];
+  const embeddedImages: NonNullable<DocumentTextSnapshot['embeddedImages']> = [];
+  const supportedImageTypes: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
   let totalLength = 0;
   for (const [slideIndex, name] of slides.entries()) {
     const parsed = parseXml(archive[name], true);
@@ -287,6 +290,32 @@ function extractPptx(archive: Record<string, Uint8Array>, limits: DocumentLimits
     totalLength += content.length;
     assertExtractedTextLength(totalLength, limits.characters);
     const slideRelations = relations(path.posix.join(path.posix.dirname(name), '_rels', path.posix.basename(name) + '.rels'));
+    const collectImages = (value: any): void => {
+      if (Array.isArray(value)) {
+        for (const item of value) collectImages(item);
+        return;
+      }
+      if (!value || typeof value !== 'object') return;
+      for (const [key, child] of Object.entries(value)) {
+        if (key.startsWith('@_')) continue;
+        if (key.split(':').at(-1) === 'blip') {
+          const attributes = value?.[':@'] ?? array(child)[0]?.[':@'] ?? array(child)[0];
+          const embeddedId = Object.entries(attributes ?? {}).find(([attribute]) => attribute === '@_embed' || /^@_[^:]+:embed$/.test(attribute))?.[1];
+          if (typeof embeddedId !== 'string') continue;
+          const relation = slideRelations.get(embeddedId);
+          if (!relation || !relation['@_Type']?.endsWith('/image') || relation['@_TargetMode'] && relation['@_TargetMode'] !== 'Internal') continue;
+          const target = relation['@_Target'];
+          if (typeof target !== 'string' || /[\\:%?#\x00-\x1f]/.test(target) || target.startsWith('//')) continue;
+          const resolved = path.posix.normalize(target.startsWith('/') ? target.slice(1) : path.posix.join(path.posix.dirname(name), target));
+          const extension = path.posix.extname(resolved).toLowerCase();
+          if (!resolved.startsWith('ppt/media/') || resolved.slice('ppt/media/'.length).includes('/') || !supportedImageTypes[extension]) continue;
+          const bytes = archive[resolved];
+          if (bytes) embeddedImages.push({ slide: slideIndex + 1, extension, mimeType: supportedImageTypes[extension], bytes });
+        }
+        collectImages(child);
+      }
+    };
+    collectImages(parsed);
     const notes = [...slideRelations.values()].filter(relation => /\/notesSlide$/.test(relation['@_Type']));
     if (notes.length > 1) throw new Error('PPTX 幻灯片包含重复的备注关系。');
     for (const note of notes) {
@@ -295,8 +324,7 @@ function extractPptx(archive: Record<string, Uint8Array>, limits: DocumentLimits
       if (noteContent) sections.push(`[演讲者备注：${slideIndex + 1}]\n${noteContent}`);
     }
   }
-  if (!sections.length) throw new Error('PPTX 演示文稿未包含可导入的文字。');
-  return sections.join('\n\n');
+  return { content: sections.join('\n\n'), embeddedImages };
 }
 
 async function extractPdf(bytes: Uint8Array, limits: DocumentLimits): Promise<string> {
@@ -336,7 +364,7 @@ function extractionLimits(options: DocumentTextReadOptions = {}): DocumentLimits
   return { ...base, characters: maxCharacters, fileBytes: maxFileBytes };
 }
 
-async function extractDocumentContent(extension: string, bytes: Uint8Array, limits: DocumentLimits, conversationAttachment: boolean): Promise<{ content: string; embeddedImageCount?: number }> {
+async function extractDocumentContent(extension: string, bytes: Uint8Array, limits: DocumentLimits, conversationAttachment: boolean): Promise<{ content: string; embeddedImageCount?: number; embeddedImages?: DocumentTextSnapshot['embeddedImages'] }> {
   if (extension === '.html' || extension === '.htm') return { content: extractHtmlText(decodeUtf8(bytes)) };
   if (TEXT_EXTENSIONS.has(extension)) return { content: decodeUtf8(bytes) };
   if (extension === '.pdf') return { content: await extractPdf(bytes, limits) };
@@ -344,7 +372,7 @@ async function extractDocumentContent(extension: string, bytes: Uint8Array, limi
   const archive = readOfficeArchive(bytes, officeLimits);
   if (extension === '.docx') return { content: extractDocx(archive.files, limits), ...(archive.embeddedImageCount ? { embeddedImageCount: archive.embeddedImageCount } : {}) };
   if (extension === '.xlsx') return { content: extractXlsx(archive.files, officeLimits, conversationAttachment) };
-  if (extension === '.pptx' || extension === '.pptm') return { content: extractPptx(archive.files, limits) };
+  if (extension === '.pptx' || extension === '.pptm') return extractPptx(archive.files, limits);
   throw new Error('当前仅支持 MD、TXT、JSON、CSV、SQL、PDF、DOCX、XLSX、PPTX、PPTM；旧版 XLS/PPT 请另存为新格式。');
 }
 
@@ -373,9 +401,9 @@ export async function readDocumentTextFile(filename: string, options: DocumentTe
   if (!SUPPORTED_DOCUMENT_TEXT_EXTENSION_SET.has(snapshot.extension)) throw new Error('当前仅支持 MD、TXT、HTML、JSON、CSV、SQL、PDF、DOCX、XLSX、PPTX、PPTM；旧版 DOC/XLS/PPT 请另存为新格式。');
   const extracted = await extractDocumentContent(snapshot.extension, snapshot.bytes, limits, options.purpose === 'conversation-attachment');
   const content = extracted.content;
-  if (!content.trim()) throw new Error('文档未包含可导入的文本。');
+  if (!content.trim() && options.purpose !== 'conversation-attachment') throw new Error('文档未包含可导入的文本。');
   assertExtractedTextLength(content.length, limits.characters);
-  return { name: snapshot.name, extension: snapshot.extension, content, digest: createHash('sha256').update(snapshot.bytes).digest('hex'), size: snapshot.bytes.length, ...(extracted.embeddedImageCount ? { embeddedImageCount: extracted.embeddedImageCount } : {}) };
+  return { name: snapshot.name, extension: snapshot.extension, content, digest: createHash('sha256').update(snapshot.bytes).digest('hex'), size: snapshot.bytes.length, ...(extracted.embeddedImageCount ? { embeddedImageCount: extracted.embeddedImageCount } : {}), ...(extracted.embeddedImages?.length ? { embeddedImages: extracted.embeddedImages } : {}) };
 }
 
 /** 读取用户明确选择的本地资料；只在内存解析，不解压到磁盘、不执行宏、公式或链接。 */
