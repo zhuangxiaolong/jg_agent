@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises'
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { strFromU8, unzipSync } from 'fflate';
-import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
 import { createRequire } from 'node:module';
 
@@ -185,9 +185,9 @@ try {
   if (app) await app.close();
   if (!failure) {
     try {
-      const SQL = await initSqlJs(); const database = new SQL.Database(await readFile(path.join(data, 'database', 'jinggong-agent.db')));
+      const database = new DatabaseSync(path.join(data, 'database', 'jinggong-agent.db'));
       const counts = {};
-      for (const table of ['projects', 'sessions', 'project_workspace_contexts', 'project_facts', 'project_resource_links', 'project_context_snapshots', 'mapping_jobs', 'mapping_runs', 'task_plans', 'task_plan_steps', 'impact_reports', 'delivery_packages']) counts[table] = database.exec(`SELECT COUNT(*) FROM ${table}`)[0].values[0][0];
+      for (const table of ['projects', 'sessions', 'project_workspace_contexts', 'project_facts', 'project_resource_links', 'project_context_snapshots', 'mapping_jobs', 'mapping_runs', 'task_plans', 'task_plan_steps', 'impact_reports', 'delivery_packages']) counts[table] = database.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count;
       database.close();
       assert.equal(counts.mapping_runs, 2); assert.equal(counts.task_plan_steps, 2); assert.equal(counts.delivery_packages, 1); assert.ok(counts.project_context_snapshots >= 2);
       check('真实 SQLite 在 Electron 退出后仍保留本轮全部工作台记录', counts);

@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, writeFile, rename, stat } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 
 // HTTP 响应与凭据全部为明确的合成验收输入；桌面、IPC、DPAPI、Git、SQLite 不替换。
 const root = await mkdtemp(path.join(tmpdir(), 'jinggong-v04-'));
@@ -69,17 +69,17 @@ async function launch() {
   return page;
 }
 async function databaseRecord(table, id) {
-  const SQL = await initSqlJs(); const database = new SQL.Database(await readFile(path.join(data, 'database/jinggong-agent.db')));
-  try { const statement = database.prepare(`SELECT value FROM ${table} WHERE id = ?`); statement.bind([id]); assert.ok(statement.step()); const value = JSON.parse(statement.get()[0]); statement.free(); return value; }
+  const database = new DatabaseSync(path.join(data, 'database/jinggong-agent.db'));
+  try { const row = database.prepare(`SELECT value FROM ${table} WHERE id = ?`).get(id); assert.ok(row); return JSON.parse(row.value); }
   finally { database.close(); }
 }
 async function simulateLegacyImageSession(id) {
   assert.equal(app, undefined, '仅关闭隔离应用后才能模拟旧会话元数据');
-  const filename = path.join(data, 'database/jinggong-agent.db'), SQL = await initSqlJs(), database = new SQL.Database(await readFile(filename));
+  const filename = path.join(data, 'database/jinggong-agent.db'), database = new DatabaseSync(filename);
   try {
-    const statement = database.prepare('SELECT value FROM sessions WHERE id = ?'); statement.bind([id]); assert.ok(statement.step()); const session = JSON.parse(statement.get()[0]); statement.free();
+    const row = database.prepare('SELECT value FROM sessions WHERE id = ?').get(id); assert.ok(row); const session = JSON.parse(row.value);
     for (const attachment of session.jiraIssue.attachments) delete attachment.localImage;
-    database.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(session), id]); await writeFile(filename, database.export());
+    database.prepare('UPDATE sessions SET value = ? WHERE id = ?').run(JSON.stringify(session), id);
   } finally { database.close(); }
 }
 async function report(passed, extra = {}) { await writeFile(reportPath, JSON.stringify({ timestamp: new Date().toISOString(), passed, checks, testData: root, executable: process.env.JINGGONG_TEST_EXE ?? '开发 Electron', evidenceKind: '真实桌面/IPC/DPAPI/SQLite/Git + 明确合成本地 HTTP', actualUserJira: '不在本脚本范围', modelInference: '未执行；仅保存合成模型配置以验证会话推理设置，无模型网络请求', nativeTray: '真实close隐藏与activate恢复；系统托盘鼠标菜单另由人工验收', inputReplacements: ['原生目录选择返回隔离仓库', '原生Git确认框输入取消/确认'], screenshot: screenshotPath, ...extra }, null, 2)); }

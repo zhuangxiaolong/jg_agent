@@ -1,6 +1,6 @@
 {
   "name": "jinggong-agent",
-  "version": "0.9.9-20261212.175136",
+  "version": "0.9.9-20261212.193633",
   "private": true,
   "description": "精工Agent Windows 桌面客户端",
   "author": "精工研发",
@@ -33,7 +33,6 @@
     "pdfjs-dist": "4.10.38",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "sql.js": "1.15.2",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -42,7 +41,6 @@
     "@types/node": "24.12.0",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
-    "@types/sql.js": "1.4.9",
     "electron": "45.2.2",
     "electron-builder": "26.18.0",
     "esbuild": "0.28.2",
@@ -73,10 +71,6 @@
       {
         "from": "apps/desktop/resources/cli/jinggong-agent.cmd",
         "to": "runtime/jinggong-agent.cmd"
-      },
-      {
-        "from": "node_modules/sql.js/dist/sql-wasm.wasm",
-        "to": "sql-wasm.wasm"
       },
       {
         "from": "apps/desktop/resources/dictionaries",

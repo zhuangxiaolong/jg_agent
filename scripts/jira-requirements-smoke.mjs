@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 
 // 真实 Electron/IPC/DPAPI/SQLite/Git + 明确合成的本地 HTTP 服务；真实用户 Jira 不在本脚本范围。
 const root = await mkdtemp(path.join(tmpdir(), 'jinggong-jira-requirements-'));
@@ -74,9 +74,8 @@ async function waitDocument(page, name) {
   return (await documents(page)).find(document => document.name === name);
 }
 async function databaseSession(id) {
-  const SQL = await initSqlJs();
-  const database = new SQL.Database(await readFile(path.join(data, 'database/jinggong-agent.db')));
-  try { const statement = database.prepare('SELECT value FROM sessions WHERE id = ?'); statement.bind([id]); assert.ok(statement.step()); const value = JSON.parse(statement.get()[0]); statement.free(); return value; }
+  const database = new DatabaseSync(path.join(data, 'database/jinggong-agent.db'));
+  try { const row = database.prepare('SELECT value FROM sessions WHERE id = ?').get(id); assert.ok(row); return JSON.parse(row.value); }
   finally { database.close(); }
 }
 async function persistReport(passed, extra = {}) {

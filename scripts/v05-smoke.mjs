@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 
 // 仅 Jira HTTP 与认证输入为合成夹具；真实桌面、IPC、Git Worktree、DPAPI、SQLite 不替换。
 const root = await mkdtemp(path.join(tmpdir(), 'jinggong-v05-'));
@@ -74,8 +74,8 @@ async function launch() {
 }
 async function databaseRecord(table, id, keyColumn = 'id') {
   assert.ok(['sessions', 'settings'].includes(table)); assert.ok(['id', 'key'].includes(keyColumn));
-  const SQL = await initSqlJs(), database = new SQL.Database(await readFile(path.join(data, 'database/jinggong-agent.db')));
-  try { const statement = database.prepare(`SELECT value FROM ${table} WHERE ${keyColumn} = ?`); statement.bind([id]); assert.ok(statement.step()); const value = JSON.parse(statement.get()[0]); statement.free(); return value; }
+  const database = new DatabaseSync(path.join(data, 'database/jinggong-agent.db'));
+  try { const row = database.prepare(`SELECT value FROM ${table} WHERE ${keyColumn} = ?`).get(id); assert.ok(row); return JSON.parse(row.value); }
   finally { database.close(); }
 }
 async function snapshot(page) { return page.evaluate(() => window.jinggong.bootstrap()); }
@@ -183,11 +183,11 @@ try {
   await expect.poll(async () => await databaseRecord('settings', 'layout', 'key')).toEqual(hiddenLayout);
   state.offline = true; await stop();
   // 模拟升级前保存的只读会话，重启后必须自动迁移并保留其历史与运行时线程。
-  const upgradeSql = await initSqlJs(), upgradePath = path.join(data, 'database/jinggong-agent.db');
-  const upgradeDb = new upgradeSql.Database(await readFile(upgradePath));
+  const upgradePath = path.join(data, 'database/jinggong-agent.db');
+  const upgradeDb = new DatabaseSync(upgradePath);
   const legacyFirst = { ...(await databaseRecord('sessions', firstSession.id)), mode: 'read', runtimeThreadId: 'legacy-thread-fixture', runtimeCapabilitiesVersion: 3 };
-  upgradeDb.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(legacyFirst), firstSession.id]);
-  await writeFile(upgradePath, upgradeDb.export()); upgradeDb.close();
+  upgradeDb.prepare('UPDATE sessions SET value = ? WHERE id = ?').run(JSON.stringify(legacyFirst), firstSession.id);
+  upgradeDb.close();
   page = await launch();
   const upgraded = (await snapshot(page)).sessions.find(item => item.id === firstSession.id);
   assert.equal(upgraded.mode, 'develop'); assert.equal(upgraded.runtimeThreadId, 'legacy-thread-fixture');

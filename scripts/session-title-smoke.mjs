@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
-import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 
 // 使用真实 Electron、IPC、SQLite 和命名流程；不配置密钥、不调用模型或 Jira。
 // 发送会在 Runtime 预检失败，确认标题生成不依赖模型任务成功。
@@ -29,20 +29,17 @@ async function sendWithoutRuntime(id, prompt) {
   assert.ok(failure, '本测试未配置模型，发送应在预检阶段失败');
 }
 async function seedHistory(fixtures) {
-  const require = createRequire(import.meta.url);
-  const SQL = await initSqlJs({ locateFile: name => require.resolve(`sql.js/dist/${name}`) });
   const filename = path.join(dataRoot, 'database', 'jinggong-agent.db');
-  const db = new SQL.Database(await readFile(filename));
+  const db = new DatabaseSync(filename);
   try {
     for (const { session, prompts } of fixtures) {
       const saved = { ...session, title: session.imported ? '会话 2026/11/10 09:00' : session.title, titleSource: undefined };
-      db.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(saved), session.id]);
+      db.prepare('UPDATE sessions SET value = ? WHERE id = ?').run(JSON.stringify(saved), session.id);
       for (const text of prompts) {
         const event = { id: randomUUID(), sessionId: session.id, type: 'user', text, createdAt: new Date().toISOString() };
-        db.run('INSERT INTO events(id, session_id, value) VALUES (?, ?, ?)', [event.id, session.id, JSON.stringify(event)]);
+        db.prepare('INSERT INTO events(id, session_id, value) VALUES (?, ?, ?)').run(event.id, session.id, JSON.stringify(event));
       }
     }
-    await writeFile(filename, db.export());
   } finally { db.close(); }
 }
 

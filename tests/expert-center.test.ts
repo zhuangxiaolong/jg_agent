@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 import type { Session } from '../packages/domain/src';
 import type { ExpertRun } from '../packages/domain/src/expert';
 import { LocalStore } from '../packages/storage/src';
@@ -54,11 +54,9 @@ test('升级时移除已删除的售后专家并重置旧会话选择', async ()
     store.selectExpert(session.id, { profileId: 'after-sales', scope: 'auto' });
     store.close();
 
-    const sql = await initSqlJs();
-    const database = new sql.Database(await readFile(filename));
-    database.run('INSERT INTO expert_profiles VALUES (?, ?)', ['after-sales', JSON.stringify({ id: 'after-sales', name: '售后专家' })]);
-    database.run('PRAGMA user_version = 29');
-    await writeFile(filename, Buffer.from(database.export()));
+    const database = new DatabaseSync(filename);
+    database.prepare('INSERT INTO expert_profiles VALUES (?, ?)').run('after-sales', JSON.stringify({ id: 'after-sales', name: '售后专家' }));
+    database.exec('PRAGMA user_version = 29');
     database.close();
 
     store = await LocalStore.open(filename);
@@ -77,9 +75,9 @@ test('v17 升级保留会话并备份原始字节，持久化档案、隔离来�
   const previousFetch = globalThis.fetch;
   try {
     store.saveSession(session);store.close();
-    const sql = await initSqlJs(), db = new sql.Database(await readFile(filename));
-    db.run('DROP TABLE expert_profiles; DROP TABLE expert_runs; DROP TABLE expert_bindings; DROP TABLE expert_eval_runs; DROP TABLE expert_eval_cases; PRAGMA user_version=17');
-    const before=Buffer.from(db.export());db.close();await writeFile(filename,before);
+    const db = new DatabaseSync(filename);
+    db.exec('DROP TABLE expert_profiles; DROP TABLE expert_runs; DROP TABLE expert_bindings; DROP TABLE expert_eval_runs; DROP TABLE expert_eval_cases; PRAGMA user_version=17');
+    db.close();const before=await readFile(filename);
     store=await LocalStore.open(filename);
     const backup=(await readdir(directory)).find(n=>n.includes('pre-v31-from-v17-'));
     assert.deepEqual(await readFile(path.join(directory,backup!)),before);

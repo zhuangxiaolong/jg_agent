@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 import { LocalStore, LEGACY_PROVIDER_ID } from '../packages/storage/src/index';
 import type { JiraIssue, ManagedDocument, ModelRoutingPolicy, Session } from '../packages/domain/src/index';
 import type { WeComDeliveryRecord } from '../packages/wecom-notification/src/desktop-service';
@@ -29,7 +29,6 @@ test('v30 遗留 Grok Runtime 数据升级到 Codex 并清理旧表', async () =
   const filename = join(root, 'agent.db');
   let store: LocalStore | undefined;
   try {
-    const sql = await initSqlJs();
     store = await LocalStore.open(filename);
     const project = { id: 'legacy-project', name: '旧项目', path: root, branch: 'main' };
     const session: Session = {
@@ -41,9 +40,9 @@ test('v30 遗留 Grok Runtime 数据升级到 Codex 并清理旧表', async () =
     store.saveSession(session);
     store.close(); store = undefined;
 
-    const legacy = new sql.Database(await readFile(filename));
+    const legacy = new DatabaseSync(filename);
     const legacySession = { ...session, runtimeKind: 'grok_build_acp', grokBinding: { providerId: 'old-provider', model: 'grok-4' } };
-    legacy.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(legacySession), session.id]);
+    legacy.prepare('UPDATE sessions SET value = ? WHERE id = ?').run(JSON.stringify(legacySession), session.id);
     const settings = [
       ['runtime-kind', { kind: 'grok_build_acp' }],
       ['delivery-schedules', [
@@ -57,23 +56,22 @@ test('v30 遗留 Grok Runtime 数据升级到 Codex 并清理旧表', async () =
       ['grok-runtime', { providerId: 'old-provider' }],
     ] as const;
     for (const [key, value] of settings) {
-      legacy.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]);
+      legacy.prepare('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, JSON.stringify(value));
     }
-    legacy.run('CREATE TABLE grok_provider_profiles(id TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    legacy.run('CREATE TABLE grok_model_profiles(id TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    legacy.run('INSERT INTO grok_provider_profiles VALUES (?, ?)', ['old-provider', '{}']);
-    legacy.run('INSERT INTO grok_model_profiles VALUES (?, ?)', ['old-model', '{}']);
-    legacy.run('PRAGMA user_version = 30');
-    await writeFile(filename, legacy.export());
+    legacy.exec('CREATE TABLE grok_provider_profiles(id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    legacy.exec('CREATE TABLE grok_model_profiles(id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    legacy.prepare('INSERT INTO grok_provider_profiles VALUES (?, ?)').run('old-provider', '{}');
+    legacy.prepare('INSERT INTO grok_model_profiles VALUES (?, ?)').run('old-model', '{}');
+    legacy.exec('PRAGMA user_version = 30');
     legacy.close();
 
     store = await LocalStore.open(filename);
     assert.equal(store.getSession(session.id)?.runtimeKind, 'codex');
     assert.equal(Object.hasOwn(store.getSession(session.id)!, 'grokBinding'), false);
-    const upgraded = new sql.Database(await readFile(filename));
+    const upgraded = new DatabaseSync(filename);
     const settingValue = (key: string) => {
-      const rows = upgraded.exec('SELECT value FROM settings WHERE key = ?', [key]);
-      return rows.length ? JSON.parse(String(rows[0].values[0][0])) : undefined;
+      const row = upgraded.prepare('SELECT value FROM settings WHERE key = ?').get(key) as { value: string } | undefined;
+      return row ? JSON.parse(String(row.value)) : undefined;
     };
     assert.deepEqual(settingValue('runtime-kind'), { kind: 'codex' });
     assert.deepEqual(settingValue('delivery-schedules'), [
@@ -85,8 +83,8 @@ test('v30 遗留 Grok Runtime 数据升级到 Codex 并清理旧表', async () =
       { taskType: 'code_review', runtimeKind: 'codex', providerId: 'new-provider', modelId: 'gpt-5' },
     ] });
     assert.equal(settingValue('grok-runtime'), undefined);
-    assert.deepEqual(upgraded.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('grok_provider_profiles', 'grok_model_profiles')"), []);
-    assert.equal(upgraded.exec('PRAGMA user_version')[0].values[0][0], 31);
+    assert.deepEqual(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('grok_provider_profiles', 'grok_model_profiles')").all(), []);
+    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 31);
     upgraded.close();
   } finally { store?.close(); await rm(root, { recursive: true, force: true }); }
 });
@@ -96,9 +94,8 @@ test('v1 数据库真实升级到当前 schema，保留项目/会话/事件，�
   const filename = join(root, 'old.db');
   let store: LocalStore | undefined;
   try {
-    const sql = await initSqlJs();
-    const db = new sql.Database();
-    db.run(`CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,value TEXT NOT NULL);
+    const db = new DatabaseSync(filename);
+    db.exec(`CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,value TEXT NOT NULL);
       CREATE TABLE sessions(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),created_at TEXT NOT NULL,value TEXT NOT NULL);
       CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,session_id TEXT NOT NULL REFERENCES sessions(id),value TEXT NOT NULL);
       CREATE INDEX events_session ON events(session_id,seq);
@@ -106,11 +103,11 @@ test('v1 数据库真实升级到当前 schema，保留项目/会话/事件，�
     const project = { id: 'old-project', name: '旧项目', path: '/old', branch: 'main' };
     const session: Session = { id: 'old-session', projectId: project.id, title: '历史会话', workspacePath: '/worktree', branch: 'agent/old', status: 'completed', createdAt: '2026-11-01T00:00:00Z', model: 'old-model' };
     const event = { id: 'old-event', sessionId: session.id, type: 'message', text: '旧版本消息', createdAt: '2026-11-01T00:00:01Z' };
-    db.run('INSERT INTO projects VALUES (?,?,?)', [project.id, project.path, JSON.stringify(project)]);
-    db.run('INSERT INTO sessions VALUES (?,?,?,?)', [session.id, project.id, session.createdAt, JSON.stringify(session)]);
-    db.run('INSERT INTO events(id,session_id,value) VALUES (?,?,?)', [event.id, session.id, JSON.stringify(event)]);
-    db.run('INSERT INTO settings VALUES (?,?)', ['provider', JSON.stringify({ baseUrl: 'https://old.example.invalid/v1', model: 'old-model', hasKey: true })]);
-    await writeFile(filename, db.export()); db.close();
+    db.prepare('INSERT INTO projects VALUES (?,?,?)').run(project.id, project.path, JSON.stringify(project));
+    db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').run(session.id, project.id, session.createdAt, JSON.stringify(session));
+    db.prepare('INSERT INTO events(id,session_id,value) VALUES (?,?,?)').run(event.id, session.id, JSON.stringify(event));
+    db.prepare('INSERT INTO settings VALUES (?,?)').run('provider', JSON.stringify({ baseUrl: 'https://old.example.invalid/v1', model: 'old-model', hasKey: true }));
+    db.close();
     store = await LocalStore.open(filename);
     assert.deepEqual(store.listProjects(), [project]);
     assert.deepEqual(store.getSession(session.id), { ...session, workMode: 'development', delegationMode: undefined });
@@ -126,8 +123,8 @@ test('v1 数据库真实升级到当前 schema，保留项目/会话/事件，�
     assert.equal(store.getSession(session.id)?.runtimeExecutionRulesVersion, 1);
     for (const invalid of [-1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => store!.saveSession({ ...store!.getSession(session.id)!, runtimeExecutionRulesVersion: invalid }), /执行指引版本无效/);
     assert.equal(store.getSession(session.id)?.runtimeExecutionRulesVersion, 1);
-    const upgraded = new sql.Database(await readFile(filename));
-    assert.equal(upgraded.exec('PRAGMA user_version')[0].values[0][0], 31); upgraded.close();
+    const upgraded = new DatabaseSync(filename);
+    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 31); upgraded.close();
     store.deleteModelProvider(LEGACY_PROVIDER_ID); store.close(); store = await LocalStore.open(filename);
     assert.deepEqual(store.listProviders(), [], '删除旧 Provider 后不会在重启时被旧配置复活');
   } finally { store?.close(); await rm(root, { recursive: true, force: true }); }
@@ -152,10 +149,9 @@ test('历史会话模式归一化为普通会话，保留关联、别名和消�
     store.appendEvent(event);
     store.close();
 
-    const sql = await initSqlJs();
-    const legacy = new sql.Database(await readFile(filename));
-    for (const session of historical) legacy.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(session), session.id]);
-    await writeFile(filename, legacy.export()); legacy.close();
+    const legacy = new DatabaseSync(filename);
+    for (const session of historical) legacy.prepare('UPDATE sessions SET value = ? WHERE id = ?').run(JSON.stringify(session), session.id);
+    legacy.close();
 
     store = await LocalStore.open(filename);
     for (const session of historical) {
@@ -164,8 +160,8 @@ test('历史会话模式归一化为普通会话，保留关联、别名和消�
     }
     assert.equal(store.listSessions().some(session => Object.hasOwn(session, 'mode')), false);
     assert.deepEqual(store.events('read'), [event]);
-    const normalized = new sql.Database(await readFile(filename));
-    for (const [json] of normalized.exec('SELECT value FROM sessions')[0].values) assert.equal(Object.hasOwn(JSON.parse(String(json)), 'mode'), false);
+    const normalized = new DatabaseSync(filename);
+    for (const row of normalized.prepare('SELECT value FROM sessions').all() as Array<{ value: string }>) assert.equal(Object.hasOwn(JSON.parse(String(row.value)), 'mode'), false);
     normalized.close();
     store.saveSession(historical[0]);
     assert.equal(Object.hasOwn(store.getSession('read')!, 'mode'), false);
@@ -183,19 +179,17 @@ test('v4 升级到 v5 后可持久化无项目会话与事件，外键保持完�
   const filename = join(root, 'v4.db');
   let store: LocalStore | undefined;
   try {
-    const sql = await initSqlJs();
-    const db = new sql.Database();
-    db.run(`CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,value TEXT NOT NULL);
+    const db = new DatabaseSync(filename);
+    db.exec(`CREATE TABLE projects(id TEXT PRIMARY KEY,path TEXT UNIQUE NOT NULL,value TEXT NOT NULL);
       CREATE TABLE sessions(id TEXT PRIMARY KEY,project_id TEXT NOT NULL REFERENCES projects(id),created_at TEXT NOT NULL,value TEXT NOT NULL);
       CREATE TABLE events(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,session_id TEXT NOT NULL REFERENCES sessions(id),value TEXT NOT NULL);
       CREATE INDEX events_session ON events(session_id,seq);
       CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); PRAGMA user_version=4;`);
     const project = { id: 'legacy-project', name: '旧项目', path: '/legacy', branch: 'main' };
     const oldSession: Session = { id: 'legacy-session', projectId: project.id, title: '历史会话', workspacePath: '/legacy-worktree', branch: 'agent/legacy', status: 'completed', createdAt: '2026-11-01T00:00:00Z', model: 'legacy-model' };
-    db.run('INSERT INTO projects VALUES (?,?,?)', [project.id, project.path, JSON.stringify(project)]);
-    db.run('INSERT INTO sessions VALUES (?,?,?,?)', [oldSession.id, project.id, oldSession.createdAt, JSON.stringify(oldSession)]);
-    db.run('INSERT INTO events(id,session_id,value) VALUES (?,?,?)', ['legacy-event', oldSession.id, JSON.stringify({ id: 'legacy-event', sessionId: oldSession.id, type: 'message', text: '旧事件', createdAt: oldSession.createdAt })]);
-    await writeFile(filename, db.export());
+    db.prepare('INSERT INTO projects VALUES (?,?,?)').run(project.id, project.path, JSON.stringify(project));
+    db.prepare('INSERT INTO sessions VALUES (?,?,?,?)').run(oldSession.id, project.id, oldSession.createdAt, JSON.stringify(oldSession));
+    db.prepare('INSERT INTO events(id,session_id,value) VALUES (?,?,?)').run('legacy-event', oldSession.id, JSON.stringify({ id: 'legacy-event', sessionId: oldSession.id, type: 'message', text: '旧事件', createdAt: oldSession.createdAt }));
     db.close();
 
     store = await LocalStore.open(filename);
@@ -216,11 +210,11 @@ test('v4 升级到 v5 后可持久化无项目会话与事件，外键保持完�
     assert.deepEqual(store.events(oldSession.id).map(item => item.id), ['legacy-event']);
     store.close(); store = undefined;
 
-    const upgraded = new sql.Database(await readFile(filename));
-    assert.equal(upgraded.exec('PRAGMA user_version')[0].values[0][0], 31);
-    assert.deepEqual(upgraded.exec('PRAGMA foreign_key_check'), []);
-    const nullProject = upgraded.exec('SELECT project_id FROM sessions WHERE id = \'standalone-session\'');
-    assert.equal(nullProject[0].values[0][0], null);
+    const upgraded = new DatabaseSync(filename);
+    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 31);
+    assert.deepEqual(upgraded.prepare('PRAGMA foreign_key_check').all(), []);
+    const nullProject = upgraded.prepare('SELECT project_id FROM sessions WHERE id = ?').get('standalone-session') as { project_id: string | null };
+    assert.equal(nullProject.project_id, null);
     upgraded.close();
   } finally { store?.close(); await rm(root, { recursive: true, force: true }); }
 });
@@ -301,8 +295,8 @@ test('Jira旧配置不补写默认，新项目及日期字段真实重开保留�
     store.close(); store = await LocalStore.open(filename);
     assert.deepEqual(store.getJira(), configured);
     assert.equal((await readFile(filename)).includes(Buffer.from(secret)), false);
-    const sql = await initSqlJs(); const db = new sql.Database(await readFile(filename));
-    assert.equal(db.exec('PRAGMA user_version')[0].values[0][0], 31); db.close();
+    const db = new DatabaseSync(filename);
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 31); db.close();
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
 });
 

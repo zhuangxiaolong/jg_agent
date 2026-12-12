@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 import { LocalStore } from '../packages/storage/src';
 import type { Session } from '../packages/domain/src';
 
@@ -53,10 +53,9 @@ test('旧库不推断未保存偏好，损坏的模型默认值保守忽略', as
   let store = await LocalStore.open(filename);
   try {
     store.saveSession(session); store.close();
-    const SQL = await initSqlJs();
-    const database = new SQL.Database(await readFile(filename));
-    database.run('INSERT INTO settings(key,value) VALUES (?,?)', ['session-model-defaults', JSON.stringify({ providerId: 'provider-a', model: 'model-a', reasoningEffort: 'invalid' })]);
-    await writeFile(filename, database.export()); database.close();
+    const database = new DatabaseSync(filename);
+    database.prepare('INSERT INTO settings(key,value) VALUES (?,?)').run('session-model-defaults', JSON.stringify({ providerId: 'provider-a', model: 'model-a', reasoningEffort: 'invalid' }));
+    database.close();
     store = await LocalStore.open(filename);
     assert.equal(store.getSessionModelDefaults(), undefined);
     assert.deepEqual(store.getSession(session.id), { ...session, workMode: 'development', delegationMode: 'off' });

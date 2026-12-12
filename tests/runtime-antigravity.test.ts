@@ -8,6 +8,7 @@ import { createRuntimeManager } from '../packages/agent-runtime/src/manager';
 import { automaticAgentTaskAvailability, runtimeCapabilityMatrix } from '../packages/agent-orchestrator/src/runtime-capabilities';
 import { LocalStore } from '../packages/storage/src';
 import { AntigravityRuntimeAdapter } from '../packages/agent-runtime/src/antigravity-adapter';
+import { browserActionSchema } from '../packages/agent-runtime/src/browser-tool';
 import { antigravityCliArguments, antigravityCliEnvironment, configureAntigravityCliHome, withAntigravityCliRelayRetries } from '../packages/agent-runtime/src/antigravity-cli-adapter';
 
 test('模型 ID 与已保存的别名共用 Gemini SDK 路由', () => {
@@ -20,6 +21,14 @@ test('模型 ID 与已保存的别名共用 Gemini SDK 路由', () => {
   assert.equal(resolveModelRuntime(provider, 'relay-alias'), 'antigravity_sdk');
   assert.equal(resolveModelRuntime(provider, 'relay-alias', 'antigravity_cli'), 'antigravity_cli');
   assert.equal(resolveModelRuntime(provider, 'gpt-5.5'), 'codex');
+});
+
+test('内置浏览器 HTTP 状态检查接受 Bearer 请求头并限制重写连接边界的请求头', () => {
+  assert.deepEqual(browserActionSchema.parse({
+    action: 'http_status', url: 'http://localhost:58778/api/example',
+    headers: { Authorization: 'Bearer test-token' },
+  }).headers, { Authorization: 'Bearer test-token' });
+  assert.throws(() => browserActionSchema.parse({ action: 'http_status', url: 'http://localhost', headers: ['Authorization'] }));
 });
 
 test('未注册的 Antigravity 不会调用 Codex，实验能力单独声明', async () => {

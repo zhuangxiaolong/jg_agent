@@ -14,7 +14,6 @@ const main = path.join(root, 'main.cjs'), bootstrapFile = path.join(root, 'boots
 const checks = [], logs = [], uiErrors = [];
 await Promise.all([mkdir(home), mkdir(path.join(root, 'appdata')), mkdir(path.join(root, 'localappdata')), mkdir(output, { recursive: true })]);
 await build({ entryPoints: ['apps/desktop/src/main/index.ts'], bundle: true, platform: 'node', format: 'cjs', outfile: main, external: ['electron'], define: { __dirname: JSON.stringify(path.resolve('dist')) }, plugins: [
-  { name: 'fixture-sqljs', setup(build) { build.onResolve({ filter: /^sql\.js$/ }, () => ({ path: path.resolve('node_modules/sql.js/dist/sql-wasm.js'), external: true })); } },
   { name: 'fixture-lifecycle', setup(build) { build.onLoad({ filter: /apps[\\/]desktop[\\/]src[\\/]main[\\/]index\.ts$/ }, async args => ({ contents: await readFile(args.path, 'utf8') + '\n;(globalThis as any).__sessionDefaultsFixture = { getStore: () => store, runs };', loader: 'ts' })); } }
 ], logLevel: 'silent' });
 await writeFile(bootstrapFile, [

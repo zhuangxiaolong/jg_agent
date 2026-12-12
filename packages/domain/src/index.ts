@@ -32,7 +32,10 @@ export type WorkspaceAccess = 'read' | 'write';
 export interface DesktopWorkspaceRepository { id: string; alias: string; name: string; rootPath: string; role: WorkspaceRepositoryRole; primary: boolean; access: WorkspaceAccess; description?: string; defaultBranch?: string; currentBranch?: string; remoteUrl?: string; status?: 'clean' | 'dirty' | 'conflicted' | 'unavailable' }
 export interface DesktopWorkspace { id: string; name: string; description?: string; system?: string; instructions?: string; primaryRepositoryId?: string; repositories: DesktopWorkspaceRepository[]; createdAt: string; updatedAt: string }
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
-export const RUNTIME_KINDS = ['jinggong', 'codex', 'claude_agent_sdk', 'antigravity_sdk', 'antigravity_cli'] as const;
+export const ACTIVE_RUNTIME_KINDS = ['codex', 'claude_agent_sdk', 'antigravity_sdk', 'antigravity_cli'] as const;
+export const RETIRED_RUNTIME_KINDS = ['jinggong'] as const;
+export const RUNTIME_KINDS = [...RETIRED_RUNTIME_KINDS, ...ACTIVE_RUNTIME_KINDS] as const;
+export type ActiveRuntimeKind = typeof ACTIVE_RUNTIME_KINDS[number];
 export type RuntimeKind = typeof RUNTIME_KINDS[number];
 export type AntigravityRuntimeKind = 'antigravity_sdk';
 export type AntigravitySettings = Record<AntigravityRuntimeKind, boolean> & { antigravity_cli?: boolean; cliExecutablePath?: string };

@@ -4,7 +4,6 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { assertCommitBlocked } from './helpers/sqlite-commit';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import initSqlJs from 'sql.js';
 import { DatabaseSync } from 'node:sqlite';
 import { LocalStore } from '../packages/storage/src';
 import { createAgentTask, createTaskContract, taskContentHash, transitionAgentTask, verifyTaskLifecycleEventChain } from '../packages/agent-orchestrator/src';
@@ -172,11 +171,11 @@ test('不可变表有 SQLite 更新删除保护，审计 Hash 可发现载荷修
   try {
     register(f.store, f.task); f.store.appendTaskEvidence('session', 'task', proof());
     f.store.registerVerificationExecution({ runId: 'run', sessionId: 'session', projectId: 'project', recordHash: 'c'.repeat(64), manifestHash: 'd'.repeat(64), createdAt: timestamp });
-    const sql = await initSqlJs(); const db = new sql.Database(await readFile(f.path));
+    const db = new DatabaseSync(f.path);
     try {
       for (const table of ['agent_task_contracts', 'agent_task_lifecycle_events', 'agent_task_evidence', 'verification_executions']) {
-        assert.throws(() => db.run(`UPDATE ${table} SET value = '{}'`), /append-only/);
-        assert.throws(() => db.run(`DELETE FROM ${table}`), /append-only/);
+        assert.throws(() => db.exec(`UPDATE ${table} SET value = '{}'`), /append-only/);
+        assert.throws(() => db.exec(`DELETE FROM ${table}`), /append-only/);
       }
     } finally { db.close(); }
     const events = f.store.listTaskLifecycleEvents('session', 'task');
@@ -189,9 +188,10 @@ test('v8 迁移前备份原始字节，升级保留旧任务且不补造契约�
   const f = await fixture(); let store: LocalStore | undefined = f.store;
   try {
     store.saveAgentTasksForSession('session', [f.task]); store.close(); store = undefined;
-    const sql = await initSqlJs(); const db = new sql.Database(await readFile(f.path));
-    db.run('DROP TABLE agent_task_contracts; DROP TABLE agent_task_lifecycle_events; DROP TABLE agent_task_evidence; DROP TABLE verification_executions; DROP TABLE IF EXISTS grok_provider_profiles; DROP TABLE IF EXISTS grok_model_profiles; PRAGMA user_version = 8');
-    const original = Buffer.from(db.export()); db.close(); await writeFile(f.path, original);
+    const db = new DatabaseSync(f.path);
+    db.exec('DROP TABLE agent_task_contracts; DROP TABLE agent_task_lifecycle_events; DROP TABLE agent_task_evidence; DROP TABLE verification_executions; DROP TABLE IF EXISTS grok_provider_profiles; DROP TABLE IF EXISTS grok_model_profiles; PRAGMA user_version = 8');
+    db.close();
+    const original = await readFile(f.path);
     store = await LocalStore.open(f.path);
     const backups = (await readdir(f.root)).filter(name => name.includes('.pre-v31-from-v8-'));
     assert.equal(backups.length, 1); assert.deepEqual(await readFile(join(f.root, backups[0])), original);

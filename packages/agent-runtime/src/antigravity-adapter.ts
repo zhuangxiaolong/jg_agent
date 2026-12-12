@@ -14,7 +14,7 @@ import { RuntimeApprovals } from './runtime-approvals';
 import { BROWSER_TOOL } from './browser-tool';
 
 export const ANTIGRAVITY_SDK_VERSION = '0.1.24';
-export const ANTIGRAVITY_CAPABILITIES_VERSION = 1;
+export const ANTIGRAVITY_CAPABILITIES_VERSION = 2;
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGES = 20;
@@ -22,10 +22,17 @@ const TURN_TIMEOUT = 30 * 60 * 1000;
 const PROJECT_TOOL_INSTRUCTIONS = [
   '精工Agent已提供当前会话工作区的文件工具。SDK 显示的工作目录属于运行时私有目录，项目工具中的相对路径以会话绑定的工作区为根。',
   '用户要求了解当前项目时，先调用 list_project_files（path 为 "."）查找项目文件，再用 read_project_file 读取实际文件。已知文件路径时可直接读取。工具的 path 使用以 / 分隔的项目相对路径。',
+  '需要构建、测试、启动服务或检查 Git 时，调用 execute_command。命令在当前会话项目目录执行，每次都需要用户批准。需要保持运行的本地服务使用 Start-Process 启动，之后用 browser_action 检查服务。',
   '只有实际调用项目文件工具并核对返回结果后，才能判断工作区是否为空或文件是否不可访问。不得仅凭 SDK 工作目录、上下文中缺少文件内容或工具似乎不可用就声称无法访问项目。读取项目无需终端，根据实际工具结果回答，遇到读取失败时报告具体路径和工具错误。',
 ].join('\n');
 const nativeIdSchema = z.string().regex(/^[a-zA-Z0-9-]{32,128}$/);
 const usageSchema = z.object({ input_tokens: z.number().optional(), output_tokens: z.number().optional(), cache_read_tokens: z.number().optional() });
+const commandSchema = z.object({ command: z.string().min(1).max(2000), timeoutMs: z.number().int().min(1000).max(30 * 60 * 1000).optional() }).strict();
+const COMMAND_TOOL = {
+  type: 'function', name: 'execute_command',
+  description: '在当前会话绑定的项目目录执行 Windows PowerShell 命令。每次执行都需要用户批准。返回退出码与标准输出/错误。长时间服务应使用 Start-Process 启动。',
+  inputSchema: z.toJSONSchema(commandSchema),
+};
 const toolCallSchema = z.object({ id: z.string().uuid(), name: z.string().max(100), args: z.record(z.string(), z.unknown()) });
 const sdkEventSchema = z.discriminatedUnion('event', [
   z.object({ event: z.literal('delta'), text: z.string() }),
@@ -207,6 +214,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
       ...PROJECT_READ_TOOLS, ...(this.options.beforeWrite ? PROJECT_WRITE_TOOLS : []),
       ...(this.options.browser ? [BROWSER_TOOL] : []), ...(dictionary ? DICTIONARY_TOOLS : []),
       ...(documents ? AUTHORIZED_DIRECTORY_TOOLS.filter(tool => tool.name !== 'request_authorized_directory') : []),
+      ...(process.platform === 'win32' ? [COMMAND_TOOL] : []),
       ...(platform?.listTools() ?? []),
     ];
     const turnId = randomUUID();
@@ -276,6 +284,27 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
                   if (!allowed || abort.signal.aborted) throw new Error('本次浏览器操作未获批准');
                   return { text: (await this.options.browser(call.args)).text };
                 }
+                if (call.name === COMMAND_TOOL.name && process.platform === 'win32') {
+                  const command = commandSchema.parse(call.args);
+                  const allowed = await this.approvals.request(threadId, {
+                    title: '允许 Antigravity 在当前项目执行命令？', toolName: call.name,
+                    input: JSON.stringify({ command: this.clean(command.command, 2000), cwd: binding.cwd }),
+                  }, abort.signal);
+                  if (!allowed || abort.signal.aborted) throw new Error('本次命令执行未获批准');
+                  assertActive();
+                  const executable = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+                  const output = await new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve, reject) => {
+                    execFile(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command.command], {
+                      cwd: binding.cwd, env: process.env, windowsHide: true, encoding: 'utf8',
+                      timeout: command.timeoutMs ?? 10 * 60 * 1000, maxBuffer: 1024 * 1024, signal: abort.signal,
+                    }, (error, stdout, stderr) => {
+                      if (abort.signal.aborted) { reject(new Error('命令执行已取消')); return; }
+                      const exitCode = error && 'code' in error && typeof error.code === 'number' ? error.code : error ? 1 : 0;
+                      resolve({ exitCode, stdout: this.clean(stdout, 24000), stderr: this.clean(stderr, 12000) });
+                    });
+                  });
+                  return output;
+                }
                 if (PROJECT_WRITE_TOOLS.some(tool => tool.name === call.name)) {
                   if (!this.options.isToolAlwaysAllowed?.(call.name)) {
                     const allowed = await this.approvals.request(threadId, { title: '允许 Antigravity 修改当前工作区？', toolName: call.name, input: JSON.stringify({ path: this.clean(String(call.args.path ?? ''), 500) }) }, abort.signal);
@@ -316,7 +345,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     this.active.set(threadId, { process: child, abort, finished });
     try {
       this.options.onTurnStarted?.(threadId, turnId);
-      const instructions = [PROJECT_TOOL_INSTRUCTIONS, this.options.browser && '用户要求验证接口可达性时，调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。它从用户本机发送匿名请求。根据实际 HTTP 状态报告连通性和鉴权结果，区分浏览器登录态与匿名请求。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
+      const instructions = [PROJECT_TOOL_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
       write({ event: 'turn', threadId, nativeId: binding.nativeId, model: this.options.model, baseUrl: this.options.baseUrl, apiKey: this.options.apiKey, cwd: privateWorkspace, home: this.options.home, prompt: prompt + overview, images, instructions, reasoning: this.options.reasoningEffort, maxModelCalls: this.options.maxModelCalls, tools });
     } catch {
       await stop(new Error('Antigravity 请求无法发送'));

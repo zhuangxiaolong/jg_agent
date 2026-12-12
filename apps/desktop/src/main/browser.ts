@@ -134,9 +134,23 @@ export class BrowserManager {
     if (action.action === 'http_status') {
       if (!action.url) throw new Error('请提供待验证的 HTTP(S) 地址');
       const url = pageUrl(action.url);
-      const response = await fetch(url, { method: 'GET', redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(10000) });
-      await response.body?.cancel();
-      return { text: JSON.stringify({ method: 'GET', url, status: response.status }) };
+      const headers = action.headers ?? {};
+      if (Object.keys(headers).some(name => /^(host|connection|content-length|cookie|origin|referer)$/i.test(name))) throw new Error('HTTP 请求头包含不允许的字段');
+      const response = await fetch(url, { method: 'GET', headers, redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(10000) });
+      const reader = response.body?.getReader();
+      const chunks: Uint8Array[] = [];
+      let byteLength = 0;
+      while (reader && byteLength < 24000) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = value.subarray(0, 24000 - byteLength);
+        chunks.push(chunk);
+        byteLength += chunk.byteLength;
+        if (chunk.byteLength !== value.byteLength) { await reader.cancel(); break; }
+      }
+      if (reader && byteLength >= 24000) await reader.cancel();
+      const body = Buffer.concat(chunks).toString('utf8');
+      return { text: JSON.stringify({ method: 'GET', url, status: response.status, body }) };
     }
     const state = this.state(sessionId);
     if (action.tabId) { if (!state.tabs.some(tab => tab.id === action.tabId)) throw new Error('浏览器标签不存在'); state.active = action.tabId; this.layout(); this.publish(state); }

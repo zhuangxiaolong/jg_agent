@@ -4,8 +4,17 @@ node_modules/
 dist/
 release/
 release-v*/
+.pptx-work/
+.pptx_edit/
+contract_render_*/
 outputs/
 quote_inspect/
+.local-archive/
+_extract_*.py
+_inspect_xml.py
+contract_*extract.txt
+patch.diff
+.codex-patch
 .poc-data/
 .runtime-probe/
 test-results/

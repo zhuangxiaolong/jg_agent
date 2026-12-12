@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 
 // 仅使用临时数据与合成 Git 仓库；不配置凭据，不访问真实 Jira 或模型。
 const root = await mkdtemp(path.join(tmpdir(), 'jinggong-session-flow-'));
@@ -36,14 +36,12 @@ async function fixture(name) {
 }
 async function updateOfflineSession(id, update, events = []) {
   const filename = path.join(dataRoot, 'database', 'jinggong-agent.db');
-  const SQL = await initSqlJs({ locateFile: name => require.resolve(`sql.js/dist/${name}`) });
-  const db = new SQL.Database(await readFile(filename));
+  const db = new DatabaseSync(filename);
   try {
-    const row = db.exec('SELECT value FROM sessions WHERE id = ?', [id])[0]?.values[0]?.[0];
+    const row = db.prepare('SELECT value FROM sessions WHERE id = ?').get(id)?.value;
     assert.equal(typeof row, 'string');
-    db.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(update(JSON.parse(row))), id]);
-    for (const event of events) db.run('INSERT INTO events(id, session_id, value) VALUES (?, ?, ?)', [event.id, id, JSON.stringify(event)]);
-    await writeFile(filename, db.export());
+    db.prepare('UPDATE sessions SET value = ? WHERE id = ?').run(JSON.stringify(update(JSON.parse(row))), id);
+    for (const event of events) db.prepare('INSERT INTO events(id, session_id, value) VALUES (?, ?, ?)').run(event.id, id, JSON.stringify(event));
   } finally { db.close(); }
 }
 function offlineJira() {

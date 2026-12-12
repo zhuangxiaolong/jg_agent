@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { assertCommitBlocked } from './helpers/sqlite-commit';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import initSqlJs from 'sql.js';
+import { DatabaseSync } from 'node:sqlite';
 import { LocalStore } from '../packages/storage/src/index';
 import type { AgentEvent, AgentTask, ExpertCollaborationPlan, ExpertPlannerContext, Project, Session } from '../packages/domain/src/index';
 import { createAgentTask, createExpertCollaborationPlan, createTaskContract, transitionAgentTask } from '../packages/agent-orchestrator/src';
@@ -194,19 +194,19 @@ test('损坏、无版本与更高版本数据库保留原文件并拒绝覆盖',
     await writeFile(path, corrupted);
     await assert.rejects(LocalStore.open(path), /损坏/);
     assert.deepEqual(await readFile(path), corrupted);
-    const sql = await initSqlJs();
-    const db = new sql.Database();
-    db.run('CREATE TABLE other(value TEXT)');
-    await writeFile(path, db.export());
+    await rm(path, { force: true });
+    const db = new DatabaseSync(path);
+    db.exec('CREATE TABLE other(value TEXT)');
+    db.close();
     const unversioned = await readFile(path);
     await assert.rejects(LocalStore.open(path), /版本信息/);
     assert.deepEqual(await readFile(path), unversioned);
-    db.run('PRAGMA user_version = 999');
-    await writeFile(path, db.export());
+    const db2 = new DatabaseSync(path);
+    db2.exec('PRAGMA user_version = 999');
+    db2.close();
     const newer = await readFile(path);
     await assert.rejects(LocalStore.open(path), /版本较新/);
     assert.deepEqual(await readFile(path), newer);
-    db.close();
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -215,9 +215,8 @@ test('v4 数据库迁移后允许无项目会话并保留事件及外键约束',
   const path = join(root, 'agent.db');
   let store: LocalStore | undefined;
   try {
-    const sql = await initSqlJs();
-    const db = new sql.Database();
-    db.run(`
+    const db = new DatabaseSync(path);
+    db.exec(`
       PRAGMA foreign_keys = ON;
       CREATE TABLE projects (id TEXT PRIMARY KEY, path TEXT UNIQUE NOT NULL, value TEXT NOT NULL);
       CREATE TABLE sessions (id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), created_at TEXT NOT NULL, value TEXT NOT NULL);
@@ -229,7 +228,6 @@ test('v4 数据库迁移后允许无项目会话并保留事件及外键约束',
       INSERT INTO events(id, session_id, value) VALUES ('legacy-event', 'legacy-session', '{"id":"legacy-event","sessionId":"legacy-session","type":"delta","text":"保留","createdAt":"2026-11-04T00:00:01.000Z"}');
       PRAGMA user_version = 4;
     `);
-    await writeFile(path, db.export());
     db.close();
 
     store = await LocalStore.open(path, undefined, { recoverUnfinished: false });
