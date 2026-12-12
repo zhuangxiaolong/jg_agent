@@ -60,6 +60,23 @@ try {
   await expect(picker).toHaveValue('codex');
   await picker.selectOption('antigravity_sdk');
   await expect(picker).toHaveValue('antigravity_sdk');
+  await app.evaluate(({ BrowserWindow }, sessionId) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const createdAt = new Date().toISOString();
+    contents.send('agent:event', { id: 'smoke-antigravity-running', sessionId, type: 'status', text: 'running', createdAt });
+    contents.send('agent:event', {
+      id: 'smoke-antigravity-approval', sessionId, type: 'approval', text: '等待确认工具操作', createdAt,
+      approval: { requestId: 'a80b72ba-9e1b-48dd-8ec8-e53667627edb', title: '允许 Antigravity 修改当前工作区？', toolName: 'write_project_file', input: JSON.stringify({ path: 'src/sample.ts' }), state: 'pending' },
+    });
+  }, result.sessionId);
+  await expect(page.getByRole('button', { name: '始终允许', exact: true })).toBeVisible();
+  await expect(page.getByText('「始终允许」仅记住当前工作区对此工具的选择。', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '拒绝', exact: true }).click();
+  const approvalError = page.locator('.banner.error');
+  await expect(approvalError).toContainText('该会话的审批已失效');
+  await page.waitForTimeout(5200);
+  await expect(approvalError).toBeVisible();
+  await expect(approvalError).toHaveCount(0, { timeout: 5000 });
   console.log(`Windows Electron 回归通过 · ${await app.evaluate(({ app }) => app.getVersion())} · Gemini 自动匹配、切换和安装资源探针`);
 } finally {
   await app?.close();

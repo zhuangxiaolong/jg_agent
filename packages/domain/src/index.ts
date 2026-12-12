@@ -437,7 +437,7 @@ export interface DesktopApi {
     checkpoints(sessionId: string, runId: string): Promise<import('./run-lifecycle').AgentRunCheckpoint[]>;
     recover(sessionId: string, runId: string, decision: import('./run-lifecycle').AgentRunRecoveryDecision): Promise<import('./run-lifecycle').AgentRunRecord>;
   };
-  respondRuntimeApproval?(sessionId: string, requestId: string, decision: 'allow_once' | 'reject_once' | 'full'): Promise<void>;
+  respondRuntimeApproval?(sessionId: string, requestId: string, decision: 'allow_once' | 'allow_always' | 'reject_once' | 'full'): Promise<void>;
   performance?: {
     report(sessionId: string): Promise<import('../../performance/src/types').PerformanceReport>;
     settings(patch: Partial<import('../../performance/src/types').PerformanceSettings>): Promise<import('../../performance/src/types').PerformanceSettings>;
@@ -520,6 +520,7 @@ export interface DesktopApi {
   savePreferences(input: Preferences): Promise<Preferences>;
   saveLayout(input: LayoutPreferences): Promise<LayoutPreferences>;
   notifyCompletion(sessionTitle: string): Promise<void>;
+  notifyActionRequired(sessionTitle: string): Promise<void>;
   copyText(text: string): Promise<void>;
   openBrowser(sessionId: string, url?: string): Promise<void>;
   closeBrowser(sessionId: string): Promise<void>;

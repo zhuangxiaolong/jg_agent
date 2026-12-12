@@ -526,6 +526,7 @@ async function runDesktopSmoke() {
   await expect(page.getByRole('menu')).toHaveCount(0);
   checks.push('项目与会话不显示修改/删除按钮；右键和Shift+F10打开菜单，修改持久化且项目路径不变，Escape及外部点击关闭');
   assert.equal(await page.locator('.conversation-topline').count(), 0);
+  await expect(page.locator('.banner.notice, .banner.error')).toHaveCount(0, { timeout: 9000 });
   const originalSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize());
   for (const size of [[1440, 900], [1200, 800], [1000, 700]]) {
     await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), size);
@@ -623,8 +624,14 @@ async function runDesktopSmoke() {
     Notification.isSupported = () => false;
     const window = BrowserWindow.getAllWindows()[0];
     const flashFrame = window.flashFrame.bind(window);
+    const setOverlayIcon = window.setOverlayIcon.bind(window);
     globalThis.__taskbarFlashes = [];
+    globalThis.__taskbarOverlays = [];
     window.flashFrame = flag => { globalThis.__taskbarFlashes.push(flag); flashFrame(flag); };
+    window.setOverlayIcon = (icon, description) => {
+      globalThis.__taskbarOverlays.push({ description, size: icon?.getSize() });
+      return setOverlayIcon(icon, description);
+    };
     window.minimize(); window.blur();
   });
   await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized())).toBe(true);
@@ -632,28 +639,39 @@ async function runDesktopSmoke() {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
     const createdAt = new Date().toISOString();
     contents.send('agent:event', { id: 'smoke-running', sessionId, type: 'status', text: 'running', createdAt });
+    contents.send('agent:event', { id: 'smoke-waiting-approval', sessionId, type: 'status', text: 'waiting-approval', createdAt });
+    contents.send('agent:event', { id: 'smoke-waiting-approval-duplicate', sessionId, type: 'status', text: 'waiting-approval', createdAt });
+  }, session.id);
+  await expect(page.locator('body')).toContainText(`会话「${sessionDisplay}`);
+  await page.waitForFunction(() => globalThis.__completionToneCount === 3);
+  await expect(page.locator('body')).toContainText('等待您选择或输入');
+  await expect.poll(() => app.evaluate(() => globalThis.__taskbarFlashes.filter(Boolean).length)).toBe(1);
+  const attentionOverlay = await app.evaluate(() => globalThis.__taskbarOverlays.find(item => item.description === '会话等待您选择或输入'));
+  assert.deepEqual(attentionOverlay?.size, { width: 16, height: 16 }, '等待用户操作的任务栏角标必须载入有效图像');
+  await app.evaluate(({ BrowserWindow }, sessionId) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const createdAt = new Date().toISOString();
     contents.send('agent:event', { id: '08de2b2b-3bbd-42ee-ab33-f4d2c8f76eee', sessionId, type: 'status', text: 'completed', createdAt });
     contents.send('agent:event', { id: 'smoke-completed-duplicate', sessionId, type: 'status', text: 'completed', createdAt });
   }, session.id);
-  await expect(page.locator('body')).toContainText(`会话「${sessionDisplay}`);
-  await page.waitForFunction(() => globalThis.__completionToneCount === 2);
-  await expect.poll(() => app.evaluate(() => globalThis.__taskbarFlashes.filter(Boolean).length)).toBe(1);
+  await page.waitForFunction(() => globalThis.__completionToneCount === 5);
+  await expect.poll(() => app.evaluate(() => globalThis.__taskbarFlashes.filter(Boolean).length)).toBe(2);
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMinimized()), true, '完成提醒不应恢复窗口抢焦点');
   await app.evaluate(({ BrowserWindow }) => { const window = BrowserWindow.getAllWindows()[0]; window.restore(); window.show(); window.focus(); });
   await page.bringToFront();
   await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused())).toBe(true);
   assert.equal(await app.evaluate(() => globalThis.__taskbarFlashes.at(-1)), false, '聚焦后停止任务栏闪烁');
   await page.evaluate(() => window.jinggong.notifyCompletion('前台任务栏验收'));
-  assert.equal(await app.evaluate(() => globalThis.__taskbarFlashes.filter(Boolean).length), 1, '前台不应闪烁');
+  assert.equal(await app.evaluate(() => globalThis.__taskbarFlashes.filter(Boolean).length), 2, '前台不应闪烁');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
   await page.evaluate(() => window.jinggong.notifyCompletion('托盘隐藏窗口验收'));
   await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible())).toBe(true);
   assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFocused()), false, '从托盘提示时不抢焦点');
-  assert.equal(await app.evaluate(() => globalThis.__taskbarFlashes.filter(Boolean).length), 2);
+  assert.equal(await app.evaluate(() => globalThis.__taskbarFlashes.filter(Boolean).length), 3);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());
   await page.bringToFront();
   await expect.poll(() => app.evaluate(() => globalThis.__taskbarFlashes.at(-1))).toBe(false);
-  checks.push('Windows实际BrowserWindow：后台完成触发任务栏闪烁，不恢复最小化窗口；托盘隐藏时显示任务栏入口且不抢焦点；聚焦停止，前台与重复完成不重复闪烁；完成事件为测试注入，未调用模型');
+  checks.push('Windows实际BrowserWindow：后台等待用户输入和完成均触发任务栏提示，不恢复最小化窗口；托盘隐藏时提示不抢焦点；聚焦停止闪烁，重复状态不重复提示；事件由测试注入，未调用模型');
   await expect(page.getByLabel('会话已完成，尚未查看', { exact: true }).first()).toBeVisible();
   await page.locator('.project-item').click();
   await expect(page.getByLabel('项目有已完成会话', { exact: true })).toBeVisible();
@@ -661,8 +679,24 @@ async function runDesktopSmoke() {
   await page.locator('.session-item').first().click();
   await expect(page.getByLabel('会话已完成，尚未查看', { exact: true })).toHaveCount(0);
   checks.push('完成事件产生蓝点，折叠项目仍提示，点击会话后清除，重复完成不重复播放声音');
-  await expect(page.locator('.banner.notice').filter({ hasText: '已完成。' })).toHaveCount(0, { timeout: 4000 });
-  checks.push('完成横幅无需点击，在约 3 秒后自动关闭');
+  await expect(page.locator('.banner.notice').filter({ hasText: '已完成。' })).toHaveCount(0, { timeout: 9000 });
+  checks.push('会话完成提示保持自动关闭');
+  const otherModeSessionId = await page.evaluate(async () => {
+    const delivery = await window.jinggong.bootstrap('delivery');
+    const development = await window.jinggong.bootstrap('development');
+    return delivery.sessions.find(item => !development.sessions.some(visible => visible.id === item.id))?.id;
+  });
+  assert.ok(otherModeSessionId, '交付模式应包含开发模式看不到的会话');
+  await app.evaluate(({ BrowserWindow }, sessionId) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents;
+    const createdAt = new Date().toISOString();
+    for (const id of ['other-mode-waiting', 'other-mode-waiting-again']) {
+      contents.send('agent:event', { id, sessionId, type: 'status', text: 'waiting-approval', createdAt });
+    }
+  }, otherModeSessionId);
+  await expect(page.locator('.banner.notice')).toContainText('等待您选择或输入');
+  await page.waitForFunction(() => globalThis.__completionToneCount === 8);
+  checks.push('开发模式中能收到后台交付会话的等待提醒，重复等待事件只响一次');
   await app.evaluate(({ BrowserWindow }, sessionId) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
     const base = new Date().toISOString();

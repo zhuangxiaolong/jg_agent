@@ -82,7 +82,7 @@ const transitions: Record<AgentRunStatus, readonly AgentRunStatus[]> = {
   queued: ['preparing', 'stopping', 'cancelled', 'failed', 'interrupted'],
   preparing: ['running', 'waiting_tool', 'stopping', 'failed', 'cancelled', 'interrupted', 'recovery_required'],
   running: ['waiting_tool', 'stopping', 'completed', 'failed', 'cancelled', 'interrupted', 'recovery_required'],
-  waiting_tool: ['running', 'stopping', 'failed', 'cancelled', 'interrupted', 'recovery_required'],
+  waiting_tool: ['running', 'stopping', 'completed', 'failed', 'cancelled', 'interrupted', 'recovery_required'],
   stopping: ['cancelled', 'interrupted', 'failed'],
   completed: [], failed: [], cancelled: [], interrupted: ['preparing', 'recovery_required'], recovery_required: ['preparing', 'interrupted', 'cancelled'],
 };

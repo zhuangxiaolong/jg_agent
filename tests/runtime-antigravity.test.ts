@@ -44,6 +44,10 @@ test('SQLite 会话保留 Antigravity 原生标识和独立开关，默认 Runti
     assert.equal(store.getRuntimeKind(), 'codex');
     assert.deepEqual(store.getAntigravitySettings(), { antigravity_sdk: true, antigravity_cli: true });
     store.saveAntigravitySettings({ antigravity_sdk: false });
+    store.setAntigravityToolAlwaysAllowed(root, 'write_project_file', true);
+    assert.equal(store.isAntigravityToolAlwaysAllowed(root, 'write_project_file'), true);
+    assert.equal(store.isAntigravityToolAlwaysAllowed(path.join(root, 'other'), 'write_project_file'), false);
+    assert.equal(store.isAntigravityToolAlwaysAllowed(root, 'delete_project_file'), false);
     store.saveSession({ id: 'gemini-session', title: 'Gemini', status: 'idle', model: 'gemini-4-argon', createdAt: new Date().toISOString(), workspacePath: root, runtimeKind: 'antigravity_sdk', runtimeThreadId: 'platform-id', runtimeNativeSessionId: 'vendor-id' });
     store.close();
     reopened = undefined;
@@ -51,6 +55,8 @@ test('SQLite 会话保留 Antigravity 原生标识和独立开关，默认 Runti
     assert.equal(reopened.getSession('gemini-session')?.runtimeKind, 'antigravity_sdk');
     assert.equal(reopened.getSession('gemini-session')?.runtimeNativeSessionId, 'vendor-id');
     assert.deepEqual(reopened.getAntigravitySettings(), { antigravity_sdk: false, antigravity_cli: true });
+    assert.equal(reopened.isAntigravityToolAlwaysAllowed(root, 'write_project_file'), true);
+    assert.throws(() => reopened!.isAntigravityToolAlwaysAllowed(root, 'execute_command'), /授权参数无效/);
     assert.equal(reopened.getRuntimeKind(), 'codex');
   } finally {
     reopened?.close();

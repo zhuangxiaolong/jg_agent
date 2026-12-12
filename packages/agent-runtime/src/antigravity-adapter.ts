@@ -38,6 +38,7 @@ interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model' | 'ba
   executable: string;
   sidecar: string;
   projectName?: string;
+  isToolAlwaysAllowed?: (toolName: string) => boolean;
   onNativeSessionId?: (threadId: string, id: string) => void;
   sanitizeToolResult?: (data: Record<string, unknown>) => Record<string, unknown>;
   timeoutMs?: number;
@@ -276,8 +277,10 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
                   return { text: (await this.options.browser(call.args)).text };
                 }
                 if (PROJECT_WRITE_TOOLS.some(tool => tool.name === call.name)) {
-                  const allowed = await this.approvals.request(threadId, { title: '允许 Antigravity 修改当前工作区？', toolName: call.name, input: JSON.stringify({ path: this.clean(String(call.args.path ?? ''), 500) }) }, abort.signal);
-                  if (!allowed || abort.signal.aborted) throw new Error('本次工作区修改未获批准');
+                  if (!this.options.isToolAlwaysAllowed?.(call.name)) {
+                    const allowed = await this.approvals.request(threadId, { title: '允许 Antigravity 修改当前工作区？', toolName: call.name, input: JSON.stringify({ path: this.clean(String(call.args.path ?? ''), 500) }) }, abort.signal);
+                    if (!allowed || abort.signal.aborted) throw new Error('本次工作区修改未获批准');
+                  }
                 }
                 return broker.call(call.name, call.args);
               };

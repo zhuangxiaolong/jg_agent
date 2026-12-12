@@ -288,6 +288,7 @@ const api: DesktopApi = {
   saveRuntimeKind: kind => invoke('settings:runtime', kind),
   saveLayout: input => invoke('settings:layout', input),
   notifyCompletion: title => invoke('notification:complete', title),
+  notifyActionRequired: title => invoke('notification:attention', title),
   installUpdate: () => invoke('app:update-install'),
   checkForUpdate: () => invoke('app:update-check'),
   downloadUpdate: () => invoke('app:update-download'),

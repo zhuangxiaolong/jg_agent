@@ -27,6 +27,15 @@ import { benchmarkCases } from '../../expert-engine/src/cases';
 const SCHEMA_VERSION = 31;
 const EMPTY_TASK_EVENT_HASH = '0'.repeat(64);
 export const LEGACY_PROVIDER_ID = 'legacy-default';
+const ANTIGRAVITY_ALWAYS_ALLOWED_TOOLS = new Set(['write_project_file', 'delete_project_file']);
+
+function antigravityToolApprovalKey(workspacePath: string, toolName: string): string {
+  if (!isAbsolute(workspacePath) || !ANTIGRAVITY_ALWAYS_ALLOWED_TOOLS.has(toolName)) throw new Error('Antigravity 工作区工具授权参数无效');
+  const normalizedPath = resolve(workspacePath);
+  const workspaceIdentity = process.platform === 'win32' ? normalizedPath.toLowerCase() : normalizedPath;
+  const digest = createHash('sha256').update(workspaceIdentity + '\0' + toolName).digest('hex');
+  return 'antigravity-tool-approval:' + digest;
+}
 /** 审批事件可用于本地历史展示；完整工具参数只留在当前进程，不写入 SQLite。 */
 function safeRuntimeApproval(value: RuntimeApproval): RuntimeApproval {
   if (!value || typeof value.requestId !== 'string' || !value.requestId || !['pending', 'allowed', 'rejected', 'expired'].includes(value.state)) throw new Error('Runtime 审批事件无效');
@@ -2126,6 +2135,19 @@ export class LocalStore {
   setRuntimeAccess(mode: RuntimeAccess): void {
     if (mode !== 'full' && mode !== 'confirm') throw new Error('无效的会话访问模式');
     this.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['runtime-access', JSON.stringify(mode)]));
+  }
+
+  isAntigravityToolAlwaysAllowed(workspacePath: string, toolName: string): boolean {
+    const key = antigravityToolApprovalKey(workspacePath, toolName);
+    return this.rows<boolean>('SELECT value FROM settings WHERE key = ?', [key])[0] === true;
+  }
+
+  setAntigravityToolAlwaysAllowed(workspacePath: string, toolName: string, allowed: boolean): void {
+    const key = antigravityToolApprovalKey(workspacePath, toolName);
+    this.transaction(() => {
+      if (allowed) this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [key, JSON.stringify(true)]);
+      else this.db.run('DELETE FROM settings WHERE key = ?', [key]);
+    });
   }
 
   getRuntimeKind(): RuntimeKind {

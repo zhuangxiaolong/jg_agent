@@ -856,12 +856,13 @@ function emit(sessionId: string, type: AgentEvent['type'], text: string, request
   store.appendEvent(event);
   const ticket = runs.get(sessionId);
   if (ticket && type !== 'message' && type !== 'delta') {
+    const approvalPending = type === 'approval' && (approval?.state === 'pending' || (liveApprovals.get(sessionId)?.size ?? 0) > 0);
     const eventStatus: AgentRunRecord['status'] | undefined = type === 'error' ? 'failed' : type === 'status' && text === 'running' ? 'running'
       : type === 'status' && text === 'completed' ? 'completed'
         : type === 'status' && text === 'failed' ? 'failed'
           : type === 'status' && text === 'interrupted' ? 'interrupted'
-            : type === 'approval' ? 'waiting_tool' : undefined;
-    const eventType: AgentRunEvent['type'] = type === 'user' ? 'turn_started' : type === 'tool' ? 'tool_completed' : type === 'approval' ? 'tool_started' : eventStatus === 'completed' ? 'completed' : eventStatus === 'failed' ? 'failed' : eventStatus === 'interrupted' ? 'interrupted' : 'heartbeat';
+            : type === 'approval' ? approvalPending ? 'waiting_tool' : 'running' : undefined;
+    const eventType: AgentRunEvent['type'] = type === 'user' ? 'turn_started' : type === 'tool' ? 'tool_completed' : type === 'approval' && approval?.state === 'pending' ? 'tool_started' : eventStatus === 'completed' ? 'completed' : eventStatus === 'failed' ? 'failed' : eventStatus === 'interrupted' ? 'interrupted' : 'heartbeat';
     try {
       recordAgentRun(ticket, eventType, type === 'error' ? text : `${type} 事件已记录`, eventStatus);
       if (eventStatus && ['completed', 'failed', 'interrupted'].includes(eventStatus)) saveAgentRunCheckpoint(ticket, eventStatus === 'completed' ? ['当前轮 Runtime 执行完成'] : [], eventStatus === 'completed' ? [] : ['人工复核运行结果与工作区'], eventStatus === 'completed' ? ['已收到 Runtime 终态'] : ['终态验证未完成'], eventStatus === 'completed' ? [] : ['Runtime 或工具调用可能存在未确认结果']);
@@ -1369,6 +1370,7 @@ async function getRuntime(ticket: RunTicket, session: Session, skillPrompt = '')
       return new AntigravityRuntimeAdapter({
         ...runtimeOptions,
         projectName: store.listProjects().find(item => item.id === session.projectId)?.name,
+        isToolAlwaysAllowed: toolName => store.isAntigravityToolAlwaysAllowed(session.workspacePath, toolName),
         baseUrl: (provider?.baseUrl ?? '').replace(/\/v1(?:beta)?\/?$/i, '').replace(/\/$/, ''),
         executable: path.join(antigravitySdkRoot, 'python', 'python.exe'),
         sidecar: path.join(antigravitySdkRoot, 'sidecar.py'),
@@ -1399,7 +1401,10 @@ async function getRuntime(ticket: RunTicket, session: Session, skillPrompt = '')
       if (event.approval.state === 'pending') pendingApprovals.set(event.approval.requestId, event.approval);
       else pendingApprovals.delete(event.approval.requestId);
       const nextStatus = pendingApprovals.size ? 'waiting-approval' : 'running';
-      if (current.status !== nextStatus) store.saveSession({ ...current, status: nextStatus });
+      if (current.status !== nextStatus) {
+        store.saveSession({ ...current, status: nextStatus });
+        emit(current.id, 'status', nextStatus);
+      }
     }
     const terminal = event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text);
     if (terminal) {
@@ -2931,12 +2936,22 @@ if (primaryInstance) app.whenReady().then(async () => {
   });
   handle('settings:runtime', (value: unknown) => settings.saveRuntimeKind(z.enum(['codex', 'claude_agent_sdk']).parse(value)));
   handle('runtime:approval', async (value: unknown) => {
-    const input = z.object({ sessionId: idSchema, requestId: z.string().uuid(), decision: z.enum(['allow_once', 'reject_once', 'full']) }).strict().parse(value);
+    const input = z.object({ sessionId: idSchema, requestId: z.string().uuid(), decision: z.enum(['allow_once', 'allow_always', 'reject_once', 'full']) }).strict().parse(value);
     const ticket = runs.get(input.sessionId);
     const candidate = ticket && !ticket.cancelled ? runtimes.getForTicket(ticket) : undefined;
     if (!candidate?.respondApproval) throw new Error('该会话的审批已失效');
+    if (input.decision === 'allow_always') {
+      const session = store.getSession(input.sessionId);
+      const approval = liveApprovals.get(input.sessionId)?.get(input.requestId);
+      if (candidate.kind !== 'antigravity_sdk' || !session || !approval || approval.state !== 'pending' || !['write_project_file', 'delete_project_file'].includes(approval.toolName)) {
+        throw new Error('该工作区工具不支持始终允许');
+      }
+      await candidate.respondApproval(input.requestId, 'allow_once');
+      store.setAntigravityToolAlwaysAllowed(session.workspacePath, approval.toolName, true);
+      return;
+    }
     if (input.decision !== 'full') return candidate.respondApproval(input.requestId, input.decision);
-    if (isAntigravityRuntime(candidate.kind)) throw new Error('Antigravity 工作区写入只支持逐次批准');
+    if (isAntigravityRuntime(candidate.kind)) throw new Error('Antigravity 不支持通过审批启用全局完全访问');
     const previousAccess = store.getRuntimeAccess();
     store.setRuntimeAccess('full');
     try { await candidate.respondApproval(input.requestId, 'allow_once'); }
@@ -2969,6 +2984,16 @@ if (primaryInstance) app.whenReady().then(async () => {
       window.flashFrame(true);
     }
     if (Notification.isSupported()) new Notification({ title: '精工Agent', body: `会话「${clean(value.trim())}」已完成。`, silent: true }).show();
+  });
+  handle('notification:attention', (value: unknown) => {
+    if (typeof value !== 'string' || !value.trim() || value.length > 120) throw new Error('会话提醒标题无效');
+    if (process.platform === 'win32' && !window.isDestroyed() && (window.isMinimized() || !window.isVisible() || !window.isFocused())) {
+      if (!window.isVisible() && !window.isMinimized()) window.showInactive();
+      const badge = nativeImage.createFromPath(path.join(__dirname, 'renderer/assets/taskbar-attention.png'));
+      window.setOverlayIcon(badge, '会话等待您选择或输入');
+      window.flashFrame(true);
+    }
+    if (Notification.isSupported()) new Notification({ title: '精工Agent需要您的操作', body: '会话「' + clean(value.trim()) + '」等待您选择或输入。', silent: true }).show();
   });
   handle('app:update-install', () => {
     if (!updateDownloaded) throw new Error('当前没有已下载完成的更新');

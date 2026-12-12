@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
@@ -6,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { AntigravityRuntimeAdapter } from '../packages/agent-runtime/src/antigravity-adapter';
 import type { RuntimeEvent } from '../packages/agent-runtime/src';
+import { LocalStore } from '../packages/storage/src';
 
 // 运行随包的真实 Python、SDK 和 localharness。仅 Gemini HTTP 服务是本地测试替身。
 const root = path.resolve(process.env.JINGGONG_TEST_SDK_ROOT ?? 'apps/desktop/resources/runtime/antigravity_sdk');
@@ -13,6 +15,7 @@ const directory = await mkdtemp(path.join(os.tmpdir(), 'jinggong-antigravity-tes
 const workspace = path.join(directory, 'workspace');
 await mkdir(workspace);
 await writeFile(path.join(workspace, 'README.md'), 'workspace-marker');
+const store = await LocalStore.open(path.join(directory, 'settings.db'));
 const imagePath = path.join(workspace, 'fixture.png');
 await writeFile(imagePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aS1sAAAAASUVORK5CYII=', 'base64'));
 const requests: Array<{ url: string; key?: string; body: any }> = [];
@@ -46,7 +49,9 @@ const server = createServer(async (request, response) => {
     : listing && JSON.stringify(listing).includes('README.md')
     ? { name: 'read_project_file', args: { path: 'README.md' } }
     : last.includes('写项目')
-    ? { name: 'write_project_file', args: { path: 'new.md', content: 'approved' } }
+    ? { name: 'write_project_file', args: { path: last.includes('后续文件') ? 'next.md' : 'new.md', content: 'approved' } }
+    : last.includes('删除后续文件')
+    ? { name: 'delete_project_file', args: { path: 'next.md', expectedHash: createHash('sha256').update('approved').digest('hex') } }
     : undefined;
   const text = lastContent?.parts?.some((part: { functionResponse?: unknown }) => part.functionResponse) && JSON.stringify(lastContent).includes('workspace-marker') ? 'read-confirmed' : last.includes('恢复会话') ? 'resume-confirmed' : 'hello-from-sdk';
   const part = functionCall ? { functionCall } : { text };
@@ -60,10 +65,12 @@ const port = (server.address() as { port: number }).port;
 const events: RuntimeEvent[] = [];
 let nativeId: string | undefined;
 let approve = false;
+let rememberWrite = false;
 const options = {
   executable: path.join(root, 'python', 'python.exe'), sidecar: path.resolve('runtime/antigravity/sidecar.py'),
   home: path.join(directory, 'runtime'), baseUrl: `http://127.0.0.1:${port}`, model: 'gemini-4-argon', apiKey: 'test-antigravity-key',
   beforeWrite: async () => {}, onNativeSessionId: (_threadId: string, id: string) => { nativeId = id; }, timeoutMs: 20000,
+  isToolAlwaysAllowed: (tool: string) => store.isAntigravityToolAlwaysAllowed(workspace, tool),
 };
 const adapters: AntigravityRuntimeAdapter[] = [];
 const makeAdapter = () => {
@@ -71,7 +78,10 @@ const makeAdapter = () => {
   adapters.push(adapter);
   adapter.onEvent(event => {
     events.push(event);
-    if (event.approval?.state === 'pending') void adapter.respondApproval(event.approval.requestId, approve ? 'allow_once' : 'reject_once');
+    if (event.approval?.state === 'pending') {
+      if (approve && rememberWrite && event.approval.toolName === 'write_project_file') store.setAntigravityToolAlwaysAllowed(workspace, event.approval.toolName, true);
+      void adapter.respondApproval(event.approval.requestId, approve ? 'allow_once' : 'reject_once');
+    }
   });
   return adapter;
 };
@@ -131,6 +141,19 @@ try {
   assert.ok(events.some(event => event.approval?.state === 'allowed'));
   assert.equal(await readFile(path.join(workspace, 'new.md'), 'utf8'), 'approved');
 
+  rememberWrite = true;
+  await turn(resumed, thread, '写项目后续文件');
+  assert.deepEqual(events.filter(event => event.approval?.state === 'pending').map(event => event.approval!.toolName), ['write_project_file']);
+  assert.equal(await readFile(path.join(workspace, 'next.md'), 'utf8'), 'approved');
+  approve = false;
+  await rm(path.join(workspace, 'new.md'));
+  await turn(resumed, thread, '写项目');
+  assert.ok(!events.some(event => event.type === 'approval'));
+  assert.equal(await readFile(path.join(workspace, 'new.md'), 'utf8'), 'approved');
+  await turn(resumed, thread, '删除后续文件');
+  assert.ok(events.some(event => event.approval?.toolName === 'delete_project_file' && event.approval.state === 'rejected'));
+  assert.equal(await readFile(path.join(workspace, 'next.md'), 'utf8'), 'approved');
+
   assert.equal(await turn(resumed, thread, '上游空闲超时后恢复'), 'hello-from-sdk');
   assert.equal(idleTimeoutRetryAttempts, 2, '瞬时 504 后应自动重新发送模型请求');
 
@@ -147,5 +170,6 @@ try {
   await Promise.allSettled(adapters.map(adapter => adapter.close()));
   server.closeAllConnections();
   await new Promise<void>(resolve => server.close(() => resolve()));
+  store.close();
   await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }

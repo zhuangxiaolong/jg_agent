@@ -236,7 +236,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const [gitDiffHeight, setGitDiffHeight] = useState<number | null>(null);
   const [diffError, setDiffError] = useState('');
   const [unread, setUnread] = useState<Record<string, string>>({});
-  const [error, setError] = useTransientError();
+  const [error, setError] = useTransientError(8000);
   const [notice, setNotice] = useTransientError();
   const [showSettings, setShowSettings] = useState(false);
   const [newSessionMenu, setNewSessionMenu] = useState<{ x: number; y: number } | null>(null);
@@ -298,6 +298,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const layoutQueue = useRef<Promise<void>>(Promise.resolve());
   const resizeDrag = useRef<PanelResizeDrag | null>(null);
   const runningSessions = useRef(new Set<string>());
+  const attentionNotifiedSessions = useRef(new Set<string>());
   const sessionNames = useRef(new Map<string, string>());
   const activityEndRef = useRef<HTMLDivElement>(null);
   const project = data?.projects.find(item => item.id === projectId);
@@ -696,7 +697,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     } catch (reason) { setError(message(reason)); }
     finally { setBusy(''); }
   }
-  async function respondApproval(requestId: string, decision: 'allow_once' | 'reject_once' | 'full') {
+  async function respondApproval(requestId: string, decision: 'allow_once' | 'allow_always' | 'reject_once' | 'full') {
     const targetSessionId = sessionId;
     const marker = `${targetSessionId}:${requestId}`;
     if (!api.respondRuntimeApproval || approvalBusy.has(marker) || approvalSubmitted.has(marker) || !runtimeApprovals.some(event => event.approval?.requestId === requestId)) return;
@@ -704,6 +705,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     try {
       await api.respondRuntimeApproval(targetSessionId, requestId, decision);
       setApprovalSubmitted(current => new Set(current).add(marker));
+      if (decision === 'allow_always') setNotice('已始终允许当前工作区使用 ' + (runtimeApprovals.find(event => event.approval?.requestId === requestId)?.approval?.toolName || '该工具') + '，后续同工作区请求将自动批准。');
       if (decision === 'full') {
         setData(current => current ? { ...current, settings: { ...current.settings, runtimeAccess: 'full' } } : current);
         setNotice('已允许本次操作，所有会话从下一轮起使用完全访问。');
@@ -913,6 +915,18 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     };
     const off = api.onEvent(event => {
       if (!alive) return;
+      if (event.type === 'status' && event.text in statusLabels) {
+        if (event.text !== 'waiting-approval') attentionNotifiedSessions.current.delete(event.sessionId);
+        else if (!attentionNotifiedSessions.current.has(event.sessionId)) {
+          attentionNotifiedSessions.current.add(event.sessionId);
+          const otherMode = mode === 'delivery' ? 'development' : 'delivery';
+          const otherSession = modeSnapshots.current[otherMode]?.sessions.find(item => item.id === event.sessionId);
+          const name = sessionNames.current.get(event.sessionId) || (otherSession ? sessionDisplayName(otherSession) : '后台会话');
+          setNotice(`会话「${name}」等待您选择或输入。`);
+          void api.notifyActionRequired(name.slice(0, 120)).catch(() => {});
+          playCompletionSound('bright');
+        }
+      }
       if (!visibleSessionIds.current.has(event.sessionId)) return;
       pendingEvents.push(event);
       if (event.type === 'status' && event.text in statusLabels) {
@@ -1528,9 +1542,9 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
                 const decided = approvalSubmitted.has(marker);
                 return <section className="runtime-approval" aria-label="运行时工具审批" key={event.id}>
                   <strong>{approval.title || '工具执行请求'}</strong><p>{approval.toolName} · {runtimeLabel(sessionRuntimeKind)}</p>
-                  <pre>{approval.input}</pre>{!isAntigravityRuntime(sessionRuntimeKind) && <p>选择「完全访问」将允许本次操作，并为本机所有会话保存此设置。</p>}
+                  <pre>{approval.input}</pre>{sessionRuntimeKind === 'antigravity_sdk' && ['write_project_file', 'delete_project_file'].includes(approval.toolName) && <p>「始终允许」仅记住当前工作区对此工具的选择。</p>}{!isAntigravityRuntime(sessionRuntimeKind) && <p>选择「完全访问」将允许本次操作，并为本机所有会话保存此设置。</p>}
                   <div className="runtime-approval-actions">
-                    {([{ decision: 'allow_once', label: '允许一次' }, { decision: 'reject_once', label: '拒绝' }, { decision: 'full', label: '完全访问' }] as const).filter(({ decision }) => decision !== 'full' || !isAntigravityRuntime(sessionRuntimeKind)).map(({ decision, label }) =>
+                    {([{ decision: 'allow_once', label: '允许一次' }, { decision: 'allow_always', label: '始终允许' }, { decision: 'reject_once', label: '拒绝' }, { decision: 'full', label: '完全访问' }] as const).filter(({ decision }) => (decision !== 'full' || !isAntigravityRuntime(sessionRuntimeKind)) && (decision !== 'allow_always' || sessionRuntimeKind === 'antigravity_sdk' && ['write_project_file', 'delete_project_file'].includes(approval.toolName))).map(({ decision, label }) =>
                       <button key={decision} type="button" className={decision === 'allow_once' ? 'primary-button' : 'secondary-button'}
                         disabled={!api.respondRuntimeApproval || approvalBusy.has(marker) || decided}
                         onClick={() => { void respondApproval(approval.requestId, decision); }}>{label}</button>)}
