@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { CodeIndexSymbol, KnowledgeApi, KnowledgeDocument, KnowledgeIndexJob, KnowledgeSearchHit, KnowledgeSource, Project, ProjectKnowledgeItem } from '../../../../packages/domain/src';
-import { chunkKnowledgeText, scanCodeRepository } from '../../../../packages/knowledge/src';
+import { chunkKnowledgeText, scanCodeFile, scanCodeRepository } from '../../../../packages/knowledge/src';
 import type { LocalStore } from '../../../../packages/storage/src';
 import type { GitConnector } from '../../../../packages/git-connector/src';
 import { detectProductSystem } from '../../../../packages/system-detection/src';
@@ -45,6 +45,7 @@ export class KnowledgeEngine implements Pick<KnowledgeApi, 'listSources' | 'sear
       this.store.replaceKnowledgeDocuments(sourceId, documents);
       for (const file of result.files) this.store.replaceKnowledgeChunks(`${sourceId}:${file.relativePath}`, sourceId, project.id, chunkKnowledgeText(`${sourceId}:${file.relativePath}`, file.relativePath, file.content));
       this.store.replaceKnowledgeSymbols(project.id, sourceId, result.symbols);
+      if (result.relations.length) this.store.saveKnowledgeRelations(result.relations);
       const job: KnowledgeIndexJob = { ...initial, status: 'completed', scannedFiles: result.files.length + result.skipped.length + result.errors.length, indexedFiles: result.files.length, finishedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), ...(result.errors.length ? { error: `${result.errors.length} 个文件读取失败，已保留其余索引` } : {}) };
       this.store.saveKnowledgeIndexJob(job);
       return job;
@@ -53,6 +54,34 @@ export class KnowledgeEngine implements Pick<KnowledgeApi, 'listSources' | 'sear
       this.store.saveKnowledgeIndexJob(failed);
       throw error;
     }
+  }
+
+  /** 单文件增量刷新代码索引并同步更新 FTS5 与语义关系。 */
+  async refreshProjectFile(input: { projectId: string; relativePath: string; sourceId?: string }): Promise<{ updated: boolean; deleted?: boolean; skippedReason?: string }> {
+    const project = this.store.listProjects().find(item => item.id === input.projectId);
+    if (!project) throw new Error('项目未授权，请重新选择');
+    const sourceId = input.sourceId ?? `code:${project.id}`;
+    const state = await this.git.projectState(project).catch(() => undefined);
+    const scanned = await scanCodeFile(project.path, input.relativePath, project.id, sourceId, state?.commits[0]?.hash);
+    if (!scanned.file) {
+      this.store.deleteFileKnowledge(project.id, sourceId, input.relativePath);
+      return { updated: false, deleted: true, skippedReason: scanned.skippedReason };
+    }
+    const existingDoc = this.store.listKnowledgeDocuments(sourceId).find(d => d.id === `${sourceId}:${scanned.file!.relativePath}`);
+    if (existingDoc && existingDoc.contentHash === scanned.file.contentHash) {
+      return { updated: false };
+    }
+    const now = new Date().toISOString();
+    const docId = `${sourceId}:${scanned.file.relativePath}`;
+    const source = this.store.listKnowledgeSources(project.id).find(s => s.id === sourceId);
+    const document: KnowledgeDocument = {
+      id: docId, sourceId, kind: 'code', title: scanned.file.relativePath, locator: scanned.file.relativePath,
+      contentHash: scanned.file.contentHash, projectId: project.id, system: source?.system, updatedAt: now,
+      metadata: { language: scanned.file.language, ...(scanned.file.mtimeMs ? { mtimeMs: scanned.file.mtimeMs } : {}), ...(scanned.file.size ? { size: scanned.file.size } : {}) },
+    };
+    const chunks = chunkKnowledgeText(docId, scanned.file.relativePath, scanned.file.content);
+    this.store.upsertFileKnowledge({ projectId: project.id, sourceId, filePath: scanned.file.relativePath, document, chunks, symbols: scanned.symbols, relations: scanned.relations });
+    return { updated: true };
   }
 
   async search(input: { query: string; system?: import('../../../../packages/domain/src').ProductSystem; projectId?: string; limit?: number }): Promise<{ hits: KnowledgeSearchHit[]; semanticSearchConfigured: boolean }> {

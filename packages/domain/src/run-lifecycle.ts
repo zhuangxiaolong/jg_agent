@@ -21,6 +21,8 @@ export interface AgentRunRecord {
   runtimeVersion?: string;
   providerId?: string;
   modelId?: string;
+  routedTaskType?: import('./model-routing').ModelRouteTaskType;
+  routingReason?: string;
   status: AgentRunStatus;
   createdAt: string;
   startedAt?: string;

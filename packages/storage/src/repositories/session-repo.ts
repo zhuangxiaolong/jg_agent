@@ -2,6 +2,7 @@ import { RUNTIME_KINDS } from '../../../domain/src';
 import type { AgentEvent, AgentTask, DeliveryTaskProject, Memory, MemorySettings, Project, Session } from '../../../domain/src/index';
 import { contentTitledSession } from '../../../domain/src/session-title';
 import type { StorageDb } from '../db';
+import { deleteContextFtsByKey, upsertContextFts } from '../context-fts';
 import { jiraSnapshot, normalizeSession, safeRuntimeApproval } from '../validators';
 
 export class SessionRepository {
@@ -107,6 +108,8 @@ export class SessionRepository {
     value.delegationMode = nextRuntime === 'codex' ? delegationMode : 'off';
     if (session.runtimeVersion !== undefined) value.runtimeVersion = session.runtimeVersion;
     if (session.providerId !== undefined) value.providerId = session.providerId;
+    if (session.routingMode === 'auto' || session.routingMode === 'manual') value.routingMode = session.routingMode;
+    if (session.sourceDiagnosticCaseId !== undefined) value.sourceDiagnosticCaseId = session.sourceDiagnosticCaseId;
     if (session.system !== undefined) value.system = session.system;
     if (session.manualKnowledgeScope !== undefined) {
       if (!['auto', 'MES5', 'MES6', 'WMS', 'SRM', 'JMOM', 'PDA', 'off'].includes(session.manualKnowledgeScope)) throw new Error('手册知识范围设置无效');
@@ -255,10 +258,20 @@ export class SessionRepository {
     if (memory.updatedAt) value.updatedAt = memory.updatedAt;
     if (memory.supersedesMemoryId) value.supersedesMemoryId = memory.supersedesMemoryId;
     if (memory.reviewReason) value.reviewReason = memory.reviewReason;
-    this.db.transaction(() => this.db.run('INSERT INTO memories(id, created_at, value) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET created_at=excluded.created_at, value=excluded.value', [value.id, value.createdAt, JSON.stringify(value)]));
+    this.db.transaction(() => {
+      this.db.run('INSERT INTO memories(id, created_at, value) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET created_at=excluded.created_at, value=excluded.value', [value.id, value.createdAt, JSON.stringify(value)]);
+      if (!value.status || value.status === 'active') {
+        upsertContextFts(this.db, { itemKey: value.id, kind: 'memory', projectId: value.projectId, sourceId: value.id, title: value.title, body: value.content });
+      } else {
+        deleteContextFtsByKey(this.db, value.id, 'memory');
+      }
+    });
   }
 
   deleteMemory(id: string): void {
-    this.db.transaction(() => this.db.run('DELETE FROM memories WHERE id = ?', [id]));
+    this.db.transaction(() => {
+      this.db.run('DELETE FROM memories WHERE id = ?', [id]);
+      deleteContextFtsByKey(this.db, id, 'memory');
+    });
   }
 }

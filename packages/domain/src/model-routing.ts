@@ -8,5 +8,24 @@ export const MODEL_ROUTE_TASKS = [
 ] as const;
 
 export type ModelRouteTaskType = typeof MODEL_ROUTE_TASKS[number]['id'];
-export interface ModelRoutingRule { taskType: ModelRouteTaskType; providerId: string; modelId: string; runtimeKind: import('./index').RuntimeKind }
-export interface ModelRoutingPolicy { rules: ModelRoutingRule[] }
+export interface ModelRoutingRule {
+  taskType: ModelRouteTaskType;
+  providerId: string;
+  modelId: string;
+  runtimeKind: import('./index').RuntimeKind;
+  enabled?: boolean;
+}
+export interface ModelRoutingPolicy {
+  enabled?: boolean;
+  rules: ModelRoutingRule[];
+}
+export const DEFAULT_MODEL_ROUTING_POLICY: ModelRoutingPolicy = {
+  enabled: false,
+  rules: MODEL_ROUTE_TASKS.map(item => ({
+    taskType: item.id,
+    providerId: '',
+    modelId: '',
+    runtimeKind: 'codex',
+    enabled: false,
+  })),
+};

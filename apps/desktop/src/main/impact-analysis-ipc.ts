@@ -5,6 +5,8 @@ import type { ImpactReport, Project, ReviewFinding, ReviewRun, Session } from '.
 import { analyzeDiffImpact, type ImpactDiffSet } from '../../../../packages/impact-analysis/src';
 import type { ImpactReviewDetail, ImpactReviewRecord, ImpactReviewTarget, ManagedReviewFinding } from '../../../../packages/impact-analysis/src/contracts';
 import type { GitConnector } from '../../../../packages/git-connector/src';
+import { evaluateDomainGuards, parseDiffAddedLines } from '../../../../packages/verification/src';
+import { detectProductSystem } from '../../../../packages/system-detection/src';
 
 type Handle = (channel: string, fn: (...args: any[]) => any) => void;
 interface ImpactStore {
@@ -115,9 +117,19 @@ export function registerImpactAnalysisIpc(input: {
     return history.map(record => !current ? stale(record, '当前代码状态无法复核，历史报告仅供追溯') : current.fingerprint === record.diffFingerprint ? record : stale(record, '代码、分支或 HEAD 已变化，请重新分析'));
   });
   handle('impact-review:analyze', async (value: unknown) => {
-    const { target, taskId } = resolveTarget(value);
+    const { target, workspace, taskId } = resolveTarget(value);
     const diff = await readDiff(target);
     const analysis = analyzeDiffImpact(diff);
+    const detectedSystem = (target.sessionId ? input.session?.(target.sessionId)?.system : undefined)
+      ?? (await detectProductSystem(workspace).catch(() => ({ system: '通用' as const }))).system;
+    const domainGuardFindings = evaluateDomainGuards({
+      system: detectedSystem,
+      diffs: diff.changes.map(file => ({
+        path: file.path,
+        status: file.status,
+        addedLines: parseDiffAddedLines(file.diff),
+      })),
+    });
     const previous = records(target)[0];
     const previousFindings = previous ? findings(previous) : [];
     const id = randomUUID(), runId = randomUUID(), now = analysis.generatedAt;
@@ -131,10 +143,26 @@ export function registerImpactAnalysisIpc(input: {
         description: finding.reason, evidenceRefs: [`git-diff:${diff.fingerprint}:${finding.path}`], status: 'open',
         source: finding.source, suggestion: finding.suggestion, correlation: old ? 'persisting' : 'new', ...(old ? { previousFindingId: old.id } : {}), updatedAt: now };
     });
-    const limitations = ['本报告使用 Git 事实及确定性路径规则；未调用 AI 模型。', '范围仅覆盖相对于当前 HEAD 的未提交变更（含新增文件），不覆盖此前已提交的分支成果。', '建议回归未自动执行；未命中规则不表示代码正确或安全。'];
+    for (const guard of domainGuardFindings) {
+      const title = `[${guard.ruleId}] ${guard.message}`;
+      const fingerprint = hash({ path: guard.filePath, source: 'domain-guard', ruleId: guard.ruleId, line: guard.line });
+      const old = previousFindings.find(item => item.fingerprint === fingerprint);
+      currentFindings.push({
+        id: randomUUID(), reviewRunId: runId, fingerprint,
+        severity: guard.severity === 'blocker' ? 'critical' : 'high',
+        confidence: 'verified', filePath: guard.filePath, startLine: guard.line, endLine: guard.line,
+        title, description: `${guard.message}（命中片段：${guard.snippet}）`,
+        evidenceRefs: [`domain-guard:${guard.ruleId}:${guard.filePath}:${guard.line}`], status: 'open',
+        source: 'domain-guard', suggestion: guard.suggestion, correlation: old ? 'persisting' : 'new',
+        ...(old ? { previousFindingId: old.id } : {}), updatedAt: now,
+      });
+    }
+    const limitations = ['本报告使用 Git 事实及确定性路径/制造域静态规则；未调用 AI 模型。', '范围仅覆盖相对于当前 HEAD 的未提交变更（含新增文件），不覆盖此前已提交的分支成果。', '建议回归未自动执行；未命中规则不表示代码正确或安全。'];
     if (analysis.truncated) limitations.push('变更或正文达到读取上限，不能覆盖完整范围。');
     const report: ImpactReviewRecord = { id, taskId, projectId: target.projectId, diffFingerprint: diff.fingerprint, status: 'completed', createdAt: now,
-      findings: analysis.findings.map(item => ({ path: item.path, status: item.risk, reason: item.reason, evidence: item.evidence })), recommendedSuites: analysis.recommendedCommands.map(item => item.command),
+      findings: analysis.findings.map(item => ({ path: item.path, status: item.risk, reason: item.reason, evidence: item.evidence })),
+      ...(domainGuardFindings.length ? { domainGuardFindings } : {}),
+      recommendedSuites: analysis.recommendedCommands.map(item => item.command),
       kind: 'static-impact-v1', target, analysis, reviewRunId: runId, scopeDescription: target.sessionId ? '当前会话工作区 · 相对于 HEAD 的未提交变更' : '当前项目仓库 · 相对于 HEAD 的未提交变更', limitations };
     store.saveReviewRun({ id: runId, taskId, projectId: target.projectId, diffFingerprint: diff.fingerprint, status: 'completed', findings: currentFindings, createdAt: now });
     for (const finding of currentFindings) store.saveReviewFinding(finding);

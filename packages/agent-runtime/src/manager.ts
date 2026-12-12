@@ -1,4 +1,4 @@
-import type { RuntimeHealth, RuntimeKind } from '../../domain/src/index';
+import { getRuntimeCapabilities, type RuntimeCapability, type RuntimeHealth, type RuntimeKind } from '../../domain/src/index';
 import { CODEX_RUNTIME_VERSION, RUNTIME_CAPABILITIES_VERSION, CodexRuntime, type RuntimeEvent, type RuntimeOptions } from './index';
 import { CLAUDE_AGENT_SDK_RUNTIME_VERSION } from './claude-adapter';
 import { ControlledAnalysisRuntime } from './controlled-analysis';
@@ -128,6 +128,7 @@ export class RuntimeManager {
     throw new Error('Codex Runtime 尚未配置');
   }
   async checkRuntime(kind: RuntimeKind): Promise<RuntimeHealth> { return this.get(kind).checkRuntime(); }
+  capabilities(kind: RuntimeKind): RuntimeCapability { return getRuntimeCapabilities(kind); }
 }
 
 export function createRuntimeManager(options: RuntimeManagerOptions = {}): RuntimeManager { return new RuntimeManager(options); }

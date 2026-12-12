@@ -193,7 +193,7 @@ test('v8 迁移前备份原始字节，升级保留旧任务且不补造契约�
     db.close();
     const original = await readFile(f.path);
     store = await LocalStore.open(f.path);
-    const backups = (await readdir(f.root)).filter(name => name.includes('.pre-v31-from-v8-'));
+    const backups = (await readdir(f.root)).filter(name => name.includes('.pre-v32-from-v8-'));
     assert.equal(backups.length, 1); assert.deepEqual(await readFile(join(f.root, backups[0])), original);
     assert.equal(store.listAgentTasks('session')[0].id, 'task');
     assert.equal(store.listAgentTasks('session')[0].contractVersion, undefined);

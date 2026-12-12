@@ -13,6 +13,7 @@ import type {
   DiagnosticStep,
 } from '../../../domain/src/index';
 import type { SqlValue, StorageDb } from '../db';
+import { deleteContextFtsByKey, upsertContextFts } from '../context-fts';
 import { indexDiagnosticEvidence } from '../evidence';
 
 export class DiagnosticsRepository {
@@ -140,10 +141,24 @@ export class DiagnosticsRepository {
         'INSERT INTO diagnostic_resolutions(id, case_id, created_at, value) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
         [item.id, item.caseId, item.createdAt, JSON.stringify(item)],
       );
-      for (const item of input.knowledgeCases ?? []) this.db.run(
-        'INSERT INTO diagnostic_knowledge_cases(id, source_case_id, status, shared_across_projects, product, updated_at, value) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, shared_across_projects=excluded.shared_across_projects, product=excluded.product, updated_at=excluded.updated_at, value=excluded.value',
-        [item.id, item.sourceCaseId, item.status, item.sharedAcrossProjects ? 1 : 0, item.product, item.updatedAt, JSON.stringify(item)],
-      );
+      for (const item of input.knowledgeCases ?? []) {
+        this.db.run(
+          'INSERT INTO diagnostic_knowledge_cases(id, source_case_id, status, shared_across_projects, product, updated_at, value) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, shared_across_projects=excluded.shared_across_projects, product=excluded.product, updated_at=excluded.updated_at, value=excluded.value',
+          [item.id, item.sourceCaseId, item.status, item.sharedAcrossProjects ? 1 : 0, item.product, item.updatedAt, JSON.stringify(item)],
+        );
+        if (item.status === 'approved') {
+          upsertContextFts(this.db, {
+            itemKey: item.id,
+            kind: 'diagnostic_case',
+            system: item.product === 'OTHER' ? '通用' : item.product,
+            sourceId: item.id,
+            title: item.title,
+            body: [item.symptom, item.diagnosisPath, item.rootCause, item.resolution, item.verification].join('\n'),
+          });
+        } else {
+          deleteContextFtsByKey(this.db, item.id, 'diagnostic_case');
+        }
+      }
       for (const item of input.events ?? []) this.db.run(
         'INSERT INTO diagnostic_events(id, case_id, event_type, created_at, value) VALUES (?, ?, ?, ?, ?)',
         [item.id, item.caseId, item.eventType, item.createdAt, JSON.stringify(item)],

@@ -1,35 +1,31 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, readFile, readdir, realpath } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { CodeIndexSymbol, KnowledgeChunk } from '../../domain/src';
+import type { CodeIndexSymbol, KnowledgeChunk, KnowledgeRelation } from '../../domain/src';
+import { assertSafeDescendant, checkedRoot, enumerateRepositoryFiles, isSafeIndexPath, normalizeRelativePath } from './file-scanner';
+import { parseCSharpFile } from './parsers/csharp-parser';
+import { parseTypeScriptFile } from './parsers/ts-parser';
 
-const EXCLUDED_DIRECTORIES = new Set(['.git', '.codex', 'node_modules', 'bin', 'obj', 'dist', 'release', 'coverage', '.next', '.turbo']);
-const TEXT_EXTENSIONS = new Set(['.cs', '.csproj', '.fs', '.fsproj', '.vb', '.ts', '.tsx', '.js', '.jsx', '.json', '.md', '.sql', '.xml', '.yaml', '.yml', '.vue', '.py', '.java', '.kt', '.go', '.rs', '.sln']);
-const SENSITIVE_NAME = /(^|[._-])(secret|secrets|credential|credentials|password|passwd|token|apikey|api-key|private-key)([._-]|$)/i;
+export { isSafeIndexPath, normalizeRelativePath, enumerateRepositoryFiles } from './file-scanner';
+export { parseTypeScriptFile } from './parsers/ts-parser';
+export { parseCSharpFile } from './parsers/csharp-parser';
+
 const SENSITIVE_CONTENT = /(?:BEGIN (?:RSA |OPENSSH )?PRIVATE KEY|Bearer\s+[A-Za-z0-9._~+/-]{12,}|(?:api[_-]?key|password|token|secret)\s*[:=]\s*["'][^"']{8,}["'])/i;
 
-export interface ScannedCodeFile { relativePath: string; absolutePath: string; language: string; content: string; contentHash: string; }
-export interface CodeScanResult { files: ScannedCodeFile[]; symbols: CodeIndexSymbol[]; skipped: Array<{ path: string; reason: string }>; errors: Array<{ path: string; error: string }>; }
-
-export function normalizeRelativePath(value: string): string {
-  return value.replaceAll('\\', '/').replace(/^\.\//, '');
-}
-
-export function isSafeIndexPath(relativePath: string): boolean {
-  const normalized = normalizeRelativePath(relativePath);
-  if (!normalized || normalized.startsWith('/') || normalized.split('/').some(part => part === '..' || part === '.git')) return false;
-  const parts = normalized.split('/');
-  if (parts.some(part => EXCLUDED_DIRECTORIES.has(part.toLowerCase()))) return false;
-  const name = parts.at(-1) ?? '';
-  if (SENSITIVE_NAME.test(name) || name.endsWith('.pem') || name.endsWith('.p12') || name.endsWith('.pfx')) return false;
-  return TEXT_EXTENSIONS.has(path.extname(name).toLowerCase());
+export interface ScannedCodeFile { relativePath: string; absolutePath: string; language: string; content: string; contentHash: string; size?: number; mtimeMs?: number; }
+export interface CodeScanResult {
+  files: ScannedCodeFile[];
+  symbols: CodeIndexSymbol[];
+  relations: KnowledgeRelation[];
+  skipped: Array<{ path: string; reason: string }>;
+  errors: Array<{ path: string; error: string }>;
 }
 
 function languageFor(filename: string): string {
   const extension = path.extname(filename).toLowerCase();
   if (['.cs', '.csproj', '.fs', '.fsproj', '.vb', '.sln'].includes(extension)) return 'csharp';
   if (['.ts', '.tsx'].includes(extension)) return 'typescript';
-  if (['.js', '.jsx', '.vue'].includes(extension)) return 'javascript';
+  if (['.js', '.jsx', '.mjs', '.cjs', '.vue'].includes(extension)) return 'javascript';
   if (extension === '.sql') return 'sql';
   if (extension === '.py') return 'python';
   if (['.java', '.kt'].includes(extension)) return 'jvm';
@@ -40,16 +36,25 @@ function languageFor(filename: string): string {
 
 function lineNumber(content: string, offset: number): number { return content.slice(0, offset).split('\n').length; }
 
-function symbolsFor(file: ScannedCodeFile, projectId: string, sourceId: string, commitHash?: string): CodeIndexSymbol[] {
+function parseGenericSymbols(file: ScannedCodeFile, projectId: string, sourceId: string, commitHash?: string): { symbols: CodeIndexSymbol[]; relations: KnowledgeRelation[] } {
+  if (file.language === 'typescript' || (file.language === 'javascript' && !file.relativePath.endsWith('.vue'))) {
+    return parseTypeScriptFile({ ...file, projectId, sourceId, commitHash });
+  }
+  if (file.language === 'csharp' && file.relativePath.toLowerCase().endsWith('.cs')) {
+    return parseCSharpFile({ ...file, projectId, sourceId, commitHash });
+  }
   const output: CodeIndexSymbol[] = [];
-  const add = (kind: CodeIndexSymbol['kind'], name: string, offset: number, signature?: string) => output.push({ id: randomUUID(), sourceId, projectId, filePath: file.relativePath, language: file.language, kind, name, line: lineNumber(file.content, offset), ...(signature ? { signature: signature.trim().slice(0, 500) } : {}), contentHash: file.contentHash, ...(commitHash ? { commitHash } : {}) });
+  const add = (kind: CodeIndexSymbol['kind'], name: string, offset: number, signature?: string) => output.push({
+    id: randomUUID(), sourceId, projectId, filePath: file.relativePath, language: file.language, kind, name,
+    line: lineNumber(file.content, offset), ...(signature ? { signature: signature.trim().slice(0, 500) } : {}),
+    contentHash: file.contentHash, ...(commitHash ? { commitHash } : {}),
+  });
   const patterns: Array<[CodeIndexSymbol['kind'], RegExp]> = [
     ['class', /\b(?:public\s+|internal\s+|export\s+|abstract\s+|partial\s+)*class\s+([A-Za-z_$][\w$]*)/g],
     ['interface', /\b(?:public\s+|export\s+)*interface\s+([A-Za-z_$][\w$]*)/g],
     ['struct', /\bstruct\s+([A-Za-z_$][\w$]*)/g],
     ['enum', /\benum\s+([A-Za-z_$][\w$]*)/g],
     ['function', /\b(?:async\s+)?function\s+([A-Za-z_$][\w$]*)/g],
-    ['method', /\b(?:public|private|protected|internal|static|async|override|virtual|partial|\s)+\s+([A-Za-z_$][\w$]*)\s*\([^\n;]{0,240}\)\s*(?:=>|\{|:)/g],
     ['sql-table', /\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`\[]?([A-Za-z0-9_.-]+)/gi],
     ['sql-view', /\bCREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+["`\[]?([A-Za-z0-9_.-]+)/gi],
   ];
@@ -58,43 +63,76 @@ function symbolsFor(file: ScannedCodeFile, projectId: string, sourceId: string, 
       const name = match[1];
       if (!name || output.some(item => item.kind === kind && item.name === name && item.line === lineNumber(file.content, match.index ?? 0))) continue;
       add(kind, name, match.index ?? 0, match[0]);
-      if (output.length >= 1000) return output;
+      if (output.length >= 1000) return { symbols: output, relations: [] };
     }
   }
-  return output;
+  return { symbols: output, relations: [] };
 }
 
-async function collect(root: string, current: string, files: ScannedCodeFile[], skipped: CodeScanResult['skipped'], errors: CodeScanResult['errors'], budget: { count: number; bytes: number }): Promise<void> {
-  if (files.length >= 3000 || budget.bytes >= 64 * 1024 * 1024) return;
-  let entries;
-  try { entries = await readdir(current, { withFileTypes: true }); } catch (error) { errors.push({ path: path.relative(root, current), error: error instanceof Error ? error.message : String(error) }); return; }
-  for (const entry of entries) {
-    if (files.length >= 3000 || budget.bytes >= 64 * 1024 * 1024) break;
-    const absolute = path.join(current, entry.name);
-    const relativePath = normalizeRelativePath(path.relative(root, absolute));
-    if (entry.isDirectory()) {
-      if (!EXCLUDED_DIRECTORIES.has(entry.name.toLowerCase()) && !entry.name.startsWith('.')) await collect(root, absolute, files, skipped, errors, budget);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    if (!isSafeIndexPath(relativePath)) { skipped.push({ path: relativePath, reason: '文件类型、路径或文件名不在代码索引范围' }); continue; }
-    try {
-      const stat = await lstat(absolute);
-      if (stat.size > 512 * 1024) { skipped.push({ path: relativePath, reason: '单文件超过 512 KiB' }); continue; }
-      const content = (await readFile(absolute)).toString('utf8');
-      budget.count += 1; budget.bytes += Buffer.byteLength(content, 'utf8');
-      if (SENSITIVE_CONTENT.test(content)) { skipped.push({ path: relativePath, reason: '检测到疑似凭据内容' }); continue; }
-      files.push({ relativePath, absolutePath: absolute, language: languageFor(relativePath), content, contentHash: createHash('sha256').update(content).digest('hex') });
-    } catch (error) { errors.push({ path: relativePath, error: error instanceof Error ? error.message : String(error) }); }
-  }
+/** 单文件增量扫描与语义解析。 */
+export async function scanCodeFile(
+  rootPath: string,
+  relativePath: string,
+  projectId: string,
+  sourceId: string,
+  commitHash?: string,
+): Promise<{ file?: ScannedCodeFile; symbols: CodeIndexSymbol[]; relations: KnowledgeRelation[]; skippedReason?: string }> {
+  const normalized = normalizeRelativePath(relativePath);
+  if (!isSafeIndexPath(normalized)) return { symbols: [], relations: [], skippedReason: '文件类型、路径或文件名不在代码索引范围' };
+  const root = await checkedRoot(rootPath);
+  const safe = await assertSafeDescendant(root, normalized);
+  if (!safe) return { symbols: [], relations: [], skippedReason: '文件不存在或包含符号链接' };
+  if (safe.size > 512 * 1024) return { symbols: [], relations: [], skippedReason: '单文件超过 512 KiB' };
+  const content = (await readFile(safe.absolutePath)).toString('utf8');
+  if (SENSITIVE_CONTENT.test(content)) return { symbols: [], relations: [], skippedReason: '检测到疑似凭据内容' };
+  const file: ScannedCodeFile = {
+    relativePath: normalized,
+    absolutePath: safe.absolutePath,
+    language: languageFor(normalized),
+    content,
+    contentHash: createHash('sha256').update(content).digest('hex'),
+    size: safe.size,
+    mtimeMs: safe.mtimeMs,
+  };
+  const parsed = parseGenericSymbols(file, projectId, sourceId, commitHash);
+  return { file, symbols: parsed.symbols, relations: parsed.relations };
 }
 
 export async function scanCodeRepository(rootPath: string, projectId: string, sourceId: string, commitHash?: string): Promise<CodeScanResult> {
-  const root = await realpath(rootPath);
-  const files: ScannedCodeFile[] = [], skipped: CodeScanResult['skipped'] = [], errors: CodeScanResult['errors'] = [];
-  await collect(root, root, files, skipped, errors, { count: 0, bytes: 0 });
-  const symbols = files.flatMap(file => symbolsFor(file, projectId, sourceId, commitHash));
-  return { files, symbols, skipped, errors };
+  const enumerated = await enumerateRepositoryFiles(rootPath, { maxFiles: 3000, maxFileBytes: 512 * 1024 });
+  const files: ScannedCodeFile[] = [];
+  const symbols: CodeIndexSymbol[] = [];
+  const relations: KnowledgeRelation[] = [];
+  const skipped = [...enumerated.skipped];
+  const errors: CodeScanResult['errors'] = [];
+  let totalBytes = 0;
+  for (const meta of enumerated.files) {
+    if (totalBytes >= 64 * 1024 * 1024) break;
+    try {
+      const content = (await readFile(meta.absolutePath)).toString('utf8');
+      totalBytes += Buffer.byteLength(content, 'utf8');
+      if (SENSITIVE_CONTENT.test(content)) {
+        skipped.push({ path: meta.relativePath, reason: '检测到疑似凭据内容' });
+        continue;
+      }
+      const file: ScannedCodeFile = {
+        relativePath: meta.relativePath,
+        absolutePath: meta.absolutePath,
+        language: languageFor(meta.relativePath),
+        content,
+        contentHash: createHash('sha256').update(content).digest('hex'),
+        size: meta.size,
+        mtimeMs: meta.mtimeMs,
+      };
+      files.push(file);
+      const parsed = parseGenericSymbols(file, projectId, sourceId, commitHash);
+      symbols.push(...parsed.symbols);
+      relations.push(...parsed.relations);
+    } catch (error) {
+      errors.push({ path: meta.relativePath, error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return { files, symbols, relations, skipped, errors };
 }
 
 export function tokenizeKnowledge(text: string): string[] {

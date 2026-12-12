@@ -21,6 +21,16 @@ import {
   type OperationManual,
 } from '../../../operation-manuals/src';
 import type { SqlValue, StorageDb } from '../db';
+import {
+  backfillContextFts,
+  deleteContextFtsByKey,
+  deleteContextFtsByProject,
+  deleteContextFtsBySource,
+  searchContextFts,
+  upsertContextFts,
+  type ContextFtsHit,
+} from '../context-fts';
+import { extractExactSymbols } from '../../../context-engine/src/tokenizer';
 
 export class KnowledgeRepository {
   constructor(private readonly db: StorageDb) {}
@@ -44,11 +54,22 @@ export class KnowledgeRepository {
       enabled: document.enabled,
     };
     if (document.remote) value.remote = { ...document.remote };
-    this.db.transaction(() => this.db.run('INSERT INTO documents(id, kind, created_at, value) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, created_at=excluded.created_at, value=excluded.value', [value.id, value.kind, value.createdAt, JSON.stringify(value)]));
+    this.db.transaction(() => {
+      this.db.run('INSERT INTO documents(id, kind, created_at, value) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind, created_at=excluded.created_at, value=excluded.value', [value.id, value.kind, value.createdAt, JSON.stringify(value)]);
+      const ftsKind = value.kind === 'dictionary' ? 'business_dictionary' : 'project_knowledge';
+      if (value.enabled) {
+        upsertContextFts(this.db, { itemKey: value.id, kind: ftsKind, system: value.system, sourceId: value.id, title: value.name, body: value.content });
+      } else {
+        deleteContextFtsByKey(this.db, value.id, ftsKind);
+      }
+    });
   }
 
   deleteDocument(id: string): void {
-    this.db.transaction(() => this.db.run('DELETE FROM documents WHERE id = ?', [id]));
+    this.db.transaction(() => {
+      this.db.run('DELETE FROM documents WHERE id = ?', [id]);
+      deleteContextFtsByKey(this.db, id);
+    });
   }
 
   setDocumentEnabled(id: string, enabled: boolean): void {
@@ -68,7 +89,10 @@ export class KnowledgeRepository {
   }
 
   deleteKnowledgeSource(id: string): void {
-    this.db.transaction(() => this.db.run('DELETE FROM knowledge_sources WHERE id=?', [id]));
+    this.db.transaction(() => {
+      this.db.run('DELETE FROM knowledge_sources WHERE id=?', [id]);
+      deleteContextFtsBySource(this.db, id);
+    });
   }
 
   listKnowledgeDocuments(sourceId?: string, projectId?: string): KnowledgeDocument[] {
@@ -103,9 +127,23 @@ export class KnowledgeRepository {
 
   replaceKnowledgeChunks(documentId: string, sourceId: string, projectId: string | undefined, chunks: KnowledgeChunk[]): void {
     this.db.transaction(() => {
+      const existing = this.db.records<{ id: string }>('SELECT id FROM knowledge_chunks WHERE document_id=?', [documentId]);
+      for (const row of existing) deleteContextFtsByKey(this.db, row.id);
       this.db.run('DELETE FROM knowledge_chunks WHERE document_id=?', [documentId]);
+      const doc = this.db.rows<KnowledgeDocument>('SELECT value FROM knowledge_documents WHERE id=?', [documentId])[0];
+      const source = this.db.rows<KnowledgeSource>('SELECT value FROM knowledge_sources WHERE id=?', [sourceId])[0];
+      const ftsKind = doc?.kind === 'dictionary' ? 'business_dictionary' : 'code_file';
       for (const chunk of chunks) {
         this.db.run('INSERT INTO knowledge_chunks(id,document_id,source_id,project_id,content_hash,value) VALUES (?,?,?,?,?,?)', [chunk.id, documentId, sourceId, projectId ?? null, chunk.contentHash, JSON.stringify(chunk)]);
+        upsertContextFts(this.db, {
+          itemKey: chunk.id,
+          kind: ftsKind,
+          projectId: projectId ?? doc?.projectId ?? source?.projectId,
+          system: doc?.system ?? source?.system,
+          sourceId,
+          title: doc?.title ?? chunk.locator,
+          body: chunk.text,
+        });
       }
     });
   }
@@ -121,10 +159,78 @@ export class KnowledgeRepository {
   replaceKnowledgeSymbols(projectId: string, sourceId: string, symbols: CodeIndexSymbol[]): void {
     this.db.transaction(() => {
       this.db.run('DELETE FROM knowledge_symbols WHERE project_id=? AND source_id=?', [projectId, sourceId]);
+      deleteContextFtsByProject(this.db, projectId, sourceId, 'code_symbol');
+      const source = this.db.rows<KnowledgeSource>('SELECT value FROM knowledge_sources WHERE id=?', [sourceId])[0];
       for (const symbol of symbols) {
         this.db.run('INSERT INTO knowledge_symbols(id,source_id,project_id,file_path,content_hash,value) VALUES (?,?,?,?,?,?)', [symbol.id, symbol.sourceId, symbol.projectId, symbol.filePath, symbol.contentHash, JSON.stringify(symbol)]);
+        upsertContextFts(this.db, {
+          itemKey: symbol.id,
+          kind: 'code_symbol',
+          projectId: symbol.projectId,
+          system: source?.system,
+          sourceId: symbol.sourceId,
+          title: symbol.name,
+          body: `${symbol.signature || symbol.name} ${symbol.filePath}`,
+          exactSymbols: `${symbol.name.toLowerCase()} ${extractExactSymbols(symbol.signature ?? '')}`.trim(),
+        });
       }
     });
+  }
+
+  /** 单文件增量更新文档、分块、符号与关系并同步 FTS5。 */
+  upsertFileKnowledge(input: {
+    projectId: string;
+    sourceId: string;
+    filePath: string;
+    document: KnowledgeDocument;
+    chunks: KnowledgeChunk[];
+    symbols: CodeIndexSymbol[];
+    relations?: KnowledgeRelation[];
+  }): void {
+    this.db.transaction(() => {
+      const source = this.db.rows<KnowledgeSource>('SELECT value FROM knowledge_sources WHERE id=?', [input.sourceId])[0];
+      const oldSymbols = this.db.records<{ id: string }>('SELECT id FROM knowledge_symbols WHERE project_id=? AND source_id=? AND file_path=?', [input.projectId, input.sourceId, input.filePath]);
+      for (const row of oldSymbols) deleteContextFtsByKey(this.db, row.id, 'code_symbol');
+      this.db.run('DELETE FROM knowledge_symbols WHERE project_id=? AND source_id=? AND file_path=?', [input.projectId, input.sourceId, input.filePath]);
+      const oldChunks = this.db.records<{ id: string }>('SELECT id FROM knowledge_chunks WHERE document_id=?', [input.document.id]);
+      for (const row of oldChunks) deleteContextFtsByKey(this.db, row.id);
+      this.db.run('DELETE FROM knowledge_chunks WHERE document_id=?', [input.document.id]);
+      this.db.run('INSERT INTO knowledge_documents(id,source_id,project_id,updated_at,value) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source_id=excluded.source_id,project_id=excluded.project_id,updated_at=excluded.updated_at,value=excluded.value', [input.document.id, input.document.sourceId, input.document.projectId ?? null, input.document.updatedAt, JSON.stringify(input.document)]);
+      const ftsKind = input.document.kind === 'dictionary' ? 'business_dictionary' : 'code_file';
+      for (const chunk of input.chunks) {
+        this.db.run('INSERT INTO knowledge_chunks(id,document_id,source_id,project_id,content_hash,value) VALUES (?,?,?,?,?,?)', [chunk.id, input.document.id, input.sourceId, input.projectId, chunk.contentHash, JSON.stringify(chunk)]);
+        upsertContextFts(this.db, { itemKey: chunk.id, kind: ftsKind, projectId: input.projectId, system: input.document.system ?? source?.system, sourceId: input.sourceId, title: input.document.title, body: chunk.text });
+      }
+      for (const symbol of input.symbols) {
+        this.db.run('INSERT INTO knowledge_symbols(id,source_id,project_id,file_path,content_hash,value) VALUES (?,?,?,?,?,?)', [symbol.id, symbol.sourceId, symbol.projectId, symbol.filePath, symbol.contentHash, JSON.stringify(symbol)]);
+        upsertContextFts(this.db, { itemKey: symbol.id, kind: 'code_symbol', projectId: symbol.projectId, system: source?.system, sourceId: symbol.sourceId, title: symbol.name, body: `${symbol.signature || symbol.name} ${symbol.filePath}`, exactSymbols: `${symbol.name.toLowerCase()} ${extractExactSymbols(symbol.signature ?? '')}`.trim() });
+      }
+      for (const rel of input.relations ?? []) {
+        this.db.run('INSERT INTO knowledge_relations(id,from_id,to_id,relation,value) VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', [rel.id, rel.fromId, rel.toId, rel.relation, JSON.stringify(rel)]);
+      }
+    });
+  }
+
+  /** 增量删除已移除文件的文档、分块、符号及 FTS5 记录。 */
+  deleteFileKnowledge(projectId: string, sourceId: string, filePath: string): void {
+    this.db.transaction(() => {
+      const documentId = `${sourceId}:${filePath}`;
+      const oldSymbols = this.db.records<{ id: string }>('SELECT id FROM knowledge_symbols WHERE project_id=? AND source_id=? AND file_path=?', [projectId, sourceId, filePath]);
+      for (const row of oldSymbols) deleteContextFtsByKey(this.db, row.id, 'code_symbol');
+      this.db.run('DELETE FROM knowledge_symbols WHERE project_id=? AND source_id=? AND file_path=?', [projectId, sourceId, filePath]);
+      const oldChunks = this.db.records<{ id: string }>('SELECT id FROM knowledge_chunks WHERE document_id=?', [documentId]);
+      for (const row of oldChunks) deleteContextFtsByKey(this.db, row.id);
+      this.db.run('DELETE FROM knowledge_chunks WHERE document_id=?', [documentId]);
+      this.db.run('DELETE FROM knowledge_documents WHERE id=?', [documentId]);
+    });
+  }
+
+  searchContextFts(input: { query: string; kinds?: string[]; limit?: number }): ContextFtsHit[] {
+    return searchContextFts(this.db, input);
+  }
+
+  rebuildContextFts(): void {
+    this.db.transaction(() => backfillContextFts(this.db));
   }
 
   listKnowledgeSymbols(projectId?: string): CodeIndexSymbol[] {
@@ -212,7 +318,14 @@ export class KnowledgeRepository {
   }
 
   saveProjectKnowledge(item: ProjectKnowledgeItem): void {
-    this.db.transaction(() => this.db.run('INSERT INTO project_knowledge_items(id,project_id,updated_at,value) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at,value=excluded.value', [item.id, item.projectId, item.updatedAt, JSON.stringify(item)]));
+    this.db.transaction(() => {
+      this.db.run('INSERT INTO project_knowledge_items(id,project_id,updated_at,value) VALUES (?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at,value=excluded.value', [item.id, item.projectId, item.updatedAt, JSON.stringify(item)]);
+      if (item.confirmed) {
+        upsertContextFts(this.db, { itemKey: item.id, kind: 'project_knowledge', projectId: item.projectId, sourceId: item.id, title: item.title, body: item.content });
+      } else {
+        deleteContextFtsByKey(this.db, item.id, 'project_knowledge');
+      }
+    });
   }
 
   saveKnowledgeIndexJob(item: KnowledgeIndexJob): void {
@@ -275,6 +388,11 @@ export class KnowledgeRepository {
       this.writeOperationManual(manual);
       this.db.run('UPDATE operation_manuals SET active_generation = ? WHERE id = ?', [job.id, manual.id]);
       this.db.run('UPDATE operation_manual_jobs SET status = ?, updated_at = ?, value = ? WHERE id = ?', [job.status, job.updatedAt, JSON.stringify(job), job.id]);
+      deleteContextFtsBySource(this.db, manual.id, 'operation_manual');
+      const sys = ['MES5', 'MES6', 'WMS'].includes(manual.productType) ? manual.productType : '通用';
+      for (const chunk of this.db.rows<ManualChunk>('SELECT value FROM operation_manual_chunks WHERE manual_id = ? AND generation = ?', [manual.id, job.id])) {
+        upsertContextFts(this.db, { itemKey: `${manual.id}:${chunk.id}`, kind: 'operation_manual', system: sys, sourceId: manual.id, title: `${manual.name} ${chunk.sectionPath.join(' ')}`, body: chunk.content });
+      }
     });
   }
 
@@ -291,7 +409,10 @@ export class KnowledgeRepository {
   deleteOperationManual(id: string): OperationManual | undefined {
     const manual = this.getOperationManual(id);
     if (!manual) return undefined;
-    this.db.transaction(() => this.db.run('DELETE FROM operation_manuals WHERE id = ?', [id]));
+    this.db.transaction(() => {
+      this.db.run('DELETE FROM operation_manuals WHERE id = ?', [id]);
+      deleteContextFtsBySource(this.db, id, 'operation_manual');
+    });
     return manual;
   }
 
@@ -320,9 +441,12 @@ export class KnowledgeRepository {
       this.db.run("UPDATE operation_manuals SET active_generation = '' WHERE id = ?", [manual.id]);
       this.db.run('INSERT INTO operation_manuals(id, product_type, status, sha256, updated_at, value) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET product_type=excluded.product_type, status=excluded.status, sha256=excluded.sha256, updated_at=excluded.updated_at, value=excluded.value', [manual.id, manual.productType, manual.status, manual.sha256.toLowerCase(), manual.updatedAt, JSON.stringify(manual)]);
       this.db.run('DELETE FROM operation_manual_chunks WHERE manual_id = ?', [manual.id]);
+      deleteContextFtsBySource(this.db, manual.id, 'operation_manual');
+      const sys = ['MES5', 'MES6', 'WMS'].includes(manual.productType) ? manual.productType : '通用';
       for (const chunk of chunks) {
         this.db.run('INSERT INTO operation_manual_chunks(id, manual_id, product_type, content_hash, ordinal, value) VALUES (?, ?, ?, ?, ?, ?)', [chunk.id, chunk.manualId, chunk.productType, chunk.contentHash, chunk.ordinal, JSON.stringify(chunk)]);
         for (const term of tokenizeManualContent(`${chunk.sectionPath.join(' ')} ${chunk.content}`).slice(0, 500)) this.db.run('INSERT OR IGNORE INTO operation_manual_chunk_terms(chunk_id, manual_id, term) VALUES (?, ?, ?)', [chunk.id, manual.id, term]);
+        upsertContextFts(this.db, { itemKey: `${manual.id}:${chunk.id}`, kind: 'operation_manual', system: sys, sourceId: manual.id, title: `${manual.name} ${chunk.sectionPath.join(' ')}`, body: chunk.content });
       }
     });
   }

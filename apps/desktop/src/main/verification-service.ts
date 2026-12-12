@@ -92,6 +92,40 @@ export interface VerificationRunSummary {
   markdown: string;
 }
 
+export interface VerificationPlanStep {
+  id: string;
+  name: string;
+  level: string;
+  runType: VerificationRunRequest['runType'];
+  executable: string;
+  args: string[];
+  testReportPath?: string;
+  timeoutMs?: number;
+  environment?: Record<string, string>;
+}
+
+export interface VerificationPlanRequest {
+  projectId: string;
+  projectName: string;
+  sessionId: string;
+  workspacePath: string;
+  evidenceRoot: string;
+  branch?: string;
+  jiraIssueKey?: string;
+  signal?: AbortSignal;
+  redact?: (text: string) => string;
+  steps: VerificationPlanStep[];
+}
+
+export interface VerificationPlanResult {
+  passed: boolean;
+  shortCircuited: boolean;
+  failedStepId?: string;
+  results: Array<{ stepId: string; stepName: string; level: string; result: VerificationRunResult }>;
+  skippedStepIds: string[];
+  finalRecord?: VerificationRunRecord;
+}
+
 interface WorkspaceSnapshot {
   headSha: string;
   branch: string;
@@ -545,5 +579,49 @@ export class VerificationRunService {
     });
     await writeFile(path.join(evidenceDirectory, 'report.md'), markdown, { flag: 'wx' });
     return { record, evidenceDirectory, manifest, markdown };
+  }
+
+  /** 顺序执行分级验证计划，任一步骤失败立即短路返回，全部通过后返回最终验证记录。 */
+  async runVerificationPlan(plan: VerificationPlanRequest): Promise<VerificationPlanResult> {
+    const results: VerificationPlanResult['results'] = [];
+    for (let index = 0; index < plan.steps.length; index += 1) {
+      const step = plan.steps[index];
+      const result = await this.execute({
+        projectId: plan.projectId,
+        projectName: plan.projectName,
+        sessionId: plan.sessionId,
+        workspacePath: plan.workspacePath,
+        evidenceRoot: plan.evidenceRoot,
+        runType: step.runType,
+        executable: step.executable,
+        args: step.args,
+        ...(step.testReportPath ? { testReportPath: step.testReportPath } : {}),
+        ...(plan.branch ? { branch: plan.branch } : {}),
+        ...(plan.jiraIssueKey ? { jiraIssueKey: plan.jiraIssueKey } : {}),
+        ...(step.timeoutMs !== undefined ? { timeoutMs: step.timeoutMs } : {}),
+        ...(plan.signal ? { signal: plan.signal } : {}),
+        ...(step.environment ? { environment: step.environment } : {}),
+        ...(plan.redact ? { redact: plan.redact } : {}),
+      });
+      results.push({ stepId: step.id, stepName: step.name, level: step.level, result });
+      if (result.record.status !== 'passed') {
+        const skippedStepIds = plan.steps.slice(index + 1).map(item => item.id);
+        return {
+          passed: false,
+          shortCircuited: skippedStepIds.length > 0,
+          failedStepId: step.id,
+          results,
+          skippedStepIds,
+          finalRecord: result.record,
+        };
+      }
+    }
+    return {
+      passed: results.length > 0,
+      shortCircuited: false,
+      results,
+      skippedStepIds: [],
+      finalRecord: results[results.length - 1]?.result.record,
+    };
   }
 }

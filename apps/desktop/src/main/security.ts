@@ -64,14 +64,16 @@ export const projectNameSchema = z.string().trim().min(1, '请输入项目显示
 export const sessionAliasSchema = z.string().trim().max(100, '会话别名最多100字').refine(value => !/[\x00-\x1f\x7f]/.test(value), '会话别名不能包含换行或控制字符');
 export const systemSchema = z.enum(['MES5', 'MES6', 'WMS', '前端', '通用']);
 export const modelRoutingSchema = z.object({
+  enabled: z.boolean().optional(),
   rules: z.array(z.object({
     taskType: z.enum(['simple_question', 'code_change', 'architecture', 'long_context', 'code_review', 'document']),
     providerId: profileIdSchema,
     modelId: modelSchema,
-    runtimeKind: z.enum(RUNTIME_KINDS)
+    runtimeKind: z.enum(RUNTIME_KINDS),
+    enabled: z.boolean().optional()
   }).strict()).max(MODEL_ROUTE_TASKS.length)
 }).strict().refine(value => new Set(value.rules.map(rule => rule.taskType)).size === value.rules.length, '同一任务类型只能配置一条模型路由');
-export const sessionOptionsSchema = z.object({ providerId: profileIdSchema.optional(), model: modelSchema.optional(), system: systemSchema.optional(), reasoningEffort: reasoningEffortSchema.optional(), runtimeKind: z.enum(RUNTIME_KINDS).optional(), delegationMode: z.enum(['native', 'governed', 'off']).optional(), modelRouteTaskType: z.enum(['simple_question', 'code_change', 'architecture', 'long_context', 'code_review', 'document']).optional() }).strict().refine(value => (value.providerId === undefined) === (value.model === undefined) && Object.keys(value).length > 0 && (value.modelRouteTaskType === undefined || (value.providerId !== undefined && value.model !== undefined && value.runtimeKind !== undefined)), '会话配置无效');
+export const sessionOptionsSchema = z.object({ providerId: profileIdSchema.optional(), model: modelSchema.optional(), system: systemSchema.optional(), reasoningEffort: reasoningEffortSchema.optional(), runtimeKind: z.enum(RUNTIME_KINDS).optional(), delegationMode: z.enum(['native', 'governed', 'off']).optional(), routingMode: z.enum(['auto', 'manual']).optional(), modelRouteTaskType: z.enum(['simple_question', 'code_change', 'architecture', 'long_context', 'code_review', 'document']).optional() }).strict().refine(value => (value.providerId === undefined) === (value.model === undefined) && Object.keys(value).length > 0 && (value.modelRouteTaskType === undefined || (value.providerId !== undefined && value.model !== undefined && value.runtimeKind !== undefined)), '会话配置无效');
 const jiraUrlSchema = z.string().trim().min(1).max(2000).transform((value, context) => {
   try { return normalizeJiraUrl(value); }
   catch { context.addIssue({ code: 'custom', message: '请输入有效的 HTTP 或 HTTPS Jira 地址，不能包含账号或密码。' }); return z.NEVER; }

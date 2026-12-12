@@ -30,6 +30,7 @@ import { SettingsRepository } from './repositories/settings-repo';
 export { LEGACY_PROVIDER_ID, jiraSnapshot } from './validators';
 export { StorageDb } from './db';
 export { SCHEMA_VERSION } from './migrations';
+export type { ContextFtsHit } from './context-fts';
 
 /** SQLite 存储门面：聚合各领域 Repository 并共享同一连接与事务边界。 */
 export class LocalStore {
@@ -165,6 +166,10 @@ export class LocalStore {
   replaceKnowledgeChunks(documentId: string, sourceId: string, projectId: string | undefined, chunks: KnowledgeChunk[]): void { this.knowledge.replaceKnowledgeChunks(documentId, sourceId, projectId, chunks); }
   listKnowledgeChunks(input: { sourceId?: string; projectId?: string; documentId?: string } = {}): KnowledgeChunk[] { return this.knowledge.listKnowledgeChunks(input); }
   replaceKnowledgeSymbols(projectId: string, sourceId: string, symbols: CodeIndexSymbol[]): void { this.knowledge.replaceKnowledgeSymbols(projectId, sourceId, symbols); }
+  upsertFileKnowledge(input: Parameters<KnowledgeRepository['upsertFileKnowledge']>[0]): void { this.knowledge.upsertFileKnowledge(input); }
+  deleteFileKnowledge(projectId: string, sourceId: string, filePath: string): void { this.knowledge.deleteFileKnowledge(projectId, sourceId, filePath); }
+  searchContextFts(input: { query: string; kinds?: string[]; limit?: number }) { return this.knowledge.searchContextFts(input); }
+  rebuildContextFts(): void { this.knowledge.rebuildContextFts(); }
   listKnowledgeSymbols(projectId?: string): CodeIndexSymbol[] { return this.knowledge.listKnowledgeSymbols(projectId); }
   saveKnowledgeRelations(items: KnowledgeRelation[]): void { this.knowledge.saveKnowledgeRelations(items); }
   listProjectKnowledge(projectId?: string): ProjectKnowledgeItem[] { return this.knowledge.listProjectKnowledge(projectId); }

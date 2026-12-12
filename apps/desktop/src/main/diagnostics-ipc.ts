@@ -11,7 +11,9 @@ import { canCloseDiagnosticResolution, canTransitionDiagnosticCase, applyDiagnos
 import { readDocumentTextFile } from '../../../../packages/knowledge/src';
 import { scanMemoryText } from '../../../../packages/memory-engine/src';
 import { LocalStore } from '../../../../packages/storage/src';
+import type { Session } from '../../../../packages/domain/src';
 import type { SettingsService } from './settings';
+import { listVerificationHistory } from './verification-service';
 
 const UUID = z.string().uuid();
 const shortText = z.string().trim().min(1).max(5000);
@@ -53,6 +55,8 @@ const resolutionInput = z.object({ rootCauseSummary: z.string().trim().min(1).ma
 const knowledgeSubmitInput = z.object({ sharedAcrossProjects: z.boolean() }).strict();
 const knowledgeReviewInput = z.object({ status: z.enum(['approved', 'rejected']), reviewerLabel: z.string().trim().min(1).max(80), reviewNote: z.string().trim().min(1).max(2000) }).strict();
 const knowledgeSearchInput = z.object({ product, query: z.string().trim().min(1).max(500), deliveryProjectId: UUID.optional() }).strict();
+const openDevSessionInput = z.object({ caseId: UUID, projectId: z.string().regex(/^[a-f0-9]{24}$/i) }).strict();
+const syncDevVerificationInput = z.object({ caseId: UUID, sessionId: UUID }).strict();
 const allowedExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp', '.txt', '.log', '.md', '.json', '.xml', '.csv', '.pdf', '.docx', '.xlsx']);
 const imageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp']);
 const maximumEvidenceBytes = 20 * 1024 * 1024;
@@ -250,6 +254,8 @@ interface IpcOptions {
   secrets(): string[];
   selectEvidence(): Promise<string[]>;
   selectSave(name: string, extension: string): Promise<string | undefined>;
+  createDevSession?: (input: { projectId: string; alias?: string }) => Promise<Session>;
+  gitDiffSummary?: (workspacePath: string) => Promise<string>;
 }
 
 interface ContextSource { ref: DiagnosticSourceRef; text: string; preview: string }
@@ -368,7 +374,7 @@ export function registerDiagnosticsIpc(options: IpcOptions): void {
       add('diagnostic_evidence', evidence.id, evidence.originalName, text.slice(0, 4000), evidence.parseSummary || evidence.extension);
     }
     if (store.listDiagnosticEvidence(item.id).some(file => file.status === 'stored' && imageExtensions.has(file.extension))) warnings.push('截图只作为附件元数据保留，本次 Runtime 未进行图像识别；请补充截图中的错误文字或 OCR 文本。');
-    const contextKinds = ['diagnostic_case', 'project_knowledge', 'business_dictionary', 'verification', ...(options.manualEnabled() ? ['operation_manual'] as const : [])] as const;
+    const contextKinds = ['diagnostic_case', 'project_knowledge', 'business_dictionary', 'code_symbol', 'verification', ...(options.manualEnabled() ? ['operation_manual'] as const : [])] as const;
     const context = await options.context.query({
       text: [item.title, item.symptom, item.module].filter(Boolean).join(' '), caseId: item.id,
       system: item.product === 'OTHER' ? '通用' : item.product, projectId: item.deliveryProjectId,
@@ -823,6 +829,129 @@ export function registerDiagnosticsIpc(options: IpcOptions): void {
       .filter(record => record.sharedAcrossProjects || (!!input.deliveryProjectId && store.getDiagnosticCase(record.sourceCaseId)?.deliveryProjectId === input.deliveryProjectId))
       .map(record => ({ record, score: scoreKnowledge(`${record.title} ${record.symptom} ${record.rootCause} ${record.resolution}`, query) }))
       .filter(hit => hit.score > 0).sort((left, right) => right.score - left.score || right.record.updatedAt.localeCompare(left.record.updatedAt)).slice(0, 20).map(hit => hit.record);
+  });
+  handle('diagnostics:open-dev-session', async (value: unknown) => {
+    const input = openDevSessionInput.parse(value);
+    const item = requireCase(input.caseId);
+    ensureEditable(item);
+    const targetProject = store.listProjects().find(project => project.id === input.projectId);
+    if (!targetProject) throw new Error('关联开发项目不存在或未授权');
+    const baseSession = options.createDevSession
+      ? await options.createDevSession({ projectId: targetProject.id, alias: `[${item.code}] ${item.title}`.slice(0, 80) })
+      : (() => {
+        const timestamp = now();
+        const created: Session = {
+          id: randomUUID(),
+          workMode: 'development',
+          projectId: targetProject.id,
+          title: `[${item.code}] ${item.title}`.slice(0, 80),
+          alias: `[${item.code}] ${item.title}`.slice(0, 80),
+          system: item.product === 'OTHER' ? '通用' : item.product,
+          workspacePath: targetProject.path,
+          branch: targetProject.branch,
+          providerId: '',
+          model: '',
+          runtimeKind: store.getRuntimeKind(),
+          status: 'idle',
+          createdAt: timestamp,
+        };
+        return created;
+      })();
+    const linkedSession: Session = { ...baseSession, sourceDiagnosticCaseId: item.id };
+    store.saveSession(linkedSession);
+    const codeContext = await options.context.query({
+      text: [item.title, item.symptom, item.module].filter(Boolean).join(' '),
+      caseId: item.id,
+      system: item.product === 'OTHER' ? '通用' : item.product,
+      projectId: targetProject.id,
+      kinds: ['code_symbol', 'business_dictionary', 'diagnostic_case', 'project_knowledge'],
+      maxItems: 6,
+      maxChars: 4000,
+    }).catch(() => ({ hits: [] as Array<{ title: string; locator?: string; snippet: string }> }));
+    const codeHints = codeContext.hits.length
+      ? ['## 命中的相关代码与资料定位', ...codeContext.hits.map(hit => `- ${checkedText(hit.title, 200)}${hit.locator ? `（${checkedText(hit.locator, 200)}）` : ''}：${checkedText(hit.snippet, 300)}`)].join('\n')
+      : '';
+    const initialPrompt = [developerDraft(item), codeHints].filter(Boolean).join('\n\n');
+    const nextStatus = canTransitionDiagnosticCase(item.status, 'awaiting_development') ? 'awaiting_development' : item.status;
+    const updatedCase = { ...item, status: nextStatus, updatedAt: now(), ...(nextStatus !== item.status ? { statusChangedAt: now() } : {}) };
+    store.saveDiagnosticBundle({
+      cases: [updatedCase],
+      events: [event(item.id, 'diagnostics.dev_session.opened', `已转入开发会话（项目：${targetProject.name}）`)],
+    });
+    return { session: linkedSession, initialPrompt };
+  });
+  handle('diagnostics:sync-dev-verification', async (value: unknown) => {
+    const input = syncDevVerificationInput.parse(value);
+    const item = requireCase(input.caseId);
+    ensureEditable(item);
+    const session = store.getSession(input.sessionId);
+    if (!session || !session.projectId) throw new Error('关联开发会话不存在或未绑定项目');
+    const history = await listVerificationHistory(path.join(options.dataRoot, 'verification'), session.projectId, session.id, 20);
+    const passedRun = history.find(entry => entry.record.status === 'passed')?.record;
+    const latestRun = passedRun ?? history[0]?.record;
+    const diffSummary = options.gitDiffSummary ? await options.gitDiffSummary(session.workspacePath).catch(() => '') : '';
+    const hypotheses = store.listDiagnosticHypotheses(item.id);
+    const verifiedHypothesis = hypotheses.find(h => h.status === 'verified_by_engineer');
+    const topHypothesis = verifiedHypothesis ?? hypotheses[0];
+    const verificationMethod = latestRun
+      ? `开发会话自动验证：${latestRun.executable} ${latestRun.args.join(' ')}（runId: ${latestRun.runId}）`
+      : '开发会话尚未产出自动验证记录';
+    const verificationResult: DiagnosticResolution['verificationResult'] = latestRun
+      ? (latestRun.status === 'passed' ? 'passed' : latestRun.status === 'failed' ? 'failed' : 'partial')
+      : 'not_run';
+    const verificationNotes = checkedText([
+      latestRun ? `退出码：${latestRun.exitCode ?? '未知'}；状态：${latestRun.status}；工作区指纹：${latestRun.fingerprintAfter ?? '未记录'}` : '未检测到已执行的验证记录',
+      diffSummary ? `变更摘要：${diffSummary}` : '',
+    ].filter(Boolean).join('\n'), 3000);
+    const timestamp = now();
+    const resolution: DiagnosticResolution = {
+      id: randomUUID(),
+      caseId: item.id,
+      rootCauseSummary: checkedText(topHypothesis?.title ?? item.triage?.summary ?? item.title, 5000),
+      rootCauseStatus: verifiedHypothesis ? 'verified_by_engineer' : 'suspected',
+      resolutionType: 'permanent_fix',
+      actionSummary: checkedText(diffSummary ? `已通过开发会话修复：${diffSummary}` : `已关联开发会话（${session.alias ?? session.id.slice(0, 8)}）回填修复结果`, 5000),
+      verificationMethod: checkedText(verificationMethod, 3000),
+      verificationResult,
+      verificationNotes,
+      ...(verificationResult === 'passed' ? { verifiedBy: '开发验证闭环', verifiedAt: latestRun?.finishedAt ?? timestamp } : {}),
+      createdAt: timestamp,
+    };
+    const steps = store.listDiagnosticSteps(item.id).filter(step => step.planRevision === item.planRevision);
+    const anonymizeSync = (raw: string) => scanMemoryText(checkedText(raw, 5000)).redactedPreview
+      .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[邮箱]')
+      .replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, '[IP]');
+    const existingDraft = store.listDiagnosticKnowledgeCases(item.id).find(record => record.status === 'draft');
+    const knowledgeCase: DiagnosticKnowledgeCase = {
+      id: existingDraft?.id ?? randomUUID(),
+      sourceCaseId: item.id,
+      title: anonymizeSync(item.title),
+      product: item.product,
+      productVersionRange: item.productVersion,
+      module: item.module,
+      symptom: anonymizeSync(item.symptom),
+      diagnosisPath: anonymizeSync(steps.map(step => `${step.title}：${step.status}；${step.resultText ?? ''}`).join('\n')),
+      rootCause: anonymizeSync(resolution.rootCauseSummary),
+      resolution: anonymizeSync(resolution.actionSummary),
+      verification: anonymizeSync(`${resolution.verificationMethod}\n${resolution.verificationResult}\n${resolution.verificationNotes ?? ''}`),
+      constraints: [anonymizeSync(item.environment ?? ''), anonymizeSync(item.impactScope ?? '')].filter(Boolean),
+      anonymizedContentHash: '',
+      status: 'draft',
+      sharedAcrossProjects: existingDraft?.sharedAcrossProjects ?? false,
+      createdAt: existingDraft?.createdAt ?? timestamp,
+      updatedAt: timestamp,
+    };
+    knowledgeCase.anonymizedContentHash = digest(JSON.stringify({
+      title: knowledgeCase.title, symptom: knowledgeCase.symptom, diagnosisPath: knowledgeCase.diagnosisPath,
+      rootCause: knowledgeCase.rootCause, resolution: knowledgeCase.resolution, verification: knowledgeCase.verification, constraints: knowledgeCase.constraints,
+    }));
+    store.saveDiagnosticBundle({
+      cases: [{ ...item, resolutionSummary: resolution.actionSummary, updatedAt: timestamp }],
+      resolutions: [resolution],
+      knowledgeCases: [knowledgeCase],
+      events: [event(item.id, 'diagnostics.dev_verification.synced', `已从开发会话回填验证结果（${verificationResult}）与案例草稿`)],
+    });
+    return { details: details(item.id), resolution, knowledgeCase, ...(latestRun ? { verificationRunId: latestRun.runId } : {}) };
   });
 }
 

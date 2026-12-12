@@ -87,6 +87,8 @@ const api: DesktopApi = {
     searchKnowledgeCases: input => invoke('diagnostics:knowledge-search', input),
     exportCase: id => invoke('diagnostics:export-case', id),
     saveDraftFile: (id, markdown) => invoke('diagnostics:save-draft', id, markdown),
+    openDevSession: input => invoke('diagnostics:open-dev-session', input),
+    syncDevVerification: input => invoke('diagnostics:sync-dev-verification', input),
   },
   performance: {
     report: id => invoke('performance:report', id),

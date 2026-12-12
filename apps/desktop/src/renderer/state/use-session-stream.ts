@@ -1,0 +1,259 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { AgentEvent, Bootstrap, CompletionSound, DesktopApi, RuntimeHealth, RuntimeKind, Session, SessionStatus, WorkMode } from '../../../../../packages/domain/src';
+import { compactAgentEvent, hidesRuntimeToolEvents, sessionDisplayName } from '../branding';
+import { playCompletionSound } from '../completion-sound';
+import { latestRunningIndicator, runningIndicatorDetails } from '../running-indicator';
+import { isSessionRunActive } from '../session-run-state';
+import { pendingRuntimeApprovals } from '../session-runtime-selection';
+import { message, statusLabels } from '../utils/session-format';
+import { mergeEvents, mergeRendererEvents, rendererEvents, timeline } from '../utils/timeline';
+
+export function useSessionStream(options: {
+  api: DesktopApi;
+  mode: WorkMode;
+  data: Bootstrap | null;
+  setData: React.Dispatch<React.SetStateAction<Bootstrap | null>>;
+  session?: Session;
+  sessionId: string;
+  sessionRuntimeKind: RuntimeKind;
+  activityTab: 'output' | 'tools';
+  modeSnapshots: React.MutableRefObject<Partial<Record<WorkMode, Bootstrap>>>;
+  alternateModePrefetched: React.MutableRefObject<boolean>;
+  runtimeHealthUpdates: React.MutableRefObject<{ version: number; values: Map<RuntimeKind, { version: number; health: RuntimeHealth }> }>;
+  visibleSessionIds: React.MutableRefObject<Set<string>>;
+  loadModeSnapshot: (targetMode: WorkMode) => Promise<Bootstrap>;
+  applyModeSnapshot: (next: Bootstrap, targetMode: WorkMode) => void;
+  mergeRuntimeSnapshot: (next: Bootstrap, healthVersion: number) => Bootstrap;
+  runtimeChecked: (kind: RuntimeKind, health: RuntimeHealth) => void;
+  setUnread: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  setUpdateAvailableVersion: (value: string) => void;
+  setUpdateDownloadedVersion: (value: string) => void;
+  setError: (text: string) => void;
+  setNotice: (text: string) => void;
+  refreshDiffRef: React.MutableRefObject<(id?: string, background?: boolean) => Promise<void>>;
+  onSessionReset: () => void;
+}) {
+  const {
+    api, mode, data, setData, session, sessionId, sessionRuntimeKind, activityTab,
+    modeSnapshots, alternateModePrefetched, runtimeHealthUpdates, visibleSessionIds,
+    loadModeSnapshot, applyModeSnapshot, mergeRuntimeSnapshot, runtimeChecked,
+    setUnread, setUpdateAvailableVersion, setUpdateDownloadedVersion, setError, setNotice,
+    refreshDiffRef, onSessionReset,
+  } = options;
+
+  const [events, setEvents] = useState<Record<string, AgentEvent[]>>({});
+  const [statuses, setStatuses] = useState<Record<string, SessionStatus>>({});
+  const [sendingSessions, setSendingSessions] = useState<ReadonlySet<string>>(new Set());
+  const [workingExpanded, setWorkingExpanded] = useState(false);
+  const pendingSendCounts = useRef(new Map<string, number>());
+  const runningSessions = useRef(new Set<string>());
+  const sendingSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
+  const attentionNotifiedSessions = useRef(new Set<string>());
+  const uiRenderMarkedSessions = useRef(new Set<string>());
+  const pendingUiRenderSessions = useRef(new Set<string>());
+  const runtimeKindsRef = useRef(new Map<string, RuntimeKind>());
+  const selectedSessionRef = useRef('');
+  const sessionNames = useRef(new Map<string, string>());
+  const completionSoundRef = useRef<CompletionSound>('chime');
+  const onSessionResetRef = useRef(onSessionReset);
+  onSessionResetRef.current = onSessionReset;
+
+  for (const item of data?.sessions ?? []) runtimeKindsRef.current.set(item.id, item.runtimeKind ?? 'codex');
+  completionSoundRef.current = data?.settings?.preferences.completionSound ?? 'chime';
+  sessionNames.current = new Map(data?.sessions.map(item => [item.id, sessionDisplayName(item)]) ?? []);
+  sendingSessionIdsRef.current = sendingSessions;
+
+  useEffect(() => {
+    if (sessionId) void api.prewarmSession(sessionId).catch(() => undefined);
+  }, [api, sessionId]);
+
+  useEffect(() => {
+    if (pendingUiRenderSessions.current.has(sessionId) && sessionId && !uiRenderMarkedSessions.current.has(sessionId) && api.performance) {
+      pendingUiRenderSessions.current.delete(sessionId);
+      uiRenderMarkedSessions.current.add(sessionId);
+      void api.performance.markFirstUiRender(sessionId).catch(() => { uiRenderMarkedSessions.current.delete(sessionId); });
+    }
+  }, [api, events, sessionId]);
+
+  useEffect(() => {
+    let alive = true;
+    let bootstrapping = true;
+    const observedRunStatuses = new Set<string>();
+    if (!api) { setError('桌面桥接未就绪，请通过精工Agent桌面程序打开。'); return; }
+    const healthVersion = runtimeHealthUpdates.current.version;
+    if (!alternateModePrefetched.current) {
+      alternateModePrefetched.current = true;
+      const alternateMode: WorkMode = mode === 'delivery' ? 'development' : 'delivery';
+      void loadModeSnapshot(alternateMode).catch(() => undefined);
+    }
+    const offRuntime = api.onRuntimeHealthChanged?.(health => {
+      if (alive) runtimeChecked(health.kind, health);
+    });
+    const cached = modeSnapshots.current[mode];
+    if (cached) {
+      bootstrapping = false;
+      applyModeSnapshot(cached, mode);
+    }
+    loadModeSnapshot(mode).then(snapshot => {
+      if (!alive) return;
+      const next = mergeRuntimeSnapshot(snapshot, healthVersion);
+      for (const id of next.activeSessionIds ?? []) {
+        if (!observedRunStatuses.has(id)) runningSessions.current.add(id);
+      }
+      bootstrapping = false;
+      modeSnapshots.current[mode] = next;
+      applyModeSnapshot(next, mode);
+    }).catch(reason => alive && setError(message(reason)));
+
+    let pendingEvents: AgentEvent[] = [];
+    let frame: number | undefined;
+    const flushEvents = () => {
+      frame = undefined;
+      if (!alive || pendingEvents.length === 0) return;
+      const batch = pendingEvents;
+      pendingEvents = [];
+      const visibleSessions = batch.filter(event => (event.type === 'delta' || event.type === 'message') && event.text.trim()).map(event => event.sessionId);
+      for (const id of visibleSessions) pendingUiRenderSessions.current.add(id);
+      setEvents(current => {
+        const next = { ...current };
+        const grouped = new Map<string, AgentEvent[]>();
+        for (const event of batch) {
+          const runtimeKind = runtimeKindsRef.current.get(event.sessionId);
+          if (event.type === 'tool' && hidesRuntimeToolEvents(runtimeKind)) continue;
+          const list = grouped.get(event.sessionId);
+          if (list) list.push(event);
+          else grouped.set(event.sessionId, [event]);
+        }
+        for (const [id, sessionBatch] of grouped) {
+          const runtimeKind = runtimeKindsRef.current.get(id);
+          next[id] = mergeEvents(rendererEvents(next[id] || [], runtimeKind), sessionBatch);
+        }
+        return next;
+      });
+    };
+
+    const off = api.onEvent(event => {
+      if (!alive) return;
+      if (event.type === 'status' && event.text in statusLabels) {
+        if (event.text !== 'waiting-approval') attentionNotifiedSessions.current.delete(event.sessionId);
+        else if (!attentionNotifiedSessions.current.has(event.sessionId)) {
+          attentionNotifiedSessions.current.add(event.sessionId);
+          const otherMode = mode === 'delivery' ? 'development' : 'delivery';
+          const otherSession = modeSnapshots.current[otherMode]?.sessions.find(item => item.id === event.sessionId);
+          const name = sessionNames.current.get(event.sessionId) || (otherSession ? sessionDisplayName(otherSession) : '后台会话');
+          setNotice(`会话「${name}」等待您选择或输入。`);
+          void api.notifyActionRequired(name.slice(0, 120)).catch(() => {});
+          playCompletionSound('bright');
+        }
+      }
+      if (!visibleSessionIds.current.has(event.sessionId)) return;
+      pendingEvents.push(event);
+      if (event.type === 'status' && event.text in statusLabels) {
+        setStatuses(current => ({ ...current, [event.sessionId]: event.text as SessionStatus }));
+        if (bootstrapping && ['running', 'waiting-approval', 'completed', 'failed', 'interrupted'].includes(event.text)) observedRunStatuses.add(event.sessionId);
+      }
+      if (event.type === 'status' && ['running', 'waiting-approval'].includes(event.text)) {
+        if (event.text === 'running') { uiRenderMarkedSessions.current.delete(event.sessionId); pendingUiRenderSessions.current.delete(event.sessionId); }
+        runningSessions.current.add(event.sessionId);
+        if (event.sessionId === selectedSessionRef.current) setWorkingExpanded(false);
+      } else if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) {
+        const wasRunning = runningSessions.current.delete(event.sessionId);
+        if (wasRunning && event.text === 'completed') {
+          if (mode === 'development') void refreshDiffRef.current(event.sessionId);
+          setUnread(current => ({ ...current, [event.sessionId]: event.id }));
+          setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === event.sessionId ? { ...item, status: 'completed', unreadCompletionId: event.id } : item) } : current);
+          void api.getSettings(mode).then(settings => setData(current => current ? { ...current, settings } : current)).catch(() => {});
+          const name = sessionNames.current.get(event.sessionId) || '当前会话';
+          setNotice(`会话「${name}」已完成。`);
+          void api.notifyCompletion(name.length > 120 ? `${name.slice(0, 119)}…` : name).catch(() => {});
+          playCompletionSound(completionSoundRef.current);
+        }
+      }
+      if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) flushEvents();
+      else if (frame === undefined) frame = window.requestAnimationFrame(flushEvents);
+    });
+
+    const offTitle = api.onSessionTitleChanged(updated => {
+      if (!alive || !visibleSessionIds.current.has(updated.id)) return;
+      setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === updated.id ? { ...item, title: updated.title, titleSource: updated.titleSource } : item) } : current);
+    });
+    const offScheduledSession = api.onScheduledDeliverySession?.(created => {
+      if (!alive || mode !== 'delivery') return;
+      visibleSessionIds.current.add(created.id);
+      setData(current => current?.mode === 'delivery' && !current.sessions.some(item => item.id === created.id)
+        ? { ...current, sessions: [created, ...current.sessions] } : current);
+    });
+    const offReadAccess = api.onSessionReadAccessChanged?.(updated => {
+      if (!alive || !visibleSessionIds.current.has(updated.id)) return;
+      setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === updated.id ? { ...item, readAccess: updated.readAccess } : item) } : current);
+    });
+    const offUpdate = api.onUpdateStatus(status => {
+      if (!alive) return;
+      setData(current => current ? { ...current, settings: { ...current.settings, update: status } } : current);
+      if (status.state === 'available') { setUpdateAvailableVersion(status.version ?? ''); setNotice(`发现精工Agent ${status.version ?? ''} 更新，自动更新正在后台下载。`); }
+      if (status.state === 'downloaded') { setUpdateAvailableVersion(''); setUpdateDownloadedVersion(status.version ?? ''); setNotice(`精工Agent ${status.version ?? ''} 更新已下载，可立即重启完成静默更新。`); }
+    });
+    return () => {
+      alive = false;
+      pendingEvents = [];
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      off(); offTitle(); offScheduledSession?.(); offReadAccess?.(); offRuntime?.(); offUpdate();
+    };
+  }, [api, mode]);
+
+  useEffect(() => {
+    selectedSessionRef.current = sessionId;
+    onSessionResetRef.current();
+    setWorkingExpanded(false);
+    if (!sessionId || !api) return;
+    let alive = true;
+    setError('');
+    api.getEvents(sessionId).then(next => {
+      if (alive) setEvents(current => ({ ...current, [sessionId]: mergeRendererEvents(next, current[sessionId] || [], sessionRuntimeKind) }));
+    }).catch(reason => alive && setError(message(reason)));
+    void refreshDiffRef.current(sessionId);
+    return () => { alive = false; };
+  }, [sessionId, mode]);
+
+  const status = sessionId ? statuses[sessionId] || session?.status || 'idle' : 'idle';
+  // status 是持久化展示状态，异常退出后可能仍为 running；输入锁定只看当前进程实际活动任务。
+  const running = isSessionRunActive(sessionId, runningSessions.current, sendingSessions);
+  const sessionEvents = events[sessionId] || [];
+
+  const latestTurnExpert = useMemo(() => {
+    for (let index = sessionEvents.length - 1; index >= 0; index -= 1) {
+      const event = sessionEvents[index];
+      if (event.type === 'user') break;
+      if ((event.type === 'message' || event.type === 'delta') && event.expert) return event.expert;
+    }
+    return undefined;
+  }, [sessionEvents]);
+
+  const runtimeApprovals = useMemo(() => pendingRuntimeApprovals(sessionEvents, sessionId, running), [sessionEvents, sessionId, running]);
+  const rows = useMemo(() => timeline(sessionEvents, sessionRuntimeKind), [sessionEvents, sessionRuntimeKind]);
+  const workingDetails = useMemo(() => runningIndicatorDetails(sessionEvents, 5, sessionRuntimeKind), [sessionEvents, sessionRuntimeKind]);
+  const latestWorkingInfo = useMemo(() => latestRunningIndicator(sessionEvents, sessionRuntimeKind), [sessionEvents, sessionRuntimeKind]);
+
+  const activityEvents = useMemo(() => {
+    const compacted: AgentEvent[] = [];
+    for (const event of sessionEvents) {
+      const compactText = compactAgentEvent(event, sessionRuntimeKind);
+      if (compactText === null) continue;
+      if (event.type === 'status' && ['running', 'completed'].includes(event.text)) continue;
+      if (activityTab === 'tools' ? event.type !== 'tool' : !['tool', 'status', 'error'].includes(event.type)) continue;
+      const display = { ...event, text: compactText };
+      const previous = compacted[compacted.length - 1];
+      if (display.type === 'tool' && previous?.type === 'tool' && previous.text === display.text) continue;
+      compacted.push(display);
+    }
+    return compacted;
+  }, [sessionEvents, activityTab, sessionRuntimeKind]);
+
+  return {
+    events, setEvents, statuses, setStatuses, sendingSessions, setSendingSessions,
+    pendingSendCounts, runningSessions, sendingSessionIdsRef, runtimeKindsRef,
+    selectedSessionRef, sessionNames, workingExpanded, setWorkingExpanded,
+    status, running, sessionEvents, latestTurnExpert, runtimeApprovals, rows,
+    workingDetails, latestWorkingInfo, activityEvents,
+  };
+}

@@ -5,10 +5,11 @@ import type { AgentEvent, AgentTask, ProviderProfile, ProviderSettings, Session 
 import { builtinProfiles } from '../../expert-engine/src';
 import { benchmarkCases } from '../../expert-engine/src/cases';
 import type { StorageDb } from './db';
+import { backfillContextFts, ensureContextFtsTable } from './context-fts';
 import type { EngineeringRepository } from './repositories/engineering-repo';
 import { LEGACY_PROVIDER_ID, normalizeSession } from './validators';
 
-export const SCHEMA_VERSION = 31;
+export const SCHEMA_VERSION = 32;
 
 /** 执行从历史版本（v0~v30）到当前 Schema 版本的增量原地迁移。 */
 export function runMigrations(db: StorageDb, version: number): void {
@@ -466,6 +467,11 @@ export function runMigrations(db: StorageDb, version: number): void {
     DROP TABLE IF EXISTS grok_provider_profiles;
     PRAGMA user_version = 31;
   `));
+  if (version < 32) db.transaction(() => {
+    ensureContextFtsTable(db);
+    backfillContextFts(db);
+    db.exec('PRAGMA user_version = 32');
+  });
   // 每次启动补齐新增的内置专家，保留用户对已有档案的修改。
   db.transaction(() => {
     for (const item of builtinProfiles) db.run('INSERT OR IGNORE INTO expert_profiles VALUES (?,?)', [item.id, JSON.stringify(item)]);

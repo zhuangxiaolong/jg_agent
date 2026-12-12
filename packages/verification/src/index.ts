@@ -395,3 +395,5 @@ function normalizeSha256(value: string): string {
   if (!/^[a-f0-9]{64}$/i.test(value)) throw new Error('SHA-256 格式无效');
   return value.toLowerCase();
 }
+
+export * from './domain-guards';

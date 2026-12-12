@@ -337,6 +337,8 @@ export interface DiagnosticApi {
   searchKnowledgeCases(input: { product: DiagnosticProduct; query: string; deliveryProjectId?: string }): Promise<DiagnosticKnowledgeCase[]>;
   exportCase(id: string): Promise<string>;
   saveDraftFile(id: string, markdown: string): Promise<string | null>;
+  openDevSession(input: { caseId: string; projectId: string }): Promise<{ session: import('./index').Session; initialPrompt: string }>;
+  syncDevVerification(input: { caseId: string; sessionId: string }): Promise<{ details: DiagnosticCaseDetails; resolution: DiagnosticResolution; knowledgeCase?: DiagnosticKnowledgeCase; verificationRunId?: string }>;
 }
 
 export function saveDiagnosticTriageProposal(item: DiagnosticCase, triage: DiagnosticTriage, status: DiagnosticCaseStatus, currentRunId: string, updatedAt: string): DiagnosticCase {

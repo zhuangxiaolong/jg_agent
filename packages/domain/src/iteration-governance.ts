@@ -8,7 +8,17 @@ export interface TaskPlanStep { id: string; planId: string; stepKey: string; tit
 export type RecoveryStatus = 'safe_to_resume' | 'resume_with_revalidation' | 'manual_reconciliation_required' | 'cannot_resume' | 'not_checked';
 export interface TaskCheckpoint { id: string; taskId: string; planId: string; stepId: string; projectId?: string; repoId?: string; branch?: string; headSha?: string; worktreeFingerprint?: string; fileManifestJson: string; contextSnapshotId?: string; runtimeId?: string; runtimeSessionId?: string; checkpointSummary: string; completedActionsJson: string; pendingActionsJson: string; evidenceRefsJson: string; recoveryStatus: RecoveryStatus; createdAt: string }
 
-export interface ImpactReport { id: string; taskId: string; projectId?: string; diffFingerprint?: string; findings: Array<{ path: string; status: string; reason: string; evidence: 'observed' | 'inferred' | 'suggested' }>; recommendedSuites: string[]; status: 'completed' | 'failed' | 'stale'; createdAt: string }
+export interface ImpactReportDomainGuardFinding {
+  ruleId: string;
+  severity: 'blocker' | 'warning';
+  system: 'MES5' | 'MES6' | 'WMS';
+  filePath: string;
+  line: number;
+  message: string;
+  suggestion: string;
+  snippet: string;
+}
+export interface ImpactReport { id: string; taskId: string; projectId?: string; diffFingerprint?: string; findings: Array<{ path: string; status: string; reason: string; evidence: 'observed' | 'inferred' | 'suggested' }>; domainGuardFindings?: ImpactReportDomainGuardFinding[]; recommendedSuites: string[]; status: 'completed' | 'failed' | 'stale'; createdAt: string }
 export type ReviewSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export type ReviewConfidence = 'verified' | 'likely' | 'suggestion' | 'unknown';
 export interface ReviewFinding { id: string; reviewRunId: string; fingerprint: string; severity: ReviewSeverity; confidence: ReviewConfidence; filePath?: string; startLine?: number; endLine?: number; title: string; description: string; evidenceRefs: string[]; status: 'open' | 'confirmed' | 'ignored' | 'false_positive' | 'fixed' | 'stale' }

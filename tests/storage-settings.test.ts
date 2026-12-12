@@ -84,7 +84,7 @@ test('v30 遗留 Grok Runtime 数据升级到 Codex 并清理旧表', async () =
     ] });
     assert.equal(settingValue('grok-runtime'), undefined);
     assert.deepEqual(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('grok_provider_profiles', 'grok_model_profiles')").all(), []);
-    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 31);
+    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 32);
     upgraded.close();
   } finally { store?.close(); await rm(root, { recursive: true, force: true }); }
 });
@@ -124,7 +124,7 @@ test('v1 数据库真实升级到当前 schema，保留项目/会话/事件，�
     for (const invalid of [-1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => store!.saveSession({ ...store!.getSession(session.id)!, runtimeExecutionRulesVersion: invalid }), /执行指引版本无效/);
     assert.equal(store.getSession(session.id)?.runtimeExecutionRulesVersion, 1);
     const upgraded = new DatabaseSync(filename);
-    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 31); upgraded.close();
+    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 32); upgraded.close();
     store.deleteModelProvider(LEGACY_PROVIDER_ID); store.close(); store = await LocalStore.open(filename);
     assert.deepEqual(store.listProviders(), [], '删除旧 Provider 后不会在重启时被旧配置复活');
   } finally { store?.close(); await rm(root, { recursive: true, force: true }); }
@@ -211,7 +211,7 @@ test('v4 升级到 v5 后可持久化无项目会话与事件，外键保持完�
     store.close(); store = undefined;
 
     const upgraded = new DatabaseSync(filename);
-    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 31);
+    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 32);
     assert.deepEqual(upgraded.prepare('PRAGMA foreign_key_check').all(), []);
     const nullProject = upgraded.prepare('SELECT project_id FROM sessions WHERE id = ?').get('standalone-session') as { project_id: string | null };
     assert.equal(nullProject.project_id, null);
@@ -296,7 +296,7 @@ test('Jira旧配置不补写默认，新项目及日期字段真实重开保留�
     assert.deepEqual(store.getJira(), configured);
     assert.equal((await readFile(filename)).includes(Buffer.from(secret)), false);
     const db = new DatabaseSync(filename);
-    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 31); db.close();
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 32); db.close();
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
 });
 

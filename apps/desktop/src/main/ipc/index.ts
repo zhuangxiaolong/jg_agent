@@ -185,6 +185,11 @@ export function registerAllIpc(ctx: MainIpcContext): void {
       const result = await dialog.showSaveDialog(getWindow(), { defaultPath: name, filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
       return result.canceled ? undefined : result.filePath;
     },
+    createDevSession: async input => ctx.createSession({ workMode: 'development', projectId: input.projectId, alias: input.alias }),
+    gitDiffSummary: async workspacePath => {
+      const changes = await git.diff(workspacePath, true);
+      return changes.length ? changes.slice(0, 20).map(file => `${file.status} ${file.path}`).join('；') : '';
+    },
   });
   contextEngine.register(handle);
   registerUsageIpc(store, handle);
