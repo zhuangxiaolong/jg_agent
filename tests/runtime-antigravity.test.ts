@@ -65,7 +65,11 @@ test('SQLite 会话保留 Antigravity 原生标识和独立开关，默认 Runti
     assert.equal(reopened.getSession('gemini-session')?.runtimeNativeSessionId, 'vendor-id');
     assert.deepEqual(reopened.getAntigravitySettings(), { antigravity_sdk: false, antigravity_cli: true });
     assert.equal(reopened.isAntigravityToolAlwaysAllowed(root, 'write_project_file'), true);
-    assert.throws(() => reopened!.isAntigravityToolAlwaysAllowed(root, 'execute_command'), /授权参数无效/);
+    reopened.setAntigravityToolAlwaysAllowed(root, 'execute_command', true);
+    reopened.setAntigravityToolAlwaysAllowed(root, 'browser_action', true);
+    assert.equal(reopened.isAntigravityToolAlwaysAllowed(root, 'execute_command'), true);
+    assert.equal(reopened.isAntigravityToolAlwaysAllowed(root, 'browser_action'), true);
+    assert.throws(() => reopened!.isAntigravityToolAlwaysAllowed(root, 'unknown_tool'), /授权参数无效/);
     assert.equal(reopened.getRuntimeKind(), 'codex');
   } finally {
     reopened?.close();

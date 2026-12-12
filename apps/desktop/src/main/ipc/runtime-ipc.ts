@@ -83,7 +83,7 @@ export function registerRuntimeIpc(ctx: MainIpcContext): void {
     if (input.decision === 'allow_always') {
       const session = store.getSession(input.sessionId);
       const approval = liveApprovals.get(input.sessionId)?.get(input.requestId);
-      if (candidate.kind !== 'antigravity_sdk' || !session || !approval || approval.state !== 'pending' || !['write_project_file', 'delete_project_file'].includes(approval.toolName)) {
+      if (candidate.kind !== 'antigravity_sdk' || !session || !approval || approval.state !== 'pending' || !['write_project_file', 'delete_project_file', 'execute_command', 'browser_action'].includes(approval.toolName)) {
         throw new Error('该工作区工具不支持始终允许');
       }
       await candidate.respondApproval(input.requestId, 'allow_once');
@@ -91,7 +91,6 @@ export function registerRuntimeIpc(ctx: MainIpcContext): void {
       return;
     }
     if (input.decision !== 'full') return candidate.respondApproval(input.requestId, input.decision);
-    if (isAntigravityRuntime(candidate.kind)) throw new Error('Antigravity 不支持通过审批启用全局完全访问');
     const previousAccess = store.getRuntimeAccess();
     store.setRuntimeAccess('full');
     try { await candidate.respondApproval(input.requestId, 'allow_once'); }

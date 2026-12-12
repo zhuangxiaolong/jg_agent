@@ -849,6 +849,7 @@ export class SessionTurnService {
         return new AntigravityRuntimeAdapter({
           ...runtimeOptions,
           projectName: store.listProjects().find(item => item.id === session.projectId)?.name,
+          isFullAccess: () => store.getRuntimeAccess() === 'full',
           isToolAlwaysAllowed: toolName => store.isAntigravityToolAlwaysAllowed(session.workspacePath, toolName),
           baseUrl: (provider?.baseUrl ?? '').replace(/\/v1(?:beta)?\/?$/i, '').replace(/\/$/, ''),
           executable: path.join(this.deps.antigravitySdkRoot, 'python', 'python.exe'),

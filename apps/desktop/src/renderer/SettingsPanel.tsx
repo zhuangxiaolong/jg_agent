@@ -112,7 +112,7 @@ function About({ version }: { version: string }) {
 const runtimeOptions: { kind: RuntimeKind; name: string; description: string; positioning: string }[] = [
   { kind: 'codex', name: 'Codex Runtime', description: '兼容现有 Codex App Server 会话，可在会话中选择。', positioning: 'Codex 会话兼容与通用代码任务。' },
   { kind: 'claude_agent_sdk', name: 'Claude Agent SDK Runtime', description: '通过官方 Claude Agent SDK 运行，使用模型中转站中的地址、模型和凭据。', positioning: 'Claude Agent SDK 能力与 Anthropic-compatible 模型服务。' },
-  { kind: 'antigravity_sdk', name: 'Antigravity SDK', description: '安装包内置。选择 Gemini 模型时自动匹配，使用支持 Gemini 原生 API 的中转站。', positioning: 'Gemini Agent、受控工作区工具、逐次写入审批。' },
+  { kind: 'antigravity_sdk', name: 'Antigravity SDK', description: '安装包内置。选择 Gemini 模型时自动匹配，使用支持 Gemini 原生 API 的中转站。', positioning: 'Gemini Agent、受控工作区工具、遵循全局会话执行权限。' },
 ];
 
 function RuntimeSettings({ api, pending, act, access, antigravity, onRuntimeChecked }: Operations & { access: NonNullable<SettingsSnapshot['runtimeAccess']>; antigravity?: SettingsSnapshot['antigravity']; onRuntimeChecked?: (kind: RuntimeKind, health: RuntimeHealth) => void }) {
@@ -165,7 +165,7 @@ function RuntimeSettings({ api, pending, act, access, antigravity, onRuntimeChec
         <button key={mode} type="button" className={access === mode ? 'selected' : ''} aria-pressed={access === mode} disabled={pending}
           onClick={() => act(() => api.setRuntimeAccess(mode), '已保存所有会话的执行权限。')}>{label}{access === mode && <Icon name="check" />}</button>)}
     </div>
-    <p className="section-description">Codex 和 Claude 的会话权限从下一轮任务起生效。Antigravity SDK 的工作区写入逐次确认。</p>
+    <p className="section-description">Codex、Claude 和 Antigravity SDK 共用全局会话执行权限（默认完全访问），在按需确认模式下也可一键切换为完全访问。</p>
     <div className="section-heading"><div><h3>Runtime 组件状态</h3><p>Runtime 按会话独立选择。请在输入区模型旁或新建会话窗口选择运行时。</p></div></div>
     <div className="runtime-options">
       {runtimeOptions.map(option => {

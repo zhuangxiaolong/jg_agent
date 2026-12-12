@@ -22,7 +22,7 @@ const TURN_TIMEOUT = 30 * 60 * 1000;
 const PROJECT_TOOL_INSTRUCTIONS = [
   '精工Agent已提供当前会话工作区的文件工具。SDK 显示的工作目录属于运行时私有目录，项目工具中的相对路径以会话绑定的工作区为根。',
   '用户要求了解当前项目时，先调用 list_project_files（path 为 "."）查找项目文件，再用 read_project_file 读取实际文件。已知文件路径时可直接读取。工具的 path 使用以 / 分隔的项目相对路径。',
-  '需要构建、测试、启动服务或检查 Git 时，调用 execute_command。命令在当前会话项目目录执行，每次都需要用户批准。需要保持运行的本地服务使用 Start-Process 启动，之后用 browser_action 检查服务。',
+  '需要构建、测试、启动服务或检查 Git 时，调用 execute_command。命令在当前会话项目目录执行，遵循当前会话执行权限。需要保持运行的本地服务使用 Start-Process 启动，之后用 browser_action 检查服务。',
   '只有实际调用项目文件工具并核对返回结果后，才能判断工作区是否为空或文件是否不可访问。不得仅凭 SDK 工作目录、上下文中缺少文件内容或工具似乎不可用就声称无法访问项目。读取项目无需终端，根据实际工具结果回答，遇到读取失败时报告具体路径和工具错误。',
 ].join('\n');
 const nativeIdSchema = z.string().regex(/^[a-zA-Z0-9-]{32,128}$/);
@@ -30,7 +30,7 @@ const usageSchema = z.object({ input_tokens: z.number().optional(), output_token
 const commandSchema = z.object({ command: z.string().min(1).max(2000), timeoutMs: z.number().int().min(1000).max(30 * 60 * 1000).optional() }).strict();
 const COMMAND_TOOL = {
   type: 'function', name: 'execute_command',
-  description: '在当前会话绑定的项目目录执行 Windows PowerShell 命令。每次执行都需要用户批准。返回退出码与标准输出/错误。长时间服务应使用 Start-Process 启动。',
+  description: '在当前会话绑定的项目目录执行 Windows PowerShell 命令。执行权限遵循当前会话设置。返回退出码与标准输出/错误。长时间服务应使用 Start-Process 启动。',
   inputSchema: z.toJSONSchema(commandSchema),
 };
 const toolCallSchema = z.object({ id: z.string().uuid(), name: z.string().max(100), args: z.record(z.string(), z.unknown()) });
@@ -41,10 +41,11 @@ const sdkEventSchema = z.discriminatedUnion('event', [
   z.object({ event: z.literal('error'), text: z.string() }),
 ]);
 
-interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model' | 'baseUrl' | 'apiKey' | 'reasoningEffort' | 'developerInstructions' | 'beforeWrite' | 'browser' | 'dictionaries' | 'authorizedDirectories' | 'toolGateway' | 'platformToolProvider' | 'onTurnStarted' | 'modelRequestGateway'> {
+interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model' | 'baseUrl' | 'apiKey' | 'reasoningEffort' | 'developerInstructions' | 'runtimeAccess' | 'beforeWrite' | 'browser' | 'dictionaries' | 'authorizedDirectories' | 'toolGateway' | 'platformToolProvider' | 'onTurnStarted' | 'modelRequestGateway'> {
   executable: string;
   sidecar: string;
   projectName?: string;
+  isFullAccess?: () => boolean;
   isToolAlwaysAllowed?: (toolName: string) => boolean;
   onNativeSessionId?: (threadId: string, id: string) => void;
   sanitizeToolResult?: (data: Record<string, unknown>) => Record<string, unknown>;
@@ -129,6 +130,11 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     if (!path.isAbsolute(cwd) || !(await stat(cwd)).isDirectory()) throw new Error('Antigravity 工作区无效');
     this.sessions.set(threadId, { cwd: await realpath(cwd), nativeId: nativeSessionId });
     return threadId;
+  }
+
+  private hasFullAccess(): boolean {
+    if (this.options.isFullAccess) return this.options.isFullAccess();
+    return this.options.runtimeAccess !== 'confirm';
   }
 
   private clean(value: string, limit = 32000): string { return redactRuntimeText(value, this.options.apiKey, limit); }
@@ -277,20 +283,24 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
                 if (dictionary && DICTIONARY_TOOLS.some(tool => tool.name === call.name)) return dictionary.call(call.name, call.args);
                 if (documents && AUTHORIZED_DIRECTORY_TOOLS.some(tool => tool.name === call.name)) return documents.call(call.name, call.args);
                 if (call.name === BROWSER_TOOL.name && this.options.browser) {
-                  const allowed = await this.approvals.request(threadId, {
-                    title: '允许 Antigravity 使用会话浏览器？', toolName: call.name,
-                    input: JSON.stringify({ action: this.clean(String(call.args.action ?? ''), 80), url: this.clean(String(call.args.url ?? ''), 500) }),
-                  }, abort.signal);
-                  if (!allowed || abort.signal.aborted) throw new Error('本次浏览器操作未获批准');
+                  if (!this.hasFullAccess() && !this.options.isToolAlwaysAllowed?.(call.name)) {
+                    const allowed = await this.approvals.request(threadId, {
+                      title: '允许 Antigravity 使用会话浏览器？', toolName: call.name,
+                      input: JSON.stringify({ action: this.clean(String(call.args.action ?? ''), 80), url: this.clean(String(call.args.url ?? ''), 500) }),
+                    }, abort.signal);
+                    if (!allowed || abort.signal.aborted) throw new Error('本次浏览器操作未获批准');
+                  }
                   return { text: (await this.options.browser(call.args)).text };
                 }
                 if (call.name === COMMAND_TOOL.name && process.platform === 'win32') {
                   const command = commandSchema.parse(call.args);
-                  const allowed = await this.approvals.request(threadId, {
-                    title: '允许 Antigravity 在当前项目执行命令？', toolName: call.name,
-                    input: JSON.stringify({ command: this.clean(command.command, 2000), cwd: binding.cwd }),
-                  }, abort.signal);
-                  if (!allowed || abort.signal.aborted) throw new Error('本次命令执行未获批准');
+                  if (!this.hasFullAccess() && !this.options.isToolAlwaysAllowed?.(call.name)) {
+                    const allowed = await this.approvals.request(threadId, {
+                      title: '允许 Antigravity 在当前项目执行命令？', toolName: call.name,
+                      input: JSON.stringify({ command: this.clean(command.command, 2000), cwd: binding.cwd }),
+                    }, abort.signal);
+                    if (!allowed || abort.signal.aborted) throw new Error('本次命令执行未获批准');
+                  }
                   assertActive();
                   const executable = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
                   const output = await new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve, reject) => {
@@ -306,7 +316,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
                   return output;
                 }
                 if (PROJECT_WRITE_TOOLS.some(tool => tool.name === call.name)) {
-                  if (!this.options.isToolAlwaysAllowed?.(call.name)) {
+                  if (!this.hasFullAccess() && !this.options.isToolAlwaysAllowed?.(call.name)) {
                     const allowed = await this.approvals.request(threadId, { title: '允许 Antigravity 修改当前工作区？', toolName: call.name, input: JSON.stringify({ path: this.clean(String(call.args.path ?? ''), 500) }) }, abort.signal);
                     if (!allowed || abort.signal.aborted) throw new Error('本次工作区修改未获批准');
                   }

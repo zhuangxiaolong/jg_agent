@@ -70,6 +70,7 @@ const options = {
   executable: path.join(root, 'python', 'python.exe'), sidecar: path.resolve('runtime/antigravity/sidecar.py'),
   home: path.join(directory, 'runtime'), baseUrl: `http://127.0.0.1:${port}`, model: 'gemini-4-argon', apiKey: 'test-antigravity-key',
   beforeWrite: async () => {}, onNativeSessionId: (_threadId: string, id: string) => { nativeId = id; }, timeoutMs: 20000,
+  runtimeAccess: 'confirm' as const,
   isToolAlwaysAllowed: (tool: string) => store.isAntigravityToolAlwaysAllowed(workspace, tool),
 };
 const adapters: AntigravityRuntimeAdapter[] = [];

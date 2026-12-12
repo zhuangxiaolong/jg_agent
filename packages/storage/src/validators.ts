@@ -22,7 +22,7 @@ import type { WeComDeliveryRecord } from '../../wecom-notification/src/desktop-s
 
 export const EMPTY_TASK_EVENT_HASH = '0'.repeat(64);
 export const LEGACY_PROVIDER_ID = 'legacy-default';
-const ANTIGRAVITY_ALWAYS_ALLOWED_TOOLS = new Set(['write_project_file', 'delete_project_file']);
+const ANTIGRAVITY_ALWAYS_ALLOWED_TOOLS = new Set(['write_project_file', 'delete_project_file', 'execute_command', 'browser_action']);
 
 export function antigravityToolApprovalKey(workspacePath: string, toolName: string): string {
   if (!isAbsolute(workspacePath) || !ANTIGRAVITY_ALWAYS_ALLOWED_TOOLS.has(toolName)) throw new Error('Antigravity 工作区工具授权参数无效');

@@ -100,10 +100,10 @@ export function ConversationPane(props: ConversationPaneProps) {
       return <section className="runtime-approval" aria-label="运行时工具审批" key={event.id}>
         <strong>{approval.title || '工具执行请求'}</strong><p>{approval.toolName} · {runtimeLabel(sessionRuntimeKind)}</p>
         <pre>{approval.input}</pre>
-        {sessionRuntimeKind === 'antigravity_sdk' && ['write_project_file', 'delete_project_file'].includes(approval.toolName) && <p>「始终允许」仅记住当前工作区对此工具的选择。</p>}
-        {!isAntigravityRuntime(sessionRuntimeKind) && <p>选择「完全访问」将允许本次操作，并为本机所有会话保存此设置。</p>}
+        {sessionRuntimeKind === 'antigravity_sdk' && ['write_project_file', 'delete_project_file', 'execute_command', 'browser_action'].includes(approval.toolName) && <p>「始终允许」仅记住当前工作区对此工具的选择。</p>}
+        <p>选择「完全访问」将允许本次操作，并为本机所有会话保存此设置。</p>
         <div className="runtime-approval-actions">
-          {([{ decision: 'allow_once', label: '允许一次' }, { decision: 'allow_always', label: '始终允许' }, { decision: 'reject_once', label: '拒绝' }, { decision: 'full', label: '完全访问' }] as const).filter(({ decision }) => (decision !== 'full' || !isAntigravityRuntime(sessionRuntimeKind)) && (decision !== 'allow_always' || sessionRuntimeKind === 'antigravity_sdk' && ['write_project_file', 'delete_project_file'].includes(approval.toolName))).map(({ decision, label }) =>
+          {([{ decision: 'allow_once', label: '允许一次' }, { decision: 'allow_always', label: '始终允许' }, { decision: 'full', label: '完全访问' }, { decision: 'reject_once', label: '拒绝' }] as const).filter(({ decision }) => decision !== 'allow_always' || (sessionRuntimeKind === 'antigravity_sdk' && ['write_project_file', 'delete_project_file', 'execute_command', 'browser_action'].includes(approval.toolName))).map(({ decision, label }) =>
             <button key={decision} type="button" className={decision === 'allow_once' ? 'primary-button' : 'secondary-button'} disabled={!api.respondRuntimeApproval || approvalBusy.has(marker) || decided} onClick={() => onRespondApproval(approval.requestId, decision)}>{label}</button>)}
         </div>
       </section>;
