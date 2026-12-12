@@ -103,7 +103,8 @@ export interface RuntimeManagerOptions {
   codex?: RuntimeAdapter | RuntimeAdapterFactory;
   jinggong?: RuntimeAdapter | RuntimeAdapterFactory;
   claude_agent_sdk?: RuntimeAdapter | RuntimeAdapterFactory;
-  grok_build_acp?: RuntimeAdapter | RuntimeAdapterFactory;
+  antigravity_sdk?: RuntimeAdapter | RuntimeAdapterFactory;
+  antigravity_cli?: RuntimeAdapter | RuntimeAdapterFactory;
 }
 
 function resolveAdapter(value: RuntimeAdapter | RuntimeAdapterFactory | undefined): RuntimeAdapter | undefined {
@@ -117,12 +118,13 @@ export class RuntimeManager {
     this.adapters = { ...options };
   }
   get(kind: RuntimeKind): RuntimeAdapter {
-    if (kind !== 'jinggong' && kind !== 'codex' && kind !== 'claude_agent_sdk' && kind !== 'grok_build_acp') throw new Error(`不支持的 Runtime 类型：${String(kind)}`);
+    if (kind !== 'jinggong' && kind !== 'codex' && kind !== 'claude_agent_sdk' && kind !== 'antigravity_sdk' && kind !== 'antigravity_cli') throw new Error(`不支持的 Runtime 类型：${String(kind)}`);
     const configured = resolveAdapter(this.adapters[kind]);
     if (configured) return configured;
     if (kind === 'jinggong') return new UnavailableRuntimeAdapter(kind, JINGGONG_RUNTIME_VERSION, 'Jinggong Runtime 尚未就绪，请先执行构建并随安装包部署独立 jinggong-runtime.exe');
     if (kind === 'claude_agent_sdk') return new UnavailableRuntimeAdapter(kind, CLAUDE_AGENT_SDK_RUNTIME_VERSION, 'Claude Agent SDK Runtime 尚未配置 SDK/Binary，请在应用安装包中部署组件');
-    if (kind === 'grok_build_acp') return new UnavailableRuntimeAdapter(kind, '1.0.67', '未检测到 Grok Build Runtime 组件，请安装对应版本后刷新组件状态');
+    if (kind === 'antigravity_sdk') return new UnavailableRuntimeAdapter(kind, '', 'Antigravity SDK 尚未启用或组件不可用');
+    if (kind === 'antigravity_cli') return new UnavailableRuntimeAdapter(kind, '', 'Antigravity CLI 尚未启用或组件不可用');
     throw new Error('Codex Runtime 尚未配置');
   }
   async checkRuntime(kind: RuntimeKind): Promise<RuntimeHealth> { return this.get(kind).checkRuntime(); }

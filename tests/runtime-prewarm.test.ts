@@ -14,7 +14,6 @@ interface FixtureOptions {
   once?: 'crash' | 'hang';
   holdCheck?: RuntimeKind;
   holdVerify?: boolean;
-  holdGrokPath?: string;
   requestTimeoutMs?: number;
 }
 interface WorkerEvent { state: string; method?: string; kind?: RuntimeKind; active?: number; path?: string; threadId?: number }
@@ -41,7 +40,7 @@ parentPort.on('message', message => {
   }
   active += 1;
   const number = ++sequence;
-  log({ state: 'begin', method: message.method, kind: message.kind, active, path: message.grokExecutablePath });
+  log({ state: 'begin', method: message.method, kind: message.kind, active });
   if (configuration.once && !fs.existsSync(configuration.marker)) {
     fs.writeFileSync(configuration.marker, 'first');
     if (configuration.once === 'crash') process.exit(7);
@@ -55,15 +54,14 @@ parentPort.on('message', message => {
     }
   }
   const respond = () => {
-    if (((message.method === 'check' && (message.kind === configuration.holdCheck ||
-        (configuration.holdGrokPath && message.grokExecutablePath === configuration.holdGrokPath))) ||
+    if (((message.method === 'check' && message.kind === configuration.holdCheck) ||
         (message.method === 'verify' && configuration.holdVerify)) &&
         !fs.existsSync(configuration.responseGateFile)) {
       setTimeout(respond, 5);
       return;
     }
     active -= 1;
-    log({ state: 'end', method: message.method, kind: message.kind, active, path: message.grokExecutablePath });
+    log({ state: 'end', method: message.method, kind: message.kind, active });
     if (message.method === 'check' && configuration.errors?.includes(message.kind)) {
       parentPort.postMessage({ id: message.id, error: '合成组件检查失败' });
       return;
@@ -71,7 +69,7 @@ parentPort.on('message', message => {
     const result = message.method === 'verify'
       ? { runtimeVersion: 'fixture-' + number }
       : { kind: message.kind, available: true, compatible: true, version: 'fixture',
-          detail: JSON.stringify({ number, path: message.grokExecutablePath }) };
+          detail: JSON.stringify({ number }) };
     parentPort.postMessage({ id: message.id, result });
   };
   setTimeout(respond, configuration.delays?.[message.kind] ?? 5);
@@ -79,17 +77,15 @@ parentPort.on('message', message => {
 `);
   const published: Array<RuntimeHealth & { kind: RuntimeKind }> = [];
   let busy = false;
-  let grok = { executablePath: path.join(root, 'grok-first.exe') };
   const service = new RuntimePrewarmService({
     workerFile, resourcesRoot: root, dataRoot: root,
-    grokRuntime: () => grok, isBusy: () => busy,
+    isBusy: () => busy,
     publish: value => { published.push(value); },
     initialDelayMs: 40, intervalMs: 10, requestTimeoutMs: options.requestTimeoutMs ?? 5000,
   });
   return {
     service, published, root,
     setBusy(value: boolean) { busy = value; },
-    setGrok(executablePath: string) { grok = { executablePath }; },
     async releaseCpu() { await writeFile(cpuGateFile, '结束合成计算'); },
     async releaseHeld() { await writeFile(responseGateFile, '返回合成检查结果'); },
     async events(): Promise<WorkerEvent[]> {
@@ -118,12 +114,13 @@ test('启动先返回预热快照，用户忙时推迟，停用的默认 Runtime
     await delay(75);
     assert.deepEqual(await item.events(), [], '工作繁忙时不启动后台组件检查');
     item.setBusy(false);
-    await until(() => item.published.length === 2);
+    await until(() => item.published.length === 3);
     const events = await item.events();
-    assert.deepEqual(events.filter(event => event.state === 'begin').map(event => event.kind), ['codex', 'claude_agent_sdk']);
+    assert.deepEqual(events.filter(event => event.state === 'begin').map(event => event.kind), ['codex', 'claude_agent_sdk', 'antigravity_sdk']);
     assert.ok(events.filter(event => event.state === 'begin').every(event => event.active === 1), '后台预热只能单并发');
     assert.equal(item.service.snapshot('codex').available, false);
     assert.equal(item.service.snapshot('claude_agent_sdk').compatible, true);
+    assert.equal(item.service.snapshot('antigravity_sdk').compatible, true);
   } finally { await item.close(); }
 });
 
@@ -217,27 +214,6 @@ test('Worker 崩溃或请求超时后可通过后续检查恢复', async () => {
       assert.equal(item.service.snapshot('codex').compatible, true);
     } finally { await item.close(); }
   }
-});
-
-test('Grok 组件路径变化使快照失效，旧检查结果不能覆盖新配置', async () => {
-  const oldPath = path.join(tmpdir(), 'grok-old-fixture.exe');
-  const newPath = path.join(tmpdir(), 'grok-new-fixture.exe');
-  const item = await fixture({ holdGrokPath: oldPath });
-  try {
-    item.setGrok(oldPath);
-    const previous = item.service.check('grok_build_acp');
-    await until(async () => (await item.events()).some(event => event.state === 'begin'));
-    item.setGrok(newPath);
-    assert.equal(item.service.snapshot('grok_build_acp').warmingUp, true);
-    const next = await item.service.check('grok_build_acp');
-    assert.equal(JSON.parse(next.detail).path, newPath);
-    await item.releaseHeld();
-    await previous;
-    assert.equal(item.published.length, 1);
-    assert.equal(JSON.parse(item.service.snapshot('grok_build_acp').detail).path, newPath);
-    item.setGrok(oldPath);
-    assert.equal(item.service.snapshot('grok_build_acp').warmingUp, true);
-  } finally { await item.close(); }
 });
 
 test('后台检查超时只回收自身 Worker，不得中断前台完整性校验', async () => {

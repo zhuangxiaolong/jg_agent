@@ -13,7 +13,7 @@ import { registerExpertCenter } from '../apps/desktop/src/main/expert-center';
 
 const auto = {profileId:'auto',scope:'auto'} as const;
 test('两个家族八个岗位按当轮输入切换，40 个匿名案例独立解析',()=>{
-  assert.equal(builtinProfiles.filter(p=>p.role).length,9);
+  assert.equal(builtinProfiles.filter(p=>p.role).length,8);
   assert.equal(benchmarkCases.length,40);
   for (const c of benchmarkCases) {
     const r = resolveExpert(builtinProfiles,{projectId:'p',system:c.product},auto,c.prompt);
@@ -38,10 +38,36 @@ test('通用项目和独立开发会话可使用专家，产品知识范围独�
   assert.equal(resolveExpert(builtinProfiles,{system:'通用',projectId:'p'},auto,'查看当前项目').profile?.id,'mes-wms-engineering');
   assert.equal(resolveExpert(builtinProfiles,{},auto,'通用问题').profile?.id,'mes-wms-engineering');
   assert.equal(resolveExpert(builtinProfiles,{workMode:'delivery'},auto,'通用问题').profile?.id,'project-delivery');
-  assert.equal(resolveExpert(builtinProfiles,{workMode:'delivery'},auto,'客户报错无法使用，需要安排回访').profile?.id,'after-sales');
+  assert.equal(resolveExpert(builtinProfiles,{workMode:'delivery'},auto,'客户报错无法使用，需要安排回访').profile?.id,'project-delivery');
   const pinned = resolveExpert(builtinProfiles,{system:'通用',projectId:'p'},{profileId:'mes-wms-backend',scope:'off'},'查看页面');
   assert.equal(pinned.profile?.id,'mes-wms-backend');
   assert.deepEqual(pinned.scope,[]);
+});
+
+test('升级时移除已删除的售后专家并重置旧会话选择', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'jinggong-removed-expert-'));
+  const filename = path.join(directory, 'test.db');
+  const session: Session = { id: 'removed-expert-session', model: 'demo', workspacePath: directory, createdAt: new Date().toISOString(), status: 'idle', title: '旧会话' };
+  let store = await LocalStore.open(filename);
+  try {
+    store.saveSession(session);
+    store.selectExpert(session.id, { profileId: 'after-sales', scope: 'auto' });
+    store.close();
+
+    const sql = await initSqlJs();
+    const database = new sql.Database(await readFile(filename));
+    database.run('INSERT INTO expert_profiles VALUES (?, ?)', ['after-sales', JSON.stringify({ id: 'after-sales', name: '售后专家' })]);
+    database.run('PRAGMA user_version = 29');
+    await writeFile(filename, Buffer.from(database.export()));
+    database.close();
+
+    store = await LocalStore.open(filename);
+    assert.equal(store.expertProfiles().some(profile => profile.id === 'after-sales'), false);
+    assert.deepEqual(store.expertSelection(session.id), { profileId: 'auto', scope: 'auto' });
+  } finally {
+    store.close();
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 test('v17 升级保留会话并备份原始字节，持久化档案、隔离来源、同条件双臂评测与人工评分',async()=>{
@@ -55,7 +81,7 @@ test('v17 升级保留会话并备份原始字节，持久化档案、隔离来�
     db.run('DROP TABLE expert_profiles; DROP TABLE expert_runs; DROP TABLE expert_bindings; DROP TABLE expert_eval_runs; DROP TABLE expert_eval_cases; PRAGMA user_version=17');
     const before=Buffer.from(db.export());db.close();await writeFile(filename,before);
     store=await LocalStore.open(filename);
-    const backup=(await readdir(directory)).find(n=>n.includes('pre-v29-from-v17-'));
+    const backup=(await readdir(directory)).find(n=>n.includes('pre-v31-from-v17-'));
     assert.deepEqual(await readFile(path.join(directory,backup!)),before);
     const handlers=new Map<string,(...args:any[])=>any>();
     const call=(name:string,...args:any[])=>handlers.get('experts:'+name)!(...args);
@@ -99,7 +125,7 @@ test('v17 升级保留会话并备份原始字节，持久化档案、隔离来�
     store.close();store=await LocalStore.open(filename);
     assert.deepEqual(store.events(session.id).map(event=>event.expert),speakers);
     assert.equal(store.expertComparisons()[0].expert.grade?.scores.length,7);
-    assert.equal(store.expertProfiles().length,12);assert.equal(store.expertCases().length,40);
+    assert.equal(store.expertProfiles().length,11);assert.equal(store.expertCases().length,40);
     assert.equal(store.expertSelection(session.id).profileId,copy.id);
     store.deleteSession(session.id);assert.deepEqual(store.expertSelection(session.id),auto);
   } finally {globalThis.fetch=previousFetch;store.close();await rm(directory,{recursive:true,force:true});}

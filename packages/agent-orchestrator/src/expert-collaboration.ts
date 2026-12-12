@@ -95,7 +95,7 @@ export function assertExpertCollaborationPlan(plan: ExpertCollaborationPlan): vo
   const readOnly = plan.tasks.filter(task => task.permissionTier === 'read_only').length;
   const writes = plan.tasks.filter(task => task.permissionTier !== 'read_only').length;
   if (readOnly > 3) throw new Error('只读专家并发任务最多 3 个');
-  if (writes > 1) throw new Error('同一协作计划最多允许 1 个写入型专家');
+  if (writes > 3) throw new Error('同一协作计划最多允许 3 个独立工作区写入任务');
   const visiting = new Set<string>(); const visited = new Set<string>();
   const visit = (key: string): void => {
     if (visiting.has(key)) throw new Error('专家协作计划存在依赖环');

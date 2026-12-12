@@ -45,7 +45,7 @@ function text(value: unknown, name: string, maximum = 20000): asserts value is s
 }
 export function validateTaskContract(contract: TaskContract): TaskContract {
   if (!contract || !ID.test(contract.taskId) || !ID.test(contract.sessionId) || contract.projectId !== undefined && !ID.test(contract.projectId) || contract.parentTaskId !== undefined && !ID.test(contract.parentTaskId)) throw new Error('任务契约标识无效');
-  if (!['codex', 'jinggong', 'claude_agent_sdk', 'grok_build_acp'].includes(contract.runtimeKind)) throw new Error('任务契约 Runtime 无效');
+  if (!['codex', 'jinggong', 'claude_agent_sdk', 'antigravity_sdk'].includes(contract.runtimeKind)) throw new Error('任务契约 Runtime 无效');
   if (!Number.isSafeInteger(contract.contractVersion) || contract.contractVersion < 1) throw new Error('任务契约版本无效');
   text(contract.title, '任务标题', 120); text(contract.goal, '任务目标'); text(contract.description, '任务描述');
   text(contract.createdBy, '契约创建者', 128); text(contract.permissionProfile, '权限配置', 128);
@@ -62,6 +62,7 @@ export function validateTaskContract(contract: TaskContract): TaskContract {
   if (contract.workspacePolicy !== 'isolated_worktree' && contract.permissions.some(permission => ['write_workspace', 'execute_command', 'install_dependency', 'database_write', 'git_commit', 'git_push', 'git_merge', 'delete_files'].includes(permission))) throw new Error('只读任务不能申请具有副作用的权限');
   if (!Array.isArray(contract.dependencies) || contract.dependencies.length > 100 || new Set(contract.dependencies.map(item => item.taskId)).size !== contract.dependencies.length || contract.dependencies.some(item => !item || !ID.test(item.taskId) || item.taskId === contract.taskId || !['completed', 'verified', 'accepted'].includes(item.condition))) throw new Error('契约依赖无效');
   if (!contract.modelPolicy || !['inherit', 'specified'].includes(contract.modelPolicy.kind) || contract.modelPolicy.kind === 'specified' && !contract.modelPolicy.model?.trim()) throw new Error('模型策略无效');
+  if (contract.modelPolicy.providerRef !== undefined && !ID.test(contract.modelPolicy.providerRef)) throw new Error('中转站引用无效');
   const policy = contract.budgetPolicy;
   if (!policy || typeof policy !== 'object') throw new Error('任务预算无效');
   const bounds = { maxConcurrentAgents: [1, 100], maxAgentDepth: [0, 10], maxTotalAgentsPerTask: [1, 100], maxRuntimeMinutes: [1, 1440], maxModelRequests: [1, 100000], maxToolCalls: [1, 100000], maxRetriesPerTask: [0, 10] };

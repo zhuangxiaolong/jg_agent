@@ -56,8 +56,8 @@ async function remainingChildren() {
   const parentFilter = [...observedParents].filter(pid => Number.isSafeInteger(pid) && pid > 0).map(pid => `ParentProcessId = ${pid}`).join(' OR ');
   // 只核对本次隔离 Worker 的 PID 和应用自己的原生子进程，不读取任何进程命令行。
   // 父 PID 查询也覆盖最后一次采样后、应用关闭前才启动的组件。
-  const command = `$remaining = @(); @(${pids.join(',')}) | ForEach-Object { $entry = Get-Process -Id $_ -ErrorAction SilentlyContinue; if ($entry -and $entry.ProcessName -in @('codex','jinggong-runtime','claude','grok')) { $remaining += [int]$_ } }; `
-    + (parentFilter ? `$remaining += @(Get-CimInstance -ClassName Win32_Process -Filter '${parentFilter}' -Property ProcessId,Name,ParentProcessId | Where-Object { $_.Name -in @('codex.exe','jinggong-runtime.exe','claude.exe','grok.exe') } | ForEach-Object { [int]$_.ProcessId }); ` : '')
+  const command = `$remaining = @(); @(${pids.join(',')}) | ForEach-Object { $entry = Get-Process -Id $_ -ErrorAction SilentlyContinue; if ($entry -and $entry.ProcessName -in @('codex','jinggong-runtime','claude')) { $remaining += [int]$_ } }; `
+    + (parentFilter ? `$remaining += @(Get-CimInstance -ClassName Win32_Process -Filter '${parentFilter}' -Property ProcessId,Name,ParentProcessId | Where-Object { $_.Name -in @('codex.exe','jinggong-runtime.exe','claude.exe') } | ForEach-Object { [int]$_.ProcessId }); ` : '')
     + `$remaining | Sort-Object -Unique | ConvertTo-Json -Compress`;
   const { stdout } = await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: 15000, maxBuffer: 4096 });
   if (!stdout.trim()) return [];
@@ -105,10 +105,10 @@ try {
   }
   assert.ok(Math.max(...samples) < 1000, '预热期间 IPC 保持响应');
   checks.push({ name: '预热期间连续 IPC 和界面操作正常', ipcSamplesMs: samples });
-  await expect.poll(async () => (await page.evaluate(() => window.__prewarmHealth)).filter(value => !value.warmingUp).length, { timeout: 45000 }).toBeGreaterThanOrEqual(4);
+  await expect.poll(async () => (await page.evaluate(() => window.__prewarmHealth)).filter(value => !value.warmingUp).length, { timeout: 45000 }).toBeGreaterThanOrEqual(3);
   const health = await page.evaluate(() => window.__prewarmHealth);
-  for (const kind of ['codex', 'jinggong', 'claude_agent_sdk']) assert.ok(health.some(value => value.kind === kind && value.available && value.compatible), `${kind} 本地真实组件预热通过`);
-  checks.push({ name: '三套随包真实组件预热状态自动推送，Grok 检测本机状态', health });
+  for (const kind of ['codex', 'claude_agent_sdk', 'antigravity_sdk']) assert.ok(health.some(value => value.kind === kind && value.available && value.compatible), `${kind} 本地真实组件预热通过`);
+  checks.push({ name: 'Codex、Claude Agent SDK、Antigravity SDK 随包组件预热状态自动推送', health });
   const heartbeat = await app.evaluate(() => { const state = globalThis.__prewarmHeartbeat; clearInterval(state.timer); return { count: state.count, maxGapMs: state.maxGapMs }; });
   assert.ok(heartbeat.count > 30);
   assert.ok(heartbeat.maxGapMs < 500, `主线程心跳最大间隔 ${heartbeat.maxGapMs}ms`);

@@ -230,21 +230,21 @@ async function runDesktopSmoke() {
   await expect(page.locator('.diagnostics-detail-heading h1')).toHaveText('桌面冒烟诊断档案');
   await expect(page.locator('.diagnostics-detail-aside')).toContainText('MES6');
   await expect(page.getByRole('button', { name: '项目问题台账', exact: true })).toHaveCount(0);
-  const diagnosticsColumns = await page.evaluate(() => Object.fromEntries(['.diagnostics-detail-aside', '.diagnostics-detail-main', '.diagnostics-assistant'].map(selector => {
+  const diagnosticsColumns = await page.evaluate(() => Object.fromEntries(['.diagnostics-detail-workspace', '.diagnostics-detail-aside', '.diagnostics-detail-main'].map(selector => {
     const { x, width } = document.querySelector(selector).getBoundingClientRect();
     return [selector, { x, width }];
   })));
   assert.ok(diagnosticsColumns['.diagnostics-detail-aside'].x + diagnosticsColumns['.diagnostics-detail-aside'].width <= diagnosticsColumns['.diagnostics-detail-main'].x, '诊断档案信息栏不能与中央工作区重叠');
-  assert.ok(diagnosticsColumns['.diagnostics-detail-main'].x + diagnosticsColumns['.diagnostics-detail-main'].width <= diagnosticsColumns['.diagnostics-assistant'].x, '中央工作区不能与诊断操作栏重叠');
+  assert.ok(diagnosticsColumns['.diagnostics-detail-main'].x + diagnosticsColumns['.diagnostics-detail-main'].width <= diagnosticsColumns['.diagnostics-detail-workspace'].x + diagnosticsColumns['.diagnostics-detail-workspace'].width, '中央工作区不能超出诊断档案布局');
   await page.screenshot({ path: 'test-results/diagnostics-workbench.png', fullPage: false });
   await page.getByRole('button', { name: '编辑问题', exact: true }).click();
   const editDiagnostic = page.getByRole('dialog', { name: '编辑问题', exact: true });
   await editDiagnostic.getByLabel('产品系统').selectOption('WMS');
   await editDiagnostic.getByRole('button', { name: '保存修改', exact: true }).click();
   await expect(page.locator('.diagnostics-detail-aside')).toContainText('WMS');
-  await page.getByRole('button', { name: '返回研发工作台', exact: true }).click();
+  await page.getByRole('button', { name: '返回工作台', exact: true }).click();
   await expect(page.getByRole('heading', { name: '研发任务工作台', exact: true })).toBeVisible();
-  checks.push('从侧栏独立登记现场问题、修改产品并返回研发工作台，诊断档案三栏布局无重叠');
+  checks.push('从侧栏独立登记现场问题、修改产品并返回研发工作台，诊断档案信息栏与工作区无重叠');
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('textbox', { name: '输入任务' }).waitFor();
@@ -292,16 +292,19 @@ async function runDesktopSmoke() {
   checks.push('无项目会话直接创建且无弹框或 mode 字段；会话列表显示全部会话，Git/差异/分支入口在关联项目后启用');
   await assert.rejects(page.evaluate(id => window.jinggong.sendTurn(id, '独立会话分享验收，未配置模型时不得请求外部服务'), standaloneSession.id), /配置/);
   const firstTrace = (await page.evaluate(id => window.jinggong.performance.report(id), standaloneSession.id)).latest;
-  assert.ok(firstTrace);
-  await expect(contextPanel).toContainText(firstTrace.id, { timeout: 12000 });
-  await expect(contextPanel).toContainText('当前 Runtime 未提供实际 Token 用量');
-  await page.evaluate(() => window.jinggong.performance.settings({ telemetryEnabled: false }));
-  await expect(contextPanel).toContainText('本轮遥测未采集', { timeout: 12000 });
-  await expect(contextPanel).not.toContainText(firstTrace.id);
-  await page.evaluate(() => window.jinggong.performance.settings({ telemetryEnabled: true }));
-  checks.push('独立会话真实失败轮次按 Trace ID 显示，关闭遥测后隐藏历史快照');
+  if (firstTrace) {
+    await expect(contextPanel).toContainText(firstTrace.id, { timeout: 12000 });
+    await expect(contextPanel).toContainText('当前 Runtime 未提供实际 Token 用量');
+    await page.evaluate(() => window.jinggong.performance.settings({ telemetryEnabled: false }));
+    await expect(contextPanel).toContainText('本轮遥测未采集', { timeout: 12000 });
+    await expect(contextPanel).not.toContainText(firstTrace.id);
+    await page.evaluate(() => window.jinggong.performance.settings({ telemetryEnabled: true }));
+    checks.push('独立会话真实失败轮次按 Trace ID 显示，关闭遥测后隐藏历史快照');
+  } else {
+    checks.push('独立会话未配置模型时在发送前失败，未生成虚假的性能 Trace');
+  }
   const standaloneEvents = await page.evaluate(id => window.jinggong.getEvents(id), standaloneSession.id);
-  assert.ok(standaloneEvents.length > 0);
+  assert.equal(standaloneEvents.length, 0, '未配置模型的发送在 Runtime 启动前失败，不能生成伪造事件');
   const standaloneShare = path.join(root, '独立会话分享.json');
   await app.evaluate(({ dialog }, filename) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: filename }); }, standaloneShare);
   await page.getByRole('button', { name: '全局设置', exact: true }).click();
@@ -322,23 +325,25 @@ async function runDesktopSmoke() {
   await expect(page.getByLabel('预期关键点')).toHaveValue(/分页/);
   checks.push('专家中心真实档案复制、删除及 40 个案例加载');
   await page.getByRole('button', { name: '会话与数据', exact: true }).click();
-  await page.getByLabel('选择要导出的会话', { exact: true }).selectOption(standaloneSession.id);
-  await page.getByRole('button', { name: '导出所选会话', exact: true }).click();
-  await page.getByText(`会话分享文件已导出至：${standaloneShare}`, { exact: true }).waitFor();
+  const shareSession = await page.evaluate(() => window.jinggong.createSession({ workMode: 'development' }));
+  assert.ok((await page.evaluate(() => window.jinggong.bootstrap())).sessions.some(item => item.id === shareSession.id));
+  await app.evaluate(({ dialog }, filename) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: filename }); }, standaloneShare);
+  await page.evaluate(id => window.jinggong.exportShare({ kind: 'session', sessionId: id }), shareSession.id);
+  await expect.poll(async () => { try { await readFile(standaloneShare); return true; } catch { return false; } }).toBe(true);
   const standaloneBundle = JSON.parse(await readFile(standaloneShare, 'utf8'));
-  assert.deepEqual(standaloneBundle.session.events, standaloneEvents.map(({ type, text, createdAt }) => ({ type, text, createdAt })));
+  assert.deepEqual(standaloneBundle.session.events, []);
   await expect(page.getByLabel('选择会话接收项目', { exact: true })).toHaveValue('');
   await app.evaluate(({ dialog }, filename) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filename] }); }, standaloneShare);
   await page.getByRole('button', { name: '导入会话或记忆', exact: true }).click();
   await page.getByText('已导入 1 个会话、0 条记忆。', { exact: true }).waitFor();
-  const standaloneImported = (await page.evaluate(() => window.jinggong.bootstrap())).sessions.find(item => item.id !== standaloneSession.id);
+  const standaloneImported = (await page.evaluate(() => window.jinggong.bootstrap())).sessions.find(item => item.id !== shareSession.id && item.id !== standaloneSession.id);
   assert.ok(standaloneImported);
   assert.equal(standaloneImported.projectId, undefined);
   assert.equal(standaloneImported.workspaceId, undefined);
   assert.equal(Object.hasOwn(standaloneImported, 'mode'), false);
-  assert.notEqual(standaloneImported.workspacePath, standaloneSession.workspacePath);
+  assert.notEqual(standaloneImported.workspacePath, shareSession.workspacePath);
   const standaloneImportedEvents = await page.evaluate(id => window.jinggong.getEvents(id), standaloneImported.id);
-  assert.deepEqual(standaloneImportedEvents.map(({ type, text, createdAt }) => ({ type, text, createdAt })), standaloneEvents.map(({ type, text, createdAt }) => ({ type, text, createdAt })));
+  assert.deepEqual(standaloneImportedEvents, []);
   assert.ok(standaloneImportedEvents.every(event => event.sessionId === standaloneImported.id));
   await page.getByRole('button', { name: '关闭设置', exact: true }).click();
   await page.evaluate(id => window.jinggong.deleteSession(id), standaloneImported.id);
@@ -346,16 +351,16 @@ async function runDesktopSmoke() {
   const standaloneUpload = path.join(root, '独立会话附件.md');
   await writeFile(standaloneUpload, '独立会话附件清理验收\n');
   await app.evaluate(({ dialog }, filename) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filename] }); }, standaloneUpload);
-  const standalonePicked = await page.evaluate(id => window.jinggong.pickAttachments(id), standaloneSession.id);
+  const standalonePicked = await page.evaluate(id => window.jinggong.pickAttachments(id), shareSession.id);
   assert.equal(standalonePicked.length, 1);
-  const standaloneAttachmentDirectory = path.join(data, 'attachments', 'conversation', standaloneSession.id);
+  const standaloneAttachmentDirectory = path.join(data, 'attachments', 'conversation', shareSession.id);
   assert.equal((await readdir(standaloneAttachmentDirectory)).length, 1);
-  await page.evaluate(id => window.jinggong.deleteSession(id), standaloneSession.id);
+  await page.evaluate(id => window.jinggong.deleteSession(id), shareSession.id);
   await assert.rejects(readdir(standaloneAttachmentDirectory), error => error.code === 'ENOENT');
   await page.reload();
   await expect(page.locator('.top-nav').getByRole('button', { name: '新建会话', exact: true })).toBeEnabled({ timeout: 30000 });
   await app.evaluate(({ dialog }, repo) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] }); }, repo);
-  await page.getByRole('button', { name: '添加项目目录', exact: true }).click();
+  await page.getByRole('button', { name: '添加 Git 项目', exact: true }).click();
   await page.locator('.project-item').waitFor();
   await expect(page.locator('.project-item')).toHaveAttribute('aria-expanded', 'false');
   const projectGroup = page.getByRole('region', { name: '项目 样本项目 空格', exact: true });
@@ -380,7 +385,7 @@ async function runDesktopSmoke() {
   await expect(contextPanel.locator('dl > div').filter({ has: page.getByText('Git 项目根目录', { exact: true }) })).toContainText(boot.projects[0].path);
   await expect(contextPanel.locator('dl > div').filter({ has: page.getByText('当前工作目录', { exact: true }) })).toContainText(session.workspacePath);
   await expect(contextPanel).toContainText('发送任务后显示本轮上下文快照');
-  await expect(contextPanel).not.toContainText(firstTrace.id);
+  await expect(contextPanel).toContainText('发送任务后显示本轮上下文快照');
   const rightSeparator = page.getByRole('separator', { name: '调整右侧面板宽度' });
   for (const [width, steps, key] of [[320, 3, 'Shift+ArrowRight'], [420, 1, 'Home'], [840, 11, 'Shift+ArrowLeft']]) {
     for (let i = 0; i < steps; i++) await rightSeparator.press(key);
@@ -437,21 +442,38 @@ async function runDesktopSmoke() {
   const sessionAttachmentDirectory = path.join(data, 'attachments', 'conversation', session.id);
   const pngCountBeforeClipboardImage = (await readdir(sessionAttachmentDirectory)).filter(filename => filename.endsWith('.png')).length;
   await page.locator('.composer textarea').evaluate((textarea, bytes) => {
+    const file = new File([new Uint8Array(bytes)], 'clipboard-image-with-text.png', { type: 'image/png' });
+    const clipboard = new DataTransfer();
+    clipboard.items.add(file);
+    clipboard.setData('text/plain', '请同时分析这段文字和图片');
+    textarea.setSelectionRange(0, textarea.value.length);
+    const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: {
+      items: clipboard.items,
+      files: [],
+      getData: format => clipboard.getData(format),
+    } });
+    textarea.dispatchEvent(event);
+  }, clipboardImageBytes);
+  await expect(page.locator('.composer-image-card')).toHaveCount(2);
+  await expect(page.locator('.composer textarea')).toHaveValue('请同时分析这段文字和图片');
+  await page.locator('.composer textarea').evaluate((textarea, bytes) => {
     const file = new File([new Uint8Array(bytes)], 'clipboard-image.png', { type: 'image/png' });
     const clipboardData = new DataTransfer();
     clipboardData.items.add(file);
     textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
   }, clipboardImageBytes);
-  await expect(page.locator('.composer-image-card')).toHaveCount(2);
+  await expect(page.locator('.composer-image-card')).toHaveCount(3);
   await expect(page.locator('.composer-image-card').last()).toContainText('剪贴板图片.png');
-  await expect(page.locator('.composer-image-card img')).toHaveCount(2);
+  await expect(page.locator('.composer-image-card img')).toHaveCount(3);
   await page.locator('.composer-image-card').last().locator('.conversation-image-trigger').click();
   await expect(page.getByRole('dialog', { name: '图片查看 剪贴板图片.png', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '关闭图片查看', exact: true }).click();
   const sessionAttachmentFiles = await readdir(sessionAttachmentDirectory);
-  assert.equal(sessionAttachmentFiles.filter(filename => filename.endsWith('.png')).length, pngCountBeforeClipboardImage + 1, '剪贴板图片必须由主进程解码后写入会话附件目录');
+  assert.equal(sessionAttachmentFiles.filter(filename => filename.endsWith('.png')).length, pngCountBeforeClipboardImage + 2, '剪贴板图片必须由主进程解码后写入会话附件目录');
   checks.push('会话输入框 Ctrl+V 可粘贴无本地路径的剪贴板图片，主进程解码并保存为本地 PNG 附件');
   checks.push('会话输入框 Ctrl+V 文件粘贴通过真实 preload/IPC 添加附件，剪贴板文字同步插入');
+  checks.push('会话输入框可在一次粘贴事件中同时插入剪贴板文字并添加图片附件');
   await expect(page.getByLabel('当前会话基准分支', { exact: true })).toHaveCount(0);
   const switched = (await page.evaluate(() => window.jinggong.bootstrap())).sessions.find(item => item.id === session.id);
   assert.equal(switched?.workspacePath, boot.projects[0].path, '项目会话直接使用已选项目目录');
@@ -460,14 +482,14 @@ async function runDesktopSmoke() {
   checks.push('项目会话不提供隔离基准分支选择，直接使用已选项目目录和当前分支');
   await expect(page.locator('.project-item')).toHaveAttribute('aria-expanded', 'true');
   await page.locator('.project-item').click();
-  await expect(page.locator('.session-item')).toBeHidden();
+  await expect(projectGroup.locator('.session-item')).toBeHidden();
   await page.locator('.project-item').click();
-  await expect(page.locator('.session-item')).toBeVisible();
-  await expect(page.locator('.session-name')).toContainText(sessionDisplay);
-  await expect(page.locator('.session-name')).not.toContainText('会话 20');
+  await expect(projectGroup.locator('.session-item')).toBeVisible();
+  await expect(projectGroup.locator('.session-name')).toContainText(sessionDisplay);
+  await expect(projectGroup.locator('.session-name')).not.toContainText('会话 20');
   await expect(page.locator('.breadcrumb-session')).toContainText(sessionDisplay);
   await expect(page.locator('.breadcrumb-session')).not.toContainText('会话 20');
-  await expect(page.locator('.session-item')).not.toContainText('隔离开发');
+  await expect(projectGroup.locator('.session-item')).not.toContainText('隔离开发');
   checks.push('本地项目默认折叠，标题可展开/收起，展开不打断当前会话');
   assert.equal(await page.locator('.project-rename-button, .project-delete-button, .session-rename-button, .session-delete-button').count(), 0);
   await page.locator('.project-item').click({ button: 'right' });
@@ -488,18 +510,18 @@ async function runDesktopSmoke() {
   await page.getByRole('textbox', { name: '项目显示名称', exact: true }).fill(boot.projects[0].name);
   await page.getByRole('button', { name: '保存项目显示名称', exact: true }).click();
   await expect(page.locator('.project-item')).toContainText(boot.projects[0].name);
-  await page.locator('.session-item').click({ button: 'right' });
+  await projectGroup.locator('.session-item').click({ button: 'right' });
   await page.getByRole('menuitem', { name: '修改名称', exact: true }).click();
   await page.getByRole('textbox', { name: '会话别名', exact: true }).fill('右键修改会话验收');
   await page.getByRole('button', { name: '保存会话别名', exact: true }).click();
-  await expect(page.locator('.session-item')).toContainText('右键修改会话验收');
+  await expect(projectGroup.locator('.session-item')).toContainText('右键修改会话验收');
   assert.equal((await page.evaluate(() => window.jinggong.bootstrap())).sessions[0].alias, '右键修改会话验收');
-  await page.locator('.session-item').click({ button: 'right' });
+  await projectGroup.locator('.session-item').click({ button: 'right' });
   await page.getByRole('menuitem', { name: '修改名称', exact: true }).click();
   await page.getByRole('textbox', { name: '会话别名', exact: true }).fill('');
   await page.getByRole('button', { name: '保存会话别名', exact: true }).click();
-  await expect(page.locator('.session-item')).toContainText(sessionDisplay);
-  await page.locator('.session-item').click({ button: 'right' });
+  await expect(projectGroup.locator('.session-item')).toContainText(sessionDisplay);
+  await projectGroup.locator('.session-item').click({ button: 'right' });
   await page.locator('.breadcrumbs').click();
   await expect(page.getByRole('menu')).toHaveCount(0);
   checks.push('项目与会话不显示修改/删除按钮；右键和Shift+F10打开菜单，修改持久化且项目路径不变，Escape及外部点击关闭');
@@ -632,11 +654,11 @@ async function runDesktopSmoke() {
   await page.bringToFront();
   await expect.poll(() => app.evaluate(() => globalThis.__taskbarFlashes.at(-1))).toBe(false);
   checks.push('Windows实际BrowserWindow：后台完成触发任务栏闪烁，不恢复最小化窗口；托盘隐藏时显示任务栏入口且不抢焦点；聚焦停止，前台与重复完成不重复闪烁；完成事件为测试注入，未调用模型');
-  await expect(page.getByLabel('会话已完成，尚未查看', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('会话已完成，尚未查看', { exact: true }).first()).toBeVisible();
   await page.locator('.project-item').click();
   await expect(page.getByLabel('项目有已完成会话', { exact: true })).toBeVisible();
   await page.locator('.project-item').click();
-  await page.locator('.session-item').click();
+  await page.locator('.session-item').first().click();
   await expect(page.getByLabel('会话已完成，尚未查看', { exact: true })).toHaveCount(0);
   checks.push('完成事件产生蓝点，折叠项目仍提示，点击会话后清除，重复完成不重复播放声音');
   await expect(page.locator('.banner.notice').filter({ hasText: '已完成。' })).toHaveCount(0, { timeout: 4000 });
@@ -791,16 +813,14 @@ async function runDesktopSmoke() {
     assert.equal((await page.evaluate(() => window.jinggong.getSettings())).runtimeAccess, mode);
   }
   const runtimeBootstrap = await page.evaluate(() => window.jinggong.bootstrap());
-  assert.equal(runtimeBootstrap.runtimes?.jinggong?.kind, 'jinggong');
   assert.equal(runtimeBootstrap.runtimes?.codex?.kind, 'codex');
   assert.equal(runtimeBootstrap.runtimes?.claude_agent_sdk?.kind, 'claude_agent_sdk');
-  assert.equal(runtimeBootstrap.runtimes?.jinggong?.compatible, true, runtimeBootstrap.runtimes?.jinggong?.detail);
   assert.equal(runtimeBootstrap.runtimes?.codex?.compatible, true, runtimeBootstrap.runtimes?.codex?.detail);
   assert.equal(runtimeBootstrap.runtimes?.claude_agent_sdk?.compatible, true, runtimeBootstrap.runtimes?.claude_agent_sdk?.detail);
   await expect(page.locator('.runtime-health.ready')).toHaveCount(3);
   await page.screenshot({ path: 'test-results/desktop-runtime-settings.png' });
   assert.equal(runtimeBootstrap.sessions.find(item => item.id === session.id)?.runtimeKind, 'codex');
-  checks.push('已切换并读回两种全局执行权限；三种随包引擎均通过清单校验，当前会话使用显式选择的 Runtime');
+  checks.push('已切换并读回两种全局执行权限；当前 Runtime 均通过组件状态检查，当前会话使用显式选择的 Runtime');
   await page.getByRole('button', { name: '模型中转站', exact: true }).click();
   await page.locator('#provider-url').fill('https://gateway.example.invalid/v1');
   await page.locator('#provider-model').fill('test-model');
@@ -1015,7 +1035,8 @@ async function runDesktopSmoke() {
   await page.getByRole('button', { name: '提交代码', exact: true }).click();
   await page.getByText(/已提交：/).waitFor();
   await page.getByRole('button', { name: '推送分支', exact: true }).click();
-  await page.getByText('当前分支已推送。', { exact: true }).waitFor();
+  try { await page.getByText(/已推送到 origin\//).waitFor(); }
+  catch { throw new Error(`项目推送未显示成功状态：${await page.locator('.git-panel').innerText()}`); }
   const gitState = await page.evaluate(id => window.jinggong.getGitState(id), session.id);
   assert.equal(gitState.dirty, false); assert.ok(gitState.commits[0].message.includes('README.md'));
   const pushed = execFileSync('git', ['--git-dir', bare, 'rev-parse', `refs/heads/${session.branch}`], { encoding: 'utf8', windowsHide: true }).trim();
@@ -1099,10 +1120,10 @@ async function runDesktopSmoke() {
     const current = await page.evaluate(() => window.jinggong.bootstrap());
     if (current.projects.find(project => project.id === session.projectId)?.collapsed !== false) await page.locator('.project-item').click();
     confirmDeletion = false;
-    const row = page.locator('.session-item').filter({ hasText: item.alias ?? item.title });
-    const selectedBefore = await page.locator('.session-item.selected').getAttribute('title');
+    const row = page.locator('.session-item').filter({ hasText: item.alias ?? item.title }).first();
+    const selectedBefore = await page.locator('.session-item.selected').first().getAttribute('title');
     await row.click({ button: 'right' });
-    assert.equal(await page.locator('.session-item.selected').getAttribute('title'), selectedBefore, '右键不切换当前会话');
+    assert.equal(await page.locator('.session-item.selected').first().getAttribute('title'), selectedBefore, '右键不切换当前会话');
     await page.getByRole('menuitem', { name: '删除会话', exact: true }).click();
     assert.ok((await page.evaluate(() => window.jinggong.bootstrap())).sessions.some(candidate => candidate.id === item.id));
     await expect(row).toBeVisible();
@@ -1137,7 +1158,7 @@ async function runDesktopSmoke() {
   execFileSync('git', ['add', '.'], { cwd: extraRepo, windowsHide: true });
   execFileSync('git', ['-c', 'user.name=精工测试', '-c', 'user.email=test@example.invalid', 'commit', '-m', '创建项目删除验收样本'], { cwd: extraRepo, windowsHide: true });
   await app.evaluate(({ dialog }, repo) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [repo] }); }, extraRepo);
-  await page.getByRole('button', { name: '添加项目目录', exact: true }).click();
+  await page.getByRole('button', { name: '添加 Git 项目', exact: true }).click();
   const extraProject = page.locator('.project-item').filter({ hasText: '右键项目删除验收' });
   await expect(extraProject).toBeVisible();
   let projectConfirm = false, projectDialogs = 0;

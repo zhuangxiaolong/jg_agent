@@ -3,7 +3,7 @@ import { z } from 'zod';
 import type { ProviderProfile, RuntimeKind, Session } from '../../../../packages/domain/src';
 import type { DeliverySchedule, DeliveryScheduleTime, DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
 import { deliveryScheduleRuntimes, isDeliveryScheduleRuntime } from '../../../../packages/domain/src/delivery-schedules';
-import { isGrokModel } from '../../../../packages/domain/src/runtime-compatibility';
+import { resolveModelRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import type { LocalStore } from '../../../../packages/storage/src';
 import { idSchema, modelSchema, profileIdSchema, promptSchema, reasoningEffortSchema, sessionAliasSchema } from './security';
 
@@ -27,7 +27,7 @@ export function resolveDeliveryScheduleProvider(profiles: ProviderProfile[], pro
   const provider = profiles.find(item => item.id === providerId);
   if (!provider) throw new Error('定时任务指定的中转站已删除，请重新选择');
   if (!provider.hasKey) throw new Error('请为定时任务指定的中转站配置 API Key');
-  const models = runtimeKind === 'claude_agent_sdk' ? provider.models.filter(id => !isGrokModel(provider, id)) : provider.models;
+  const models = provider.models.filter(id => resolveModelRuntime(provider, id) === runtimeKind);
   if (model && !models.includes(model)) throw new Error('定时任务指定的模型已停用、移除或与运行引擎不兼容，请重新选择');
   if (!models.length) throw new Error('定时任务指定的中转站没有与运行引擎兼容的已启用模型');
   return { ...provider, models: model ? [model] : models };

@@ -21,8 +21,8 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
   let finish: (() => void) | undefined;
   const dispatched: string[] = [];
   const providerId = 'legacy-default';
-  const model = 'claude-sonnet';
-  const profiles = [{ id: providerId, name: '测试中转站', baseUrl: 'https://relay.example.invalid/v1', hasKey: true, models: ['grok-4', 'claude-sonnet'] }];
+  const model = 'gpt-4.1';
+  const profiles = [{ id: providerId, name: '测试中转站', baseUrl: 'https://relay.example.invalid/v1', hasKey: true, models: ['gpt-4.1', 'claude-sonnet', model] }];
   const scheduler = new DeliverySchedules({
     handle: (channel, fn) => handlers.set(channel, fn),
     providers: () => profiles,
@@ -53,7 +53,7 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
   try {
     const legacyId = '2dc5ad17-a474-40ad-8948-d618a392492a';
     const legacy: DeliverySchedule = {
-      id: legacyId, name: '旧任务', prompt: '汇总交付进展', runtimeKind: 'grok_build_acp', enabled: true,
+      id: legacyId, name: '旧任务', prompt: '汇总交付进展', runtimeKind: 'jinggong', enabled: true,
       schedule: { frequency: 'daily', time: '08:00' }, nextRunAt: new Date(2026, 11, 2, 8).toISOString(),
     };
     tasks.push(legacy);
@@ -62,7 +62,7 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     assert.throws(() => handlers.get('delivery-schedule:save')!({
       name: legacy.name, prompt: legacy.prompt, runtimeKind: 'codex', schedule: legacy.schedule, providerId: legacyId,
     }), /中转站已删除/);
-    assert.deepEqual(resolveDeliveryScheduleProvider(profiles, providerId, 'claude_agent_sdk').models, [model]);
+    assert.deepEqual(resolveDeliveryScheduleProvider(profiles, providerId, 'claude_agent_sdk').models, ['claude-sonnet']);
     assert.deepEqual(resolveDeliveryScheduleProvider(profiles, providerId, 'codex', model).models, [model]);
     const input = {
       name: '到点执行', prompt: '汇总交付进展', runtimeKind: 'codex', providerId, model, reasoningEffort: 'high',
@@ -70,7 +70,7 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     };
     assert.throws(() => handlers.get('delivery-schedule:save')!({ ...input, providerId: undefined }), /指定模型前请选择中转站/);
     assert.throws(() => handlers.get('delivery-schedule:save')!({ ...input, model: 'removed-model' }), /指定的模型已停用/);
-    assert.throws(() => handlers.get('delivery-schedule:save')!({ ...input, runtimeKind: 'claude_agent_sdk', model: 'grok-4' }), /与运行引擎不兼容/);
+    assert.throws(() => handlers.get('delivery-schedule:save')!({ ...input, runtimeKind: 'claude_agent_sdk', model: 'gpt-4.1' }), /与运行引擎不兼容/);
     handlers.get('delivery-schedule:save')!(input);
     scheduler.start();
     const legacyView = (handlers.get('delivery-schedule:list')!() as DeliveryScheduleView[]).find(task => task.id === legacyId);

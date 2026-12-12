@@ -130,7 +130,15 @@ export class BrowserManager {
   }
   async open(sessionId: string, url?: string): Promise<void> { await this.action(sessionId, { action: 'open', ...(url ? { url } : {}) }); }
   async action(sessionId: string, input: unknown, showPanelOnOpen = true): Promise<{ text: string; imageUrl?: string }> {
-    const action = actionSchema.parse(input), state = this.state(sessionId);
+    const action = actionSchema.parse(input);
+    if (action.action === 'http_status') {
+      if (!action.url) throw new Error('请提供待验证的 HTTP(S) 地址');
+      const url = pageUrl(action.url);
+      const response = await fetch(url, { method: 'GET', redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(10000) });
+      await response.body?.cancel();
+      return { text: JSON.stringify({ method: 'GET', url, status: response.status }) };
+    }
+    const state = this.state(sessionId);
     if (action.tabId) { if (!state.tabs.some(tab => tab.id === action.tabId)) throw new Error('浏览器标签不存在'); state.active = action.tabId; this.layout(); this.publish(state); }
     const tab = state.tabs.find(tab => tab.id === state.active)!;
     const contents = tab.contents;

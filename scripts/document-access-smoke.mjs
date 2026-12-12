@@ -38,7 +38,7 @@ for (const [name, bytes] of Object.entries(fixtures)) await writeFile(path.join(
 const originalDigests = Object.fromEntries(Object.entries(fixtures).map(([name, bytes]) => [name, createHash('sha256').update(bytes).digest('hex')]));
 const checks = [];
 const logs = [];
-const runtimeKinds = ['codex', 'jinggong', 'claude_agent_sdk', 'grok_build_acp'];
+const runtimeKinds = ['codex', 'jinggong', 'claude_agent_sdk'];
 const sessions = [];
 const restrictions = new Map();
 let app;
@@ -102,7 +102,7 @@ try {
     await selectSession(session);
     await page.screenshot({ path: path.join(outputRoot, `document-access-${session.runtimeKind}.png`), fullPage: true });
   }
-  checks.push('Codex、精工、Claude、Grok 四种新会话均默认 full，并统一显示完整文件读写与命令权限');
+  checks.push('Codex、精工、Claude、Antigravity 新会话均默认 full，并统一显示完整文件读写与命令权限');
 
   for (const [index, session] of sessions.entries()) {
     await selectSession(session);

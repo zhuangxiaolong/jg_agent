@@ -115,9 +115,9 @@ test('旧轮次迟到的终态或发送结算不会关闭同会话新实例', as
 });
 
 for (const terminalFirst of [true, false]) {
-  test(`Grok 可复用终态${terminalFirst ? '早于' : '晚于'}发送结算时，双结算后才空闲并注销旧监听`, async () => {
+  test(`Codex 可复用终态${terminalFirst ? '早于' : '晚于'}发送结算时，双结算后才空闲并注销旧监听`, async () => {
     const runs = new RunLifecycle(), runtimes = new SessionRuntimes();
-    const old = runs.begin('session'), a = runtimeFixture('grok_build_acp');
+    const old = runs.begin('session'), a = runtimeFixture('codex');
     let unsubscribed = 0;
     runtimes.bind(old, a.adapter, 'same-configuration');
     assert.equal(runtimes.hasActive(old.sessionId), true);
@@ -156,11 +156,11 @@ for (const terminalFirst of [true, false]) {
 
 test('只有显式允许且存在配置标识的受支持 Runtime 保留，其它终态沿用关闭行为', async () => {
   const cases: Array<{ kind: RuntimeAdapter['kind']; key?: string; reusable: boolean; cancelled?: boolean }> = [
-    { kind: 'grok_build_acp', key: 'config', reusable: false },
-    { kind: 'grok_build_acp', reusable: true },
+    { kind: 'codex', key: 'config', reusable: false },
+    { kind: 'codex', reusable: true },
     { kind: 'claude_agent_sdk', key: 'config', reusable: true },
     { kind: 'codex', reusable: true },
-    { kind: 'grok_build_acp', key: 'config', reusable: true, cancelled: true },
+    { kind: 'codex', key: 'config', reusable: true, cancelled: true },
   ];
   for (const item of cases) {
     const runs = new RunLifecycle(), runtimes = new SessionRuntimes(), a = runtimeFixture(item.kind);
@@ -176,8 +176,8 @@ test('只有显式允许且存在配置标识的受支持 Runtime 保留，其�
   }
 });
 
-test('Grok 空闲复用校验会话、配置和新旧票据取消状态，不跨会话取得实例', async () => {
-  const runs = new RunLifecycle(), runtimes = new SessionRuntimes(), a = runtimeFixture('grok_build_acp');
+test('Codex 空闲复用校验会话、配置和新旧票据取消状态，不跨会话取得实例', async () => {
+  const runs = new RunLifecycle(), runtimes = new SessionRuntimes(), a = runtimeFixture('codex');
   const old = runs.begin('session');
   runtimes.bind(old, a.adapter, 'config');
   await runtimes.markTerminal(old, a.adapter, true);
@@ -197,9 +197,9 @@ test('Grok 空闲复用校验会话、配置和新旧票据取消状态，不跨
   assert.equal(a.closed, 1);
 });
 
-test('Grok 空闲超时回收，取出重绑后旧超时和旧票据不能关闭新轮', async t => {
+test('Codex 空闲超时回收，取出重绑后旧超时和旧票据不能关闭新轮', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const runs = new RunLifecycle(), runtimes = new SessionRuntimes(50), a = runtimeFixture('grok_build_acp'), b = runtimeFixture('grok_build_acp');
+  const runs = new RunLifecycle(), runtimes = new SessionRuntimes(50), a = runtimeFixture('codex'), b = runtimeFixture('codex');
   const first = runs.begin('expired'), old = runs.begin('reused');
   runtimes.bind(first, a.adapter, 'config'); runtimes.bind(old, b.adapter, 'config');
   await runtimes.markTerminal(first, a.adapter, true); await runtimes.markSendSettled(first, a.adapter);
@@ -222,13 +222,13 @@ test('Grok 空闲超时回收，取出重绑后旧超时和旧票据不能关闭
   assert.equal(b.closed, 1);
 });
 
-test('Grok 最多保留三个空闲实例，超限按进入空闲顺序回收且不影响活动实例', async () => {
+test('Codex 最多保留三个空闲实例，超限按进入空闲顺序回收且不影响活动实例', async () => {
   const runs = new RunLifecycle(), runtimes = new SessionRuntimes();
-  const active = runtimeFixture('grok_build_acp');
+  const active = runtimeFixture('codex');
   const ticket = runs.begin('active'); runtimes.bind(ticket, active.adapter, 'config');
   const idle: ReturnType<typeof runtimeFixture>[] = [];
   for (let index = 0; index < 5; index++) {
-    const a = runtimeFixture('grok_build_acp'), current = runs.begin(`idle-${index}`); idle.push(a);
+    const a = runtimeFixture('codex'), current = runs.begin(`idle-${index}`); idle.push(a);
     runtimes.bind(current, a.adapter, 'config');
     await runtimes.markTerminal(current, a.adapter, true); await runtimes.markSendSettled(current, a.adapter);
   }
@@ -262,7 +262,7 @@ test('Runtime 监听替换、失效注册和 release 都只清理所属实例', 
 test('空闲 Runtime 不接受旧监听重新注册，closeSession 和 release 清理超时', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const runs = new RunLifecycle(), runtimes = new SessionRuntimes(20);
-  const a = runtimeFixture('grok_build_acp'), b = runtimeFixture('grok_build_acp');
+  const a = runtimeFixture('codex'), b = runtimeFixture('codex');
   const first = runs.begin('first'), second = runs.begin('second'); let unsubscribed = 0;
   for (const [ticket, adapter] of [[first, a.adapter], [second, b.adapter]] as const) {
     runtimes.bind(ticket, adapter, 'config');
@@ -314,7 +314,7 @@ test('已开始回收的 Codex Runtime 关闭后才允许同会话冷恢复', as
 test('退出清理活动与空闲 Runtime 的监听和超时，监听异常不阻止回收', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
   const runs = new RunLifecycle(), runtimes = new SessionRuntimes(20);
-  const a = runtimeFixture('grok_build_acp'), b = runtimeFixture('grok_build_acp');
+  const a = runtimeFixture('codex'), b = runtimeFixture('codex');
   const first = runs.begin('first'), second = runs.begin('second'); let unsubscribed = 0;
   runtimes.bind(first, a.adapter, 'config'); runtimes.bind(second, b.adapter, 'config');
   runtimes.setEventSubscription(first, a.adapter, () => { unsubscribed++; throw new Error('测试监听清理失败'); });
@@ -351,21 +351,4 @@ test('Codex 显式配置匹配时复用，旧票据无法释放新轮，失败�
   await runtimes.markTerminal(next, a.adapter);
   assert.equal(a.closed, 1);
   assert.equal(runtimes.get(next.sessionId), undefined);
-});
-
-test('Codex 空闲实例策略独立限额，不回收 Grok 空闲 Runtime', async () => {
-  const runs = new RunLifecycle(), runtimes = new SessionRuntimes(10000, 3);
-  const codex = [runtimeFixture('codex'), runtimeFixture('codex')];
-  const grok = runtimeFixture('grok_build_acp');
-  for (const [index, adapter] of codex.entries()) {
-    const ticket = runs.begin(`codex-idle-${index}`); runtimes.bind(ticket, adapter.adapter, 'same-codex-config');
-    await runtimes.markTerminal(ticket, adapter.adapter, true); await runtimes.markSendSettled(ticket, adapter.adapter);
-  }
-  const grokTicket = runs.begin('grok-idle'); runtimes.bind(grokTicket, grok.adapter, 'grok-config');
-  await runtimes.markTerminal(grokTicket, grok.adapter, true); await runtimes.markSendSettled(grokTicket, grok.adapter);
-  await runtimes.updateCodexPolicy({ enabled: true, idleTtlMs: 10000, maxIdleInstances: 1 });
-  assert.deepEqual(codex.map(item => item.closed), [1, 0]);
-  assert.equal(grok.closed, 0);
-  await runtimes.closeAll();
-  assert.deepEqual(codex.map(item => item.closed), [1, 1]); assert.equal(grok.closed, 1);
 });

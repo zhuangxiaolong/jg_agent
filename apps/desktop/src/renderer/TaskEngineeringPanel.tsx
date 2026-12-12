@@ -45,7 +45,7 @@ export function TaskEngineeringPanel({ api, task, onChange, onError }: { api: Ta
     {current.error && <p role="status">{current.error.replace('[TASK_GOVERNANCE_BLOCKED]', '')}</p>}
     {governance && <details><summary>Runtime 能力、预算与恢复</summary>
       {governance.budget && <small>有效预算（取父任务与当前任务的较小值）：并发 {governance.budget.policy.maxConcurrentAgents}；深度 {governance.budget.policy.maxAgentDepth}；Agent 总数 {governance.budget.policy.maxTotalAgentsPerTask}；时长 {governance.budget.policy.maxRuntimeMinutes} 分钟；模型请求 {governance.budget.policy.maxModelRequests}；工具调用 {governance.budget.policy.maxToolCalls}；重试 {governance.budget.policy.maxRetriesPerTask}。<br />预算来源：{Object.entries(governance.budget.sources).map(([key, values]) => `${key}=${values?.join('/')}`).join('；')}</small>}
-      <p>平台已记录：{governance.platformModelTurns} 次 Turn、{governance.platformToolCalls} 次受控工具调用。原生模型请求与工具总次数：未知；Token：未知；费用：未知。</p>
+      <p>平台已记录 {governance.platformModelTurns} 次模型调用和 {governance.platformToolCalls} 次受控工具调用。输入 Token {current.result?.usage?.inputTokens ?? '未报告'}，输出 Token {current.result?.usage?.outputTokens ?? '未报告'}。实际费用未知。</p>
       {Object.entries(governance.capabilities).map(([name, capability]) => <div className="task-evidence-item" key={name}><strong>{name}：{capability.supported === true ? '已接入' : capability.supported === 'partial' ? '部分接入' : '不支持'}</strong><small>执行层：{capability.enforcementLayer} · {capability.notes}</small></div>)}
       {governance.recoveryNotes.map(note => <p key={note}>{note}</p>)}
     </details>}

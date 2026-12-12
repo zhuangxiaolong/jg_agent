@@ -5,7 +5,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import { assertRuntimeGovernance, assertTaskPathAllowed, canonicalTaskArgumentsHash, classifyRetryFailure, executionStatusOf, GovernanceError, GovernedToolGateway, nextRunnableTasks, normalizeTaskRelativePath, reconcileTaskStates, resolveTaskBudgetPolicy, retryPolicyDecision, schedulableAgentTasks, TASK_GOVERNANCE_BLOCKED_PREFIX, TaskBudgetGuard, TaskCircuitBreaker, taskContentHash, terminalTaskStatus, transitionAgentTask, type RetryFailure, type ResolvedTaskBudget } from '../../../../packages/agent-orchestrator/src';
 import { createClaudeAgentSdkRuntimeAdapter, createCodexRuntimeAdapter, createJinggongRuntimeAdapter, type ClaudeRuntimeOptions, type RuntimeAdapter } from '../../../../packages/agent-runtime/src';
 import type { RuntimeEvent, RuntimeOptions } from '../../../../packages/agent-runtime/src';
+import { AntigravityRuntimeAdapter } from '../../../../packages/agent-runtime/src/antigravity-adapter';
+import { resolveModelRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import type { AgentTask, AgentTaskEvent, AgentTaskStatus, AgentTaskStructuredResult, RuntimeKind, Session, TaskBudgetPolicy, TaskContract } from '../../../../packages/domain/src';
+import { normalizeRuntimeUsage, type RuntimeUsage } from '../../../../packages/domain/src/usage';
 import { applicableDocuments, buildDeveloperContext } from '../../../../packages/policy/src';
 import { sessionMemories } from './session-memory';
 import { normalizeMemorySettings } from '../../../../packages/memory-engine/src';
@@ -63,6 +66,8 @@ export interface AgentTaskRunnerOptions {
   codexExecutable: string;
   jinggongExecutable: string;
   claudeExecutable: string;
+  verifyAntigravitySdk?: () => Promise<unknown>;
+  prepareTaskWorkspace?: (task: AgentTask) => Promise<string>;
   publish: (event: AgentTaskEvent) => void;
   /** 自动子 Agent 全部结束后，将压缩后的结果写回父会话。 */
   publishSessionMessage?: (sessionId: string, text: string) => void;
@@ -86,6 +91,7 @@ interface ActiveTask {
   submittedTurn?: boolean;
   budget?: TaskBudgetGuard;
   observedEvidence: Map<string, { hash: string; segments: Array<{ startLine: number; endLine: number; content: string }> }>;
+  usage?: RuntimeUsage;
 }
 
 /** 工具权限由平台固定路由决定；不能由模型参数指定 requiredPermission 或跳过路径检查。 */
@@ -150,7 +156,10 @@ export function createAgentTaskToolGateway(options: { store: LocalStore; task: A
       if (request.toolName === 'list_project_files') {
         if (!Array.isArray(result.files) || result.files.some(file => typeof file !== 'string')) throw new GovernanceError('invalid_tool_result');
         const files = result.files.filter(file => { try { assertTaskPathAllowed(contract, file); return true; } catch { return false; } });
-        return { ...result, files, truncated: result.truncated === true || files.length < result.files.length };
+        const directories = result.directories;
+        if (directories !== undefined && (!Array.isArray(directories) || directories.some(dir => typeof dir !== 'string'))) throw new GovernanceError('invalid_tool_result');
+        const visibleDirectories = directories?.filter(dir => { try { assertTaskPathAllowed(contract, dir); return true; } catch { return false; } });
+        return { ...result, files, ...(visibleDirectories ? { directories: visibleDirectories } : {}), truncated: result.truncated === true || files.length < result.files.length || visibleDirectories?.length !== directories?.length };
       }
       return result;
     });
@@ -211,6 +220,7 @@ export function automaticAgentTaskSummary(tasks: readonly AgentTask[]): string {
 
 export class AgentTaskRunner {
   private readonly active = new Map<string, ActiveTask>();
+  private readonly preparing = new Map<string, { sessionId: string; workspace: Promise<string> }>();
   private readonly cancellingSessions = new Set<string>();
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly circuits = new Map<string, TaskCircuitBreaker>();
@@ -220,9 +230,9 @@ export class AgentTaskRunner {
 
   constructor(private readonly options: AgentTaskRunnerOptions) {}
 
-  get activeCount(): number { return this.active.size; }
+  get activeCount(): number { return this.active.size + this.preparing.size; }
 
-  hasActiveSession(sessionId: string): boolean { return [...this.active.values()].some(item => item.task.sessionId === sessionId); }
+  hasActiveSession(sessionId: string): boolean { return [...this.active.values()].some(item => item.task.sessionId === sessionId) || [...this.preparing.values()].some(item => item.sessionId === sessionId); }
 
   /** 只等待本轮任务，已有历史任务不会阻塞主会话；取消和退出同样唤醒等待者。 */
   waitForTasks(sessionId: string, taskIds: readonly string[], timeoutMs = 30 * 60000): Promise<AgentTask[]> {
@@ -297,19 +307,19 @@ export class AgentTaskRunner {
       const reconciled = reconcileTaskStates(graph);
       if (JSON.stringify(reconciled) !== JSON.stringify(graph)) this.options.store.saveAgentTasksForSession(session.id, reconciled);
     }
-    const remaining = Math.max(0, MAX_CONCURRENCY - this.active.size);
+    const remaining = Math.max(0, MAX_CONCURRENCY - this.activeCount);
     if (!remaining) return;
     const blockedSessionIds = new Set(this.options.store.listSessions()
       .filter(session => this.cancellingSessions.has(session.id) || this.options.isSessionBusy?.(session.id))
       .map(session => session.id));
-    const pending = schedulableAgentTasks(this.options.store.listAgentTasks(), blockedSessionIds).filter(task => !this.active.has(task.id));
+    const pending = schedulableAgentTasks(this.options.store.listAgentTasks(), blockedSessionIds).filter(task => !this.active.has(task.id) && !this.preparing.has(task.id));
     const bySession = new Map<string, AgentTask[]>();
     for (const task of pending) bySession.set(task.sessionId, [...(bySession.get(task.sessionId) ?? []), task]);
     for (const [sessionId] of bySession) {
-      if (this.active.size >= MAX_CONCURRENCY) break;
+      if (this.activeCount >= MAX_CONCURRENCY) break;
       const graph = this.options.store.listAgentTasks(sessionId);
       const next = nextRunnableTasks(graph, MAX_CONCURRENCY);
-      for (const task of next) { if (this.active.size >= MAX_CONCURRENCY) break; void this.execute(task.id); }
+      for (const task of next) { if (this.activeCount >= MAX_CONCURRENCY) break; void this.execute(task.id); }
     }
   }
 
@@ -371,6 +381,7 @@ export class AgentTaskRunner {
 
   async close(): Promise<void> {
     this.closing = true;
+    await Promise.allSettled([...this.preparing.values()].map(item => item.workspace));
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     const active = [...this.active.values()];
@@ -394,7 +405,11 @@ export class AgentTaskRunner {
     return this.options.store.listAgentTasks(task.sessionId).find(item => item.id === task.id)!;
   }
 
-  private circuitKey(task: AgentTask): string { const session = this.options.store.getSession(task.sessionId); return `${task.runtimeKind ?? session?.runtimeKind ?? 'codex'}:${session?.providerId ?? 'default'}`; }
+  private circuitKey(task: AgentTask): string {
+    const session = this.options.store.getSession(task.sessionId);
+    const modelPolicy = task.contractVersion ? this.options.store.getAgentTaskContractVersions(task.sessionId, task.id).at(-1)?.contract.modelPolicy : undefined;
+    return `${task.runtimeKind ?? session?.runtimeKind ?? 'codex'}:${modelPolicy?.providerRef ?? session?.providerId ?? 'default'}`;
+  }
   private circuit(task: AgentTask): TaskCircuitBreaker { const key = this.circuitKey(task); let value = this.circuits.get(key); if (!value) { value = new TaskCircuitBreaker(); this.circuits.set(key, value); } return value; }
   private deferCircuit(task: AgentTask): void {
     const key = `circuit:${this.circuitKey(task)}`; const snapshot = this.circuit(task).snapshot();
@@ -429,7 +444,7 @@ export class AgentTaskRunner {
     const current = this.options.store.listAgentTasks(task.sessionId).find(item => item.id === task.id);
     if (!current?.contractVersion || executionStatusOf(current) !== 'READY') return;
     const reasonCode = error instanceof GovernanceError ? error.code : 'governance_configuration_invalid';
-    const explanation = reasonCode === 'worktree_execution_not_supported' ? '当前尚未支持开发型隔离工作区任务的受控执行，不能改用父会话工作区运行' : reasonCode === 'unknown_tool_outcome_requires_manual_review' ? '已有工具调用的结果未知，必须人工核对，禁止自动重放' : reasonCode.startsWith('budget_') ? '任务超出继承的预算或代理数量、深度限制' : '当前 Runtime 无法强制执行本任务的完整原生工具权限或内部模型请求预算';
+    const explanation = reasonCode === 'worktree_prepare_failed' ? '独立 Worktree 准备失败，请核对项目分支、未提交变更和工作区状态' : reasonCode === 'worktree_execution_not_supported' ? '任务缺少受控写入权限或兼容的隔离工作区执行方式' : reasonCode === 'unknown_tool_outcome_requires_manual_review' ? '已有工具调用的结果未知，必须人工核对，禁止自动重放' : reasonCode.startsWith('budget_') ? '任务超出继承的预算或代理数量、深度限制' : '当前 Runtime 无法强制执行本任务的完整原生工具权限或内部模型请求预算';
     const reason = `${TASK_GOVERNANCE_BLOCKED_PREFIX} ${explanation}（${reasonCode}）。任务未启动、未消耗尝试次数，需修复能力或策略后人工处理。`;
     let blocked = this.options.store.transitionTaskLifecycle({ sessionId: current.sessionId, taskId: current.id, expectedStateVersion: current.stateVersion ?? 0, dimension: 'execution', to: 'BLOCKED', actor: 'platform-runner', reason });
     this.options.store.appendTaskAuditEvent(current.sessionId, current.id, { eventType: 'governance.blocked', actor: 'platform-runner', payload: { reasonCode, capability: 'strict_runtime_governance' } });
@@ -457,16 +472,23 @@ export class AgentTaskRunner {
   }
 
   private buildRuntime(task: AgentTask, session: Session, active: ActiveTask): RuntimeAdapter {
-    if (task.workspaceMode === 'worktree') throw new GovernanceError('worktree_execution_not_supported');
+    const development = task.workspaceMode === 'worktree';
     const kind = task.runtimeKind ?? session.runtimeKind ?? 'codex';
-    if (kind !== 'codex' && kind !== 'jinggong' && kind !== 'claude_agent_sdk') throw new Error('当前 Runtime 不支持受控分析子 Agent');
+    if (kind !== 'codex' && kind !== 'jinggong' && kind !== 'claude_agent_sdk' && kind !== 'antigravity_sdk') throw new Error('当前 Runtime 不支持受控分析子 Agent');
+    const contract = task.contractVersion ? this.options.store.getAgentTaskContractVersions(task.sessionId, task.id).at(-1)?.contract : undefined;
+    const selectedModel = contract?.modelPolicy.kind === 'specified' ? contract.modelPolicy : undefined;
+    const providerId = selectedModel?.providerRef ?? session.providerId;
+    const model = selectedModel?.model ?? task.model ?? session.model;
+    if (kind === 'antigravity_sdk' && (!contract || !active.budget || !this.options.store.getAntigravitySettings().antigravity_sdk)) throw new Error('Antigravity SDK 需要启用并绑定只读任务契约');
+    const sdkRoot = path.join(this.options.resourcesRoot, 'runtime', 'antigravity_sdk');
     const executable = kind === 'jinggong' ? this.options.jinggongExecutable : kind === 'claude_agent_sdk' ? this.options.claudeExecutable : this.options.codexExecutable;
     if (!task.contractVersion && !existsSync(executable)) throw new Error(`${kind === 'jinggong' ? 'Jinggong' : 'Codex'} Runtime 尚未部署`);
-    const provider = this.options.settings.profiles().find(item => item.id === (session.providerId ?? '')) ?? (!session.providerId ? this.options.settings.profiles()[0] : undefined);
-    if (!provider || !provider.models.includes(task.model ?? session.model)) throw new Error('会话模型配置无效，无法启动分析子 Agent');
+    const profiles = this.options.settings.profiles();
+    const provider = providerId ? profiles.find(item => item.id === providerId) : profiles[0];
+    if (!provider || !provider.models.includes(model)) throw new Error('任务的中转站或模型不可用，无法启动分析子 Agent');
+    if (selectedModel?.providerRef && resolveModelRuntime(provider, model) !== kind) throw new Error('任务的模型与 Runtime 不匹配');
     const apiKey = this.options.settings.credential(provider.id).read(provider.baseUrl);
     if (!apiKey) throw new Error('会话模型 API Key 未配置，无法启动分析子 Agent');
-    const contract = task.contractVersion ? this.options.store.getAgentTaskContractVersions(task.sessionId, task.id).at(-1)?.contract : undefined;
     const documents = contract
       ? contract.inputRefs.filter(ref => ref.type === 'document').map(ref => {
         const document = this.options.store.listDocuments().find(item => `${item.id}@${item.digest}` === ref.ref && item.enabled);
@@ -477,9 +499,10 @@ export class AgentTaskRunner {
     const memorySettings = normalizeMemorySettings(this.options.store.getMemorySettings());
     const memories = sessionMemories(this.options.store.listMemories(), session.projectId, `${task.name}\n${task.description}\n${task.input ?? ''}`, memorySettings, this.options.settings.memorySecrets());
     const context = contract ? documents.map(document => `【开发规范：${document.name}；${document.digest}】\n${document.content}`).join('\n\n') : buildDeveloperContext(documents, memories);
-    const developerInstructions = `${context}\n【子 Agent 任务职责】本任务由精工Agent调度，角色为${ANALYSIS_ROLES[task.role]}。负责检查当前会话项目代码与现状证据，输出分析结论、证据文件和未解决项，供主 Agent 汇总实施。任务分析与具体交付按下述契约分工完成。${contract ? `\n契约版本：${contract.contractVersion}\n目标：${contract.goal}\n期望交付：${contract.outputExpectations.join('；')}\n验收标准：${contract.acceptanceCriteria.join('；')}\n使用当前契约与显式引用的上下文，不继承父任务聊天历史或无关记忆。` : ''}${task.orchestrationId ? '\n最终答复必须是单个 JSON 对象且仅含 schemaVersion、outcome、summary、findings、risks、unresolved、recommendedNextSteps 字段；schemaVersion 固定为 1，outcome 为 completed/partial/blocked/failed。findings 每项包含 title、detail、可选 severity 和 evidence 数组；evidence 项只包含 path 及可选 lineStart/lineEnd，路径必须来自本任务 read_project_file 实际返回值，不得自报任何 Hash。至少引用一个本任务实际读取的文件；不输出 Markdown 代码围栏。' : ''}`;
+    const responsibility = development ? '按任务契约在独立 Worktree 中完成实现，汇报变更和未验证事项。' : `担任${ANALYSIS_ROLES[task.role]}，检查项目代码与证据，提交分析结论与未解决项。`;
+    const developerInstructions = `${context}\n【子 Agent 任务职责】${responsibility}${contract ? `\n契约版本：${contract.contractVersion}\n目标：${contract.goal}\n期望交付：${contract.outputExpectations.join('；')}\n验收标准：${contract.acceptanceCriteria.join('；')}\n使用当前契约与显式引用的上下文，不继承父任务聊天历史或无关记忆。` : ''}${task.orchestrationId ? '\n最终答复必须是单个 JSON 对象且仅含 schemaVersion、outcome、summary、findings、risks、unresolved、recommendedNextSteps 字段；schemaVersion 固定为 1，outcome 为 completed/partial/blocked/failed。findings 每项包含 title、detail、可选 severity 和 evidence 数组；evidence 项只包含 path 及可选 lineStart/lineEnd，路径必须来自本任务 read_project_file 实际返回值，不得自报任何 Hash。至少引用一个本任务实际读取的文件；不输出 Markdown 代码围栏。' : ''}`;
     let gateway: RuntimeOptions['toolGateway'];
-    const runtimeOptions: RuntimeOptions = { executable, home: path.join(this.options.dataRoot, 'runtime', 'agent-tasks', task.id), baseUrl: provider.baseUrl, model: task.model ?? session.model, apiKey, runtimeAccess: this.options.store.getRuntimeAccess(), shellToolEnabled: false, reasoningEffort: session.reasoningEffort, developerInstructions, dictionaries: documents.filter(item => item.kind === 'dictionary'), ...(contract && active.budget ? { toolGateway: async (request, execute) => {
+    const runtimeOptions: RuntimeOptions = { executable, home: path.join(this.options.dataRoot, 'runtime', 'agent-tasks', task.id), baseUrl: provider.baseUrl, model, apiKey, runtimeAccess: this.options.store.getRuntimeAccess(), shellToolEnabled: false, reasoningEffort: session.reasoningEffort, developerInstructions, dictionaries: documents.filter(item => item.kind === 'dictionary'), ...(contract && active.budget ? { toolGateway: async (request, execute) => {
       gateway ??= createAgentTaskToolGateway({ store: this.options.store, task, workspacePath: task.workspacePath ?? session.workspacePath, budget: active.budget!, assertActive: () => { if (active.finished || active.cancelled || this.closing) throw new GovernanceError('task_inactive'); }, observeRead: (relativePath, result) => {
         const hash = typeof result.hash === 'string' ? result.hash : '';
         const startLine = typeof result.startLine === 'number' ? result.startLine : 0;
@@ -497,14 +520,31 @@ export class AgentTaskRunner {
       const current = this.options.store.listAgentTasks(task.sessionId).find(item => item.id === task.id);
       if (!current || executionStatusOf(current) !== 'RUNNING' || current.contractVersion !== contract.contractVersion) throw new GovernanceError('task_state_changed');
       active.budget!.reserveModelTurn();
-      this.options.store.appendTaskAuditEvent(task.sessionId, task.id, { eventType: 'model.turn_started', actor: 'platform-runner', correlationId: request.requestId, payload: { count: 1, scope: 'model_request', tokenUsage: 'unknown', costUsage: 'unknown' } });
+      const count = kind === 'antigravity_sdk' ? Math.min(80, 1 + active.budget!.policy.maxModelRequests - active.budget!.snapshot().modelTurns) : 1;
+      this.options.store.appendTaskAuditEvent(task.sessionId, task.id, { eventType: 'model.turn_started', actor: 'platform-runner', correlationId: request.requestId, payload: { count, scope: kind === 'antigravity_sdk' ? 'sdk_model_request_reservation' : 'model_request', tokenUsage: 'unknown', costUsage: 'unknown' } });
       // 新模型请求追加了审计版本；下一批工具使用最新版本，不能沿用旧快照。
       gateway = undefined;
     } } : {}) };
+    if (development) {
+      if (!task.workspacePath || !contract?.permissions.includes('write_workspace')) throw new GovernanceError('worktree_execution_not_supported');
+      runtimeOptions.beforeWrite = async (relativePath, content) => {
+        const current = this.options.store.listAgentTasks(task.sessionId).find(item => item.id === task.id);
+        if (active.finished || active.cancelled || this.closing || !current || executionStatusOf(current) !== 'RUNNING' || current.contractVersion !== contract.contractVersion || current.workspacePath !== task.workspacePath) throw new GovernanceError('task_inactive');
+        if (content === null) throw new GovernanceError('delete_not_allowed');
+        assertTaskPathAllowed(contract, relativePath);
+        this.options.settings.assertCleanText(content);
+      };
+    }
     if (this.options.runtimeFactory) return this.options.runtimeFactory(kind, runtimeOptions);
+    if (kind === 'antigravity_sdk') return new AntigravityRuntimeAdapter({
+      ...runtimeOptions, executable: path.join(sdkRoot, 'python', 'python.exe'), sidecar: path.join(sdkRoot, 'sidecar.py'),
+      baseUrl: provider.baseUrl.replace(/\/v1(?:beta)?\/?$/i, '').replace(/\/$/, ''),
+      maxModelCalls: active.budget!.policy.maxModelRequests - active.budget!.snapshot().modelTurns,
+      sanitizeToolResult: data => { this.options.settings.assertCleanValue(data); return data; },
+    });
     if (kind === 'claude_agent_sdk') {
       const claudeOptions: ClaudeRuntimeOptions = {
-        model: task.model ?? session.model,
+        model,
         reasoningEffort: session.reasoningEffort,
         apiKey,
         relayBaseUrl: provider.baseUrl,
@@ -521,12 +561,32 @@ export class AgentTaskRunner {
 
   private async execute(taskId: string): Promise<void> {
     let task = this.options.store.listAgentTasks().find(item => item.id === taskId);
-    if (!task || task.status !== 'PENDING' || this.active.has(taskId) || this.closing) return;
+    if (!task || task.status !== 'PENDING' || this.active.has(taskId) || this.preparing.has(taskId) || this.closing) return;
+    if (task.workspaceMode === 'worktree') {
+      const contract = this.options.store.getAgentTaskContractVersions(task.sessionId, task.id).at(-1)?.contract;
+      if (!this.options.prepareTaskWorkspace || task.runtimeKind !== 'codex' || !contract || contract.contractVersion !== task.contractVersion || !contract.permissions.includes('write_workspace')) {
+        this.blockGovernance(task, new GovernanceError('worktree_execution_not_supported'));
+        return;
+      }
+      const { sessionId, contractVersion } = task;
+      const workspace = this.options.prepareTaskWorkspace(task);
+      this.preparing.set(taskId, { sessionId, workspace });
+      try {
+        const workspacePath = await workspace;
+        const current = this.options.store.listAgentTasks(sessionId).find(item => item.id === taskId);
+        if (this.closing || this.cancellingSessions.has(sessionId) || !current || current.status !== 'PENDING' || current.contractVersion !== contractVersion) return;
+        if (current.workspacePath !== workspacePath) throw new Error('工作区路径未绑定任务');
+        task = current;
+      } catch {
+        if (!this.closing) this.blockGovernance(task, new GovernanceError('worktree_prepare_failed'));
+        queueMicrotask(() => this.schedule());
+        return;
+      } finally { this.preparing.delete(taskId); }
+    }
     const graph = this.options.store.listAgentTasks(task.sessionId);
     let budget: TaskBudgetGuard | undefined;
     if (task.contractVersion) {
       try {
-        if (task.workspaceMode === 'worktree') throw new GovernanceError('worktree_execution_not_supported');
         const inherited = this.inheritedBudget(task, graph);
         const concurrent = this.options.store.listAgentTasks().filter(item => item.projectId === task!.projectId && item.status === 'RUNNING').length;
         if (concurrent >= inherited.policy.maxConcurrentAgents) return;
@@ -536,7 +596,8 @@ export class AgentTaskRunner {
         const session = this.options.store.getSession(task.sessionId);
         const runtimeKind = task.runtimeKind ?? session?.runtimeKind ?? 'codex';
         assertRuntimeGovernance(runtimeKind, { strictTokenUsage: inherited.policy.maxInputTokens !== undefined || inherited.policy.maxOutputTokens !== undefined, strictCostUsage: inherited.policy.maxCostAmount !== undefined }, 'controlled_analysis');
-        budget = new TaskBudgetGuard(inherited.policy, { startedAt: task.startedAt ? Date.parse(task.startedAt) : undefined, initial: { modelTurns: snapshot.budgetEvents.filter(event => event.eventType === 'model.turn_started').length, toolCalls: snapshot.toolEvents.filter(event => event.eventType === 'tool.started').length } });
+        const modelTurns = snapshot.budgetEvents.filter(event => event.eventType === 'model.turn_started').reduce((total, event) => total + (typeof event.payload.count === 'number' ? event.payload.count : 1), 0);
+        budget = new TaskBudgetGuard(inherited.policy, { startedAt: task.startedAt ? Date.parse(task.startedAt) : undefined, initial: { modelTurns, toolCalls: snapshot.toolEvents.filter(event => event.eventType === 'tool.started').length } });
         budget.check(); this.circuit(task).assertCanExecute();
       } catch (error) { if (error instanceof GovernanceError && error.code === 'circuit_open') this.deferCircuit(task); else this.blockGovernance(task, error); return; }
       task = this.options.store.listAgentTasks(task.sessionId).find(item => item.id === taskId)!;
@@ -552,6 +613,11 @@ export class AgentTaskRunner {
       this.record(running, 'status', `任务开始执行（第 ${running.attempt}/${running.maxAttempts} 次尝试）`);
       const session = this.options.store.getSession(running.sessionId);
       if (!session) { await this.finish(active, 'FAILED', '绑定会话不存在'); return; }
+      if ((running.runtimeKind ?? session.runtimeKind) === 'antigravity_sdk' && !this.options.runtimeFactory) {
+        if (!this.options.verifyAntigravitySdk) throw new Error('Antigravity SDK 完整性校验未配置');
+        await this.options.verifyAntigravitySdk();
+        if (active.cancelled || active.finished) return;
+      }
       active.adapter = this.buildRuntime(running, session, active);
       active.unsubscribe = active.adapter.onEvent(event => { void this.handleEvent(active, event).catch(error => this.finish(active, 'FAILED', error instanceof Error ? error.message : String(error))); });
       await active.adapter.start();
@@ -559,7 +625,8 @@ export class AgentTaskRunner {
       const workspacePath = running.workspacePath ?? session.workspacePath;
       active.threadId = await active.adapter.startSession(workspacePath);
       if (active.cancelled || active.finished) { await this.finish(active, 'CANCELLED', '任务在创建会话期间被取消'); return; }
-      const prompt = `任务名称：${running.name}\n任务角色：${ANALYSIS_ROLES[running.role]}\n任务描述：${running.description}${running.input ? `\n补充输入：\n${running.input}` : ''}\n\n请按分析职责完成任务，直接输出结论与证据，供主 Agent 汇总实施。`;
+      const work = running.workspaceMode === 'worktree' ? '请按任务契约完成隔离工作区内的文件修改并汇报证据。' : '请按分析职责完成任务，直接输出结论与证据，供主 Agent 汇总实施。';
+      const prompt = `任务名称：${running.name}\n任务角色：${running.workspaceMode === 'worktree' ? '隔离开发' : ANALYSIS_ROLES[running.role]}\n任务描述：${running.description}${running.input ? `\n补充输入：\n${running.input}` : ''}\n\n${work}`;
       this.record(running, 'user', prompt);
       active.submittedTurn = true;
       await active.adapter.sendTurn(active.threadId, prompt, workspacePath);
@@ -580,6 +647,7 @@ export class AgentTaskRunner {
     if (event.type === 'status') {
       const status = event.text === 'interrupted' && task.contractVersion && !active.terminationStatus ? 'INTERRUPTED' : active.terminationStatus === 'INTERRUPTED' ? 'INTERRUPTED' : terminalTaskStatus(event.text, active.terminationStatus);
       if (!status) return;
+      if (event.usage) active.usage = normalizeRuntimeUsage(event.usage.inputTokens, event.usage.outputTokens, event.usage.cachedTokens);
       await this.finish(active, status, status === 'COMPLETED' ? undefined : active.failure ?? (event.text === 'interrupted' ? 'Runtime 已中断，未收到用户取消请求' : event.text));
     }
   }
@@ -602,6 +670,17 @@ export class AgentTaskRunner {
     this.active.delete(active.task.id);
     let current = this.options.store.listAgentTasks(active.task.sessionId).find(item => item.id === active.task.id);
     if (!current || current.status !== 'RUNNING') return;
+    if (active.usage) {
+      const session = this.options.store.getSession(current.sessionId);
+      const modelPolicy = current.contractVersion ? this.options.store.getAgentTaskContractVersions(current.sessionId, current.id).at(-1)?.contract.modelPolicy : undefined;
+      const model = modelPolicy?.model ?? current.model ?? session?.model ?? '';
+      const id = `agent-task:${current.id}:${current.attempt}`;
+      try {
+        this.options.store.saveUsage({ id, runId: id, sessionId: current.sessionId, projectId: current.projectId, runtimeKind: current.runtimeKind ?? session?.runtimeKind ?? 'codex', model, ...active.usage, createdAt: new Date().toISOString() });
+      } catch {
+        this.record(current, 'status', 'Runtime 已报告 Token 用量，用量成本记录保存失败。');
+      }
+    }
     if (current.contractVersion) {
       const snapshot = this.options.store.getTaskAuditSnapshot(current.sessionId, current.id);
       if (snapshot.pendingToolCalls.length || snapshot.toolEvents.some(event => event.eventType === 'tool.unknown_outcome')) {
@@ -623,8 +702,10 @@ export class AgentTaskRunner {
     if (status === 'COMPLETED' && active.task.orchestrationId && !parsedResult) { status = 'FAILED'; error = '结构化结果无效，或引用文件未在本任务中读取并通过 SHA-256 核验'; }
     const safeOutput = this.options.settings.redactContent(active.output).slice(-12000);
     const safeError = error ? this.options.settings.redactContent(error).slice(0, 12000) : undefined;
-    const result = status === 'COMPLETED' ? { summary: parsedResult?.summary ?? (safeOutput || '任务已完成'), ...(parsedResult ? { structuredResult: parsedResult } : {}) } : { error: safeError ?? '任务执行失败' };
-    let next = transitionAgentTask(current, { status, result, error: safeError });
+    const result = status === 'COMPLETED'
+      ? { summary: parsedResult?.summary ?? (safeOutput || '任务已完成'), ...(parsedResult ? { structuredResult: parsedResult } : {}) }
+      : { error: safeError ?? '任务执行失败', ...(safeOutput ? { summary: safeOutput } : {}) };
+    let next = transitionAgentTask(current, { status, result: { ...result, ...(active.usage ? { usage: active.usage } : {}) }, error: safeError });
     next = this.saveTask(next);
     this.record(next, 'status', status === 'COMPLETED' ? '任务已完成' : safeError ?? (status === 'CANCELLED' ? '任务已取消' : '任务失败'));
     this.publishAutomaticSummary(next);

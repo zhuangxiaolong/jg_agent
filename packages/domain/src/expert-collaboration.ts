@@ -1,4 +1,4 @@
-import type { AgentTask, AgentTaskRole, ProductSystem } from './index';
+import type { AgentTask, AgentTaskRole, ProductSystem, RuntimeKind } from './index';
 import type { ExpertProfile, ExpertScope } from './expert';
 
 export type ExpertCollaborationPlanStatus = 'review' | 'confirmed' | 'executing' | 'completed' | 'partial' | 'conflicted' | 'rejected' | 'cancelled' | 'failed';
@@ -21,6 +21,7 @@ export interface ExpertTaskSpec {
   dependencyKeys: string[];
   permissionTier: ExpertPermissionTier;
   workspaceMode: 'read' | 'worktree';
+  execution?: { providerId: string; model: string; runtimeKind: Extract<RuntimeKind, 'codex' | 'claude_agent_sdk' | 'antigravity_sdk'> };
   agentTaskId?: string;
 }
 

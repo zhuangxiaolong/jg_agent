@@ -65,9 +65,11 @@ test('Claude 实际调用与连接测试都使用通用中转站地址和凭据'
     assert.equal(await prompts[0], '执行实际调用 sk-test-secret');
     assert.equal(optionsSeen[0].env?.ANTHROPIC_BASE_URL, 'https://relay.example.invalid/anthropic');
     assert.equal(optionsSeen[0].env?.ANTHROPIC_API_KEY, 'sk-test-secret');
+    assert.equal(optionsSeen[0].env?.CLAUDE_CODE_MAX_RETRIES, '10');
     await adapter.testConnection(cwd);
     assert.equal(optionsSeen[1].env?.ANTHROPIC_BASE_URL, 'https://relay.example.invalid/anthropic');
     assert.equal(optionsSeen[1].env?.ANTHROPIC_API_KEY, 'sk-test-secret');
+    assert.equal(optionsSeen[1].env?.CLAUDE_CODE_MAX_RETRIES, '10');
     assert.deepEqual(optionsSeen[1].tools, [], '连接测试不启用工具');
     assert.deepEqual(await optionsSeen[1].canUseTool!('Bash', {}, { toolName: 'Bash', input: {}, signal: new AbortController().signal }), { behavior: 'deny', message: '连接测试期间已禁用工具调用' });
   } finally {

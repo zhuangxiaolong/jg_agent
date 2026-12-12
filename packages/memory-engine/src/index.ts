@@ -95,7 +95,7 @@ export function extractMemoryCandidates(messages: MemoryInputMessage[], sessionI
         const cleanContent = text.replace(/^(?:请)?(?:记住|长期记住)[:：，,\s]+/, '').trim();
         if (!cleanContent || !scanMemoryText(cleanContent, knownSecrets).safe) continue;
         const preference = /(?:我|我们)(?:的|更|比较|通常|一般)?(?:喜欢|偏好|习惯|倾向)/.test(cleanContent) || (durable && /(?:回答|回复)/.test(cleanContent) && /(?:先|优先|简洁|详细|中文|英文|结论|格式|语气)/.test(cleanContent));
-        const tool = /(?:Runtime|模型|工具|Codex|Claude|Grok|精工 Agent)/i.test(cleanContent) && /(?:使用|采用|切换|默认|偏好|优先)/.test(cleanContent);
+        const tool = /(?:Runtime|模型|工具|Codex|Claude|Gemini|精工 Agent)/i.test(cleanContent) && /(?:使用|采用|切换|默认|偏好|优先)/.test(cleanContent);
         const role = /(?:我负责|我的职责|我的工作是|我的岗位是|我长期从事)/.test(cleanContent);
         const decision = /(?:已(?:经)?(?:决定|确认|确定)|最终(?:决定|确认|确定)|确认(?:采用|使用|选择|保留|取消)|决定(?:采用|使用|选择|保留|取消))/.test(cleanContent);
         const experience = /^(?:经验|教训|已验证的经验|确认的经验)[:：]/.test(cleanContent) && /(?:因为|导致|所以|避免|优先|应当|不要|不能|必须)/.test(cleanContent);

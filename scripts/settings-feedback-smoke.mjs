@@ -100,8 +100,6 @@ try {
   await expect(page.getByRole('alert')).toContainText('第一次合成错误');
   await page.getByRole('button', { name: '运行时', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('第一次合成错误');
-  await expect(page.locator('.runtime-choice').filter({ hasText: 'Grok Build Runtime' })).toContainText('定位：处理简单与快速任务。');
-  checks.push('Grok运行时定位显示处理简单与快速任务，切页后旧提示仍保留');
   await page.getByRole('button', { name: '模型中转站', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('第一次合成错误');
   await fillProvider();

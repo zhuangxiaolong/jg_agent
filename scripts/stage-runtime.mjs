@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { validateWindowsX64Executable } from './windows-executable.mjs';
+import { stageAntigravity } from './stage-antigravity.mjs';
 
 const codexSource = path.resolve('node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc');
 const runtimeRoot = path.resolve('apps/desktop/resources/runtime');
@@ -75,7 +76,9 @@ await writeFile(path.join(claudeTarget, 'manifest.json'), JSON.stringify({
   files: claudeFiles,
 }, null, 2));
 
+const antigravity_sdk = await stageAntigravity(runtimeRoot);
 const runtimeManifest = { schemaVersion: 1, runtimes: {
+  antigravity_sdk,
   codex: { path: 'codex', manifest: 'codex/manifest.json', runtimeVersion: pkg.version },
   claude_agent_sdk: { path: 'claude_agent_sdk', manifest: 'claude_agent_sdk/manifest.json', runtimeVersion: claudeSdkPackage.claudeCodeVersion, sdkVersion: claudeSdkPackage.version },
 } };

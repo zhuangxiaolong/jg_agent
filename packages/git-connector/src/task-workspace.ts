@@ -68,7 +68,7 @@ export class TaskWorkspaceManager {
       || record.workspaceId !== workspaceId(record.taskId) || !SHA.test(record.baseCommit) || !/^[a-f0-9]{64}$/.test(record.repositoryId)
       || record.retained !== true || !Number.isFinite(Date.parse(record.createdAt))) throw new Error('任务工作区映射无效');
     const location = this.git.managedWorkspaceLocation(record.workspaceId);
-    if (!samePath(await realpath(record.path), await realpath(location.path)) || record.branch !== location.branch || !record.baseBranch.startsWith('agent/')) throw new Error('任务工作区路径或分支映射不一致');
+    if (!samePath(await realpath(record.path), await realpath(location.path)) || record.branch !== location.branch || !record.baseBranch || record.baseBranch === '(detached)') throw new Error('任务工作区路径或分支映射不一致');
   }
 
   async create(input: { taskId: string; project: Project; parentSession: ParentSession }): Promise<TaskWorkspaceRecord> {
@@ -81,9 +81,10 @@ export class TaskWorkspaceManager {
     }
     const project = await this.git.register(input.project.path);
     if (project.id !== input.project.id || input.parentSession.projectId !== project.id) throw new Error('父会话与任务项目不一致');
-    const before = await this.git.inspectWorkspace(input.parentSession.workspacePath);
+    const projectRoot = samePath(project.path, input.parentSession.workspacePath);
+    const before = await this.git.inspectWorkspace(input.parentSession.workspacePath, { allowProjectRoot: projectRoot });
     const repositoryId = await this.git.repositoryIdentity(project.path);
-    if (before.repositoryId !== repositoryId || before.branch !== input.parentSession.branch || before.branch !== `agent/${input.parentSession.id}`) throw new Error('父会话工作区不属于当前项目或分支已变化');
+    if (before.repositoryId !== repositoryId || !before.branch || before.branch !== input.parentSession.branch || (!projectRoot && before.branch !== `agent/${input.parentSession.id}`)) throw new Error('父会话工作区不属于当前项目或分支已变化');
     if (before.dirty || before.unmergedFiles.length || before.unsafeIndexFiles.length || before.truncated) throw new Error('父会话工作区有未提交变更、冲突、隐藏索引标志或状态不完整，不能创建任务基准');
     const id = workspaceId(input.taskId);
     const created = await this.git.createWorkspace(project, id, before.branch);
@@ -95,7 +96,7 @@ export class TaskWorkspaceManager {
     try {
       const actual = await this.git.inspectWorkspace(created.path);
       record.baseCommit = actual.head;
-      const after = await this.git.inspectWorkspace(input.parentSession.workspacePath);
+      const after = await this.git.inspectWorkspace(input.parentSession.workspacePath, { allowProjectRoot: projectRoot });
       if (actual.repositoryId !== repositoryId || actual.head !== before.head || actual.dirty || actual.unmergedFiles.length || actual.unsafeIndexFiles.length || actual.truncated
         || after.stateHash !== before.stateHash || after.dirty || after.truncated) throw new Error('创建任务工作区期间父基准或新工作区发生变化，已保留工作区等待人工检查');
       await this.save(record);
@@ -114,8 +115,8 @@ export class TaskWorkspaceManager {
     const repositoryId = await this.git.repositoryIdentity(project.path);
     const metadata = await this.git.inspectWorkspace(record.path);
     if (project.id !== record.projectId || repositoryId !== record.repositoryId || metadata.repositoryId !== repositoryId || metadata.branch !== record.branch) throw new Error('任务工作区仓库或分支身份已变化');
-    const initialChanges = await this.git.changesSince(record.path, record.baseCommit);
-    const changes = await this.git.changesSince(record.path, record.baseCommit);
+    const initialChanges = await this.git.changesSince(record.path, record.baseCommit, { rejectSensitivePaths: true });
+    const changes = await this.git.changesSince(record.path, record.baseCommit, { rejectSensitivePaths: true });
     const after = await this.git.inspectWorkspace(record.path);
     const stable = metadata.stateHash === after.stateHash && changes.head === metadata.head && initialChanges.fingerprint === changes.fingerprint;
     return { workspace: structuredClone(record), metadata: after, changes, stable,
@@ -123,22 +124,23 @@ export class TaskWorkspaceManager {
   }
 
   async prepareIntegration(record: TaskWorkspaceRecord, targetSession: ParentSession): Promise<TaskIntegrationPlan> {
+    const targetScope = { allowProjectRoot: samePath(record.projectPath, targetSession.workspacePath) };
     const blockers: TaskIntegrationBlocker[] = [];
     const add = (code: string, message: string, paths?: string[]) => blockers.push({ code, message, ...(paths?.length ? { paths: [...new Set(paths)].sort() } : {}) });
     let source: TaskWorkspaceInspection | undefined, target: GitWorkspaceMetadata | undefined, targetChanges: GitWorkspaceChanges | undefined;
     try { source = await this.inspect(record); }
     catch { add('SOURCE_INSPECTION_FAILED', '任务工作区映射、仓库身份、冻结基准或路径检查失败，请人工检查保留的工作区'); }
     try {
-      target = await this.git.inspectWorkspace(targetSession.workspacePath);
+      target = await this.git.inspectWorkspace(targetSession.workspacePath, targetScope);
       if (targetSession.projectId !== record.projectId || target.repositoryId !== record.repositoryId) add('REPOSITORY_MISMATCH', '源任务与集成目标不属于同一项目仓库');
-      if (targetSession.id !== record.sessionId || target.branch !== targetSession.branch || target.branch !== record.baseBranch) add('TARGET_IDENTITY_CHANGED', '集成目标必须为任务创建时的父会话受管分支');
+      if (targetSession.id !== record.sessionId || target.branch !== targetSession.branch || target.branch !== record.baseBranch) add('TARGET_IDENTITY_CHANGED', '集成目标必须为任务创建时的父会话项目分支');
       if (samePath(target.path, record.path)) add('SAME_WORKSPACE', '任务工作区不能集成到自身');
       if (target.dirty) add('TARGET_DIRTY', '目标存在未提交变更，必须先人工处理');
       if (target.unmergedFiles.length) add('TARGET_UNMERGED', '目标存在尚未解决的真实Git冲突', target.unmergedFiles);
       if (target.unsafeIndexFiles.length) add('TARGET_UNSAFE_INDEX', '目标含assume-unchanged或skip-worktree标志，无法信任dirty检查', target.unsafeIndexFiles);
       if (target.head !== record.baseCommit) add('BASE_DRIFT', '目标HEAD已偏离任务冻结基准，必须人工重新评估，未自动合并或覆盖');
       if (target.truncated) add('TARGET_TRUNCATED', '目标状态检查被截断，无法确认完整性');
-      if (target.repositoryId === record.repositoryId) targetChanges = await this.git.changesSince(target.path, record.baseCommit);
+      if (target.repositoryId === record.repositoryId) targetChanges = await this.git.changesSince(target.path, record.baseCommit, { ...targetScope, rejectSensitivePaths: true });
     } catch { add('TARGET_INSPECTION_FAILED', '目标工作区、分支、冻结基准或路径检查失败'); }
     const changes = source?.changes.changes ?? [];
     const incomingPaths = [...new Set(changes.flatMap(change => [change.path, ...(change.previousPath ? [change.previousPath] : [])]))];
@@ -161,11 +163,11 @@ export class TaskWorkspaceManager {
       if (potentialConflictFiles.size) add('POTENTIAL_PATH_CONFLICT', '双方修改存在同文件或文件/目录祖先重叠，仅表示潜在冲突，尚未执行merge验证', [...potentialConflictFiles]);
     }
     if (target && source) {
-      const risks = await this.git.inspectIncomingPaths(target.path, incomingPaths).catch(() => [{ path: '（目标路径）', reason: '目标路径安全检查失败' }]);
+      const risks = await this.git.inspectIncomingPaths(target.path, incomingPaths, targetScope).catch(() => [{ path: '（目标路径）', reason: '目标路径安全检查失败' }]);
       for (const risk of risks) add('TARGET_PATH_RISK', risk.reason, [risk.path]);
-      const after = await this.git.inspectWorkspace(target.path).catch(() => undefined);
+      const after = await this.git.inspectWorkspace(target.path, targetScope).catch(() => undefined);
       const sourceAfter = await this.git.inspectWorkspace(record.path).catch(() => undefined);
-      const finalTargetChanges = targetChanges ? await this.git.changesSince(target.path, record.baseCommit).catch(() => undefined) : undefined;
+      const finalTargetChanges = targetChanges ? await this.git.changesSince(target.path, record.baseCommit, { ...targetScope, rejectSensitivePaths: true }).catch(() => undefined) : undefined;
       if (!after || after.stateHash !== target.stateHash || !sourceAfter || sourceAfter.stateHash !== source.metadata.stateHash
         || (targetChanges && finalTargetChanges?.fingerprint !== targetChanges.fingerprint)) add('WORKSPACE_CHANGED', '预检期间源或目标状态或diff正文发生变化，请重新检查');
     }

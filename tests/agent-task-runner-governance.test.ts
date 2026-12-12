@@ -13,18 +13,18 @@ import type { AgentTask, RuntimeKind, TaskBudgetPolicy, TaskContract } from '../
 
 class FixtureRuntime implements RuntimeAdapter {
   readonly kind = 'codex' as const; readonly version = 'fixture'; readonly capabilitiesVersion = 1;
-  listener?: (event: RuntimeEvent) => void; starts = 0; turns = 0; closed = 0; startFailure?: Error;
+  listener?: (event: RuntimeEvent) => void; starts = 0; turns = 0; closed = 0; startFailure?: Error; cwd?: string;
   onEvent(listener: (event: RuntimeEvent) => void) { this.listener = listener; return () => { this.listener = undefined; }; }
   async checkRuntime() { return { kind: this.kind, available: true, compatible: true, version: this.version, capabilitiesVersion: 1, detail: '临时协议样本' }; }
   async start() { this.starts += 1; if (this.startFailure) throw this.startFailure; }
-  async startSession() { return 'fixture-thread'; }
+  async startSession(cwd: string) { this.cwd = cwd; return 'fixture-thread'; }
   async resumeSession() { return 'fixture-thread'; }
   async sendTurn() { this.turns += 1; }
   async cancelRun() {}
   async close() { this.closed += 1; }
 }
 
-async function fixture(t: TestContext, projectBudgetPolicy?: () => Partial<TaskBudgetPolicy>) {
+async function fixture(t: TestContext, projectBudgetPolicy?: () => Partial<TaskBudgetPolicy>, alternatives = false, prepareWorkspace = false) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'jinggong-runner-governance-')));
   const workspace = path.join(root, 'workspace'); await mkdir(path.join(workspace, 'src'), { recursive: true });
   await writeFile(path.join(workspace, 'src', 'sample.ts'), 'export const value = 42;\n');
@@ -34,8 +34,13 @@ async function fixture(t: TestContext, projectBudgetPolicy?: () => Partial<TaskB
   store.saveProject({ id: projectId, path: workspace, name: '运行器临时样本', branch: 'main' });
   store.saveSession({ id: sessionId, projectId, title: '运行器临时测试', workspacePath: workspace, status: 'idle', createdAt: new Date().toISOString(), model: 'fixture-model', runtimeKind: 'codex' });
   const runtimes: FixtureRuntime[] = []; const runtimeOptions: RuntimeOptions[] = []; const runtimeKinds: RuntimeKind[] = []; let settingsReads = 0;
-  const settings = { redactContent: (value: string) => value, assertCleanText: (_value: string) => undefined, memorySecrets: () => [], profiles: () => { settingsReads += 1; return [{ id: 'fixture-provider', baseUrl: 'https://fixture.invalid', models: ['fixture-model'] }]; }, credential: () => ({ read: () => 'synthetic-fixture-key' }) } as unknown as SettingsService;
-  const runner = new AgentTaskRunner({ store, settings, dataRoot: root, resourcesRoot: root, codexExecutable: process.execPath, jinggongExecutable: process.execPath, claudeExecutable: process.execPath, publish: () => undefined, projectBudgetPolicy, runtimeFactory: (kind, options) => { runtimeKinds.push(kind); runtimeOptions.push(options); const runtime = new FixtureRuntime(); runtimes.push(runtime); return runtime; } });
+  const settings = { redactContent: (value: string) => value, assertCleanText: (_value: string) => undefined, memorySecrets: () => [], profiles: () => { settingsReads += 1; return [{ id: 'fixture-provider', baseUrl: 'https://fixture.invalid', models: ['fixture-model'] }, ...(alternatives ? [{ id: 'review-provider', baseUrl: 'https://review.invalid/v1', models: ['claude-example'] }, { id: 'gemini-provider', baseUrl: 'https://gemini.invalid/v1', models: ['gemini-example'] }] : [])]; }, credential: () => ({ read: () => 'synthetic-fixture-key' }) } as unknown as SettingsService;
+  const runner = new AgentTaskRunner({ store, settings, dataRoot: root, resourcesRoot: root, codexExecutable: process.execPath, jinggongExecutable: process.execPath, claudeExecutable: process.execPath, publish: () => undefined, projectBudgetPolicy, ...(prepareWorkspace ? { prepareTaskWorkspace: async (task: AgentTask) => {
+    const isolated = path.join(root, task.id);
+    await mkdir(isolated);
+    store.bindTaskWorkspace(sessionId, task.id, task.stateVersion ?? 0, isolated, { taskId: task.id, sessionId, projectId, path: isolated });
+    return isolated;
+  } } : {}), runtimeFactory: (kind, options) => { runtimeKinds.push(kind); runtimeOptions.push(options); const runtime = new FixtureRuntime(); runtimes.push(runtime); return runtime; } });
   t.after(async () => { await runner.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const current = (id = 'task-1') => store.listAgentTasks(sessionId).find(task => task.id === id)!;
   const add = (id = 'task-1', overrides: Partial<TaskContract> = {}, legacy = false, parentTaskId?: string, runtimeKind: RuntimeKind = 'codex') => {
@@ -72,6 +77,32 @@ test('Claude 会话可启动受控只读分析子 Agent', async t => {
   assert.equal(typeof f.runtimeOptions[0].toolGateway, 'function');
   f.runtimes[0].listener?.({ type: 'status', threadId: 'fixture-thread', text: 'completed' });
   await until(() => f.current().status === 'COMPLETED');
+});
+
+test('同一父会话并行启动三种 Runtime，子任务只使用契约指定的中转站和模型', async t => {
+  const f = await fixture(t, undefined, true);
+  f.add('codex');
+  f.add('review', { modelPolicy: { kind: 'specified', model: 'claude-example', providerRef: 'review-provider' } }, false, undefined, 'claude_agent_sdk');
+  f.add('gemini', { modelPolicy: { kind: 'specified', model: 'gemini-example', providerRef: 'gemini-provider' } }, false, undefined, 'antigravity_sdk');
+  await f.runner.startForSession(f.sessionId);
+  await until(() => f.runtimes.length === 3 && f.runtimes.every(runtime => runtime.turns === 1));
+  const executed = Object.fromEntries(f.runtimeKinds.map((kind, index) => [kind, [f.runtimeOptions[index].baseUrl, f.runtimeOptions[index].model]]));
+  assert.deepEqual(executed, {
+    codex: ['https://fixture.invalid', 'fixture-model'],
+    claude_agent_sdk: ['https://review.invalid/v1', 'claude-example'],
+    antigravity_sdk: ['https://gemini.invalid/v1', 'gemini-example'],
+  });
+  assert.equal(f.store.getSession(f.sessionId)?.model, 'fixture-model');
+  assert.equal(f.store.getSession(f.sessionId)?.runtimeKind, 'codex');
+  assert.equal(f.current('gemini').status, 'RUNNING');
+  f.runtimes[f.runtimeKinds.indexOf('antigravity_sdk')].listener?.({ type: 'status', threadId: 'fixture-thread', text: 'completed', usage: { inputTokens: 42, outputTokens: 0 } });
+  await until(() => f.current('gemini').status === 'COMPLETED');
+  assert.deepEqual(f.current('gemini').result?.usage, { inputTokens: 42, outputTokens: 0 });
+  const usage = f.store.listUsage();
+  assert.equal(usage.length, 1);
+  assert.equal(usage[0].runtimeKind, 'antigravity_sdk');
+  assert.equal(usage[0].model, 'gemini-example');
+  assert.equal(usage[0].cachedTokens, undefined);
 });
 
 test('旧任务维持可启动流程，工程任务门禁不会全局禁用旧会话', async t => {
@@ -125,6 +156,27 @@ test('开发型任务在受控执行未支持时阻塞，绝不使用父会话�
   f.store.saveAgentTaskContract(task, createTaskContract(task, { acceptanceCriteria: ['只验证开发型门禁，不执行代码修改'] }), 0, 'local-user');
   await f.runner.startForSession(f.sessionId);
   assert.match(f.current().error!, /worktree_execution_not_supported/); assert.equal(f.current().attempt, 0); assert.equal(f.runtimes.length, 0);
+});
+
+test('并行受控写任务使用各自绑定目录，实际写入经过契约和文件网关', async t => {
+  const f = await fixture(t, undefined, false, true);
+  for (const id of ['write-a', 'write-b']) {
+    const task = createAgentTask({ id, sessionId: f.sessionId, projectId: f.projectId, name: id, role: 'developer', description: '写入临时文件', runtimeKind: 'codex', workspaceMode: 'worktree' });
+    f.store.saveAgentTaskContract(task, createTaskContract(task, { allowedPaths: ['src/**'], permissions: ['read_project', 'write_workspace'], allowedTools: ['read_project', 'write_project_file'], acceptanceCriteria: ['检查写入隔离'] }), 0, 'local-user');
+  }
+  await f.runner.startForSession(f.sessionId);
+  await until(() => f.runtimes.length === 2 && f.runtimes.every(runtime => runtime.turns === 1));
+  for (const [index, runtime] of f.runtimes.entries()) {
+    const cwd = runtime.cwd!;
+    const options = f.runtimeOptions[index];
+    assert.notEqual(cwd, f.workspace);
+    const broker = await ProjectReadBroker.create(cwd, { beforeWrite: options.beforeWrite });
+    const args = { path: 'src/result.ts', content: `export const result = ${index};\n` };
+    await options.toolGateway!({ toolName: 'write_project_file', arguments: args, threadId: 'fixture-thread', turnId: 'turn', requestId: 'write' }, () => broker.call('write_project_file', args));
+    assert.equal(await readFile(path.join(cwd, args.path), 'utf8'), args.content);
+  }
+  assert.notEqual(f.runtimes[0].cwd, f.runtimes[1].cwd);
+  await assert.rejects(readFile(path.join(f.workspace, 'src', 'result.ts')), { code: 'ENOENT' });
 });
 
 test('真实 Runtime interrupted 事件使用工程状态 INTERRUPTED 而非失败重试', async t => {

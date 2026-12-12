@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { CONVERSATION_FONT_SIZE, isFontFamily } from '../../../../packages/domain/src/conversation-typography';
 import { MODEL_ROUTE_TASKS } from '../../../../packages/domain/src/model-routing';
+import { RUNTIME_KINDS } from '../../../../packages/domain/src';
 import { normalizeJiraUrl } from '../../../../packages/jira-connector/src';
 export const idSchema = z.string().uuid();
 export const operationManualIdSchema = z.union([idSchema, z.string().regex(/^builtin-operation-manual-[a-z0-9-]+$/)]);
@@ -67,10 +68,10 @@ export const modelRoutingSchema = z.object({
     taskType: z.enum(['simple_question', 'code_change', 'architecture', 'long_context', 'code_review', 'document']),
     providerId: profileIdSchema,
     modelId: modelSchema,
-    runtimeKind: z.enum(['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp'])
+    runtimeKind: z.enum(RUNTIME_KINDS)
   }).strict()).max(MODEL_ROUTE_TASKS.length)
 }).strict().refine(value => new Set(value.rules.map(rule => rule.taskType)).size === value.rules.length, '同一任务类型只能配置一条模型路由');
-export const sessionOptionsSchema = z.object({ providerId: profileIdSchema.optional(), model: modelSchema.optional(), system: systemSchema.optional(), reasoningEffort: reasoningEffortSchema.optional(), runtimeKind: z.enum(['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp']).optional(), delegationMode: z.enum(['native', 'governed', 'off']).optional(), modelRouteTaskType: z.enum(['simple_question', 'code_change', 'architecture', 'long_context', 'code_review', 'document']).optional() }).strict().refine(value => (value.providerId === undefined) === (value.model === undefined) && Object.keys(value).length > 0 && (value.modelRouteTaskType === undefined || (value.providerId !== undefined && value.model !== undefined && value.runtimeKind !== undefined)), '会话配置无效');
+export const sessionOptionsSchema = z.object({ providerId: profileIdSchema.optional(), model: modelSchema.optional(), system: systemSchema.optional(), reasoningEffort: reasoningEffortSchema.optional(), runtimeKind: z.enum(RUNTIME_KINDS).optional(), delegationMode: z.enum(['native', 'governed', 'off']).optional(), modelRouteTaskType: z.enum(['simple_question', 'code_change', 'architecture', 'long_context', 'code_review', 'document']).optional() }).strict().refine(value => (value.providerId === undefined) === (value.model === undefined) && Object.keys(value).length > 0 && (value.modelRouteTaskType === undefined || (value.providerId !== undefined && value.model !== undefined && value.runtimeKind !== undefined)), '会话配置无效');
 const jiraUrlSchema = z.string().trim().min(1).max(2000).transform((value, context) => {
   try { return normalizeJiraUrl(value); }
   catch { context.addIssue({ code: 'custom', message: '请输入有效的 HTTP 或 HTTPS Jira 地址，不能包含账号或密码。' }); return z.NEVER; }
@@ -87,7 +88,7 @@ export const wecomTargetSchema = z.object({
   mentionedUserIds: z.array(z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_.@-]+$/)).max(50).optional(),
   mentionedMobiles: z.array(z.string().trim().regex(/^\+?[0-9]{6,20}$/)).max(50).optional(),
   workspaceIds: z.array(projectIdSchema).max(50).optional(),
-  runtimeKinds: z.array(z.enum(['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp'])).max(4).optional(),
+  runtimeKinds: z.array(z.enum(RUNTIME_KINDS)).max(RUNTIME_KINDS.length).optional(),
   eventPolicy: z.object({ onCompleted: z.boolean(), onFailed: z.boolean(), onError: z.boolean(), onCancelled: z.boolean(), onInterrupted: z.boolean() }).strict(),
 }).strict();
 export const jiraIssueKeySchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,99}-[1-9]\d{0,11}$/);
@@ -101,7 +102,7 @@ export const sessionCreateSchema = z.object({
   jiraIssueKey: jiraIssueKeySchema.optional(),
   jiraProjectKey: jiraProjectScopeSchema,
   baseBranch: z.string().trim().min(1).max(255).optional(),
-  runtimeKind: z.enum(['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp']).default('claude_agent_sdk'),
+  runtimeKind: z.enum(RUNTIME_KINDS).default('claude_agent_sdk'),
   delegationMode: z.enum(['native', 'governed', 'off']).optional(),
   pluginIds: z.array(pluginIdentifierSchema).max(100).optional(),
 }).strict()

@@ -45,7 +45,7 @@ function installFixture() {
     if (!item) throw new Error('未知合成会话');
     return item;
   };
-  const bootstrap = () => ({ projects: copy(projects), sessions: copy(state.sessions), activeSessionIds: state.sessions.filter(item => ['running', 'waiting-approval'].includes(item.status)).map(item => item.id), provider: { baseUrl: provider.baseUrl, model: 'gpt-test', hasKey: true }, runtime: health, runtimes: { codex: health, jinggong: health, claude_agent_sdk: health, grok_build_acp: health }, dataDirectory: 'C:/synthetic-data', gitVersion: 'synthetic', settings: copy(settings), layout: { leftVisible: true, rightVisible: false, bottomVisible: false, leftWidth: 220, rightWidth: 420, bottomHeight: 180 }, closeToTray: false });
+  const bootstrap = () => ({ projects: copy(projects), sessions: copy(state.sessions), activeSessionIds: state.sessions.filter(item => ['running', 'waiting-approval'].includes(item.status)).map(item => item.id), provider: { baseUrl: provider.baseUrl, model: 'gpt-test', hasKey: true }, runtime: health, runtimes: { codex: health, jinggong: health, claude_agent_sdk: health }, dataDirectory: 'C:/synthetic-data', gitVersion: 'synthetic', settings: copy(settings), layout: { leftVisible: true, rightVisible: false, bottomVisible: false, leftWidth: 220, rightWidth: 420, bottomHeight: 180 }, closeToTray: false });
   window.jinggong = {
     bootstrap: async () => { state.calls.push({ action: 'bootstrap' }); return bootstrap(); },
     getSettings: async () => copy(settings),

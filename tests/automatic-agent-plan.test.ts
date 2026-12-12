@@ -32,11 +32,10 @@ test('用户明确需要子 Agent 时允许一个专门工作面', () => {
   assert.equal(plans[0].name, '需求拆分分析');
 });
 
-test('子 Agent 启动不要求 Codex/Jinggong/Claude 预认证，Grok Runtime 保持不可用', () => {
+test('子 Agent 启动不要求 Codex/Jinggong/Claude 预认证，不支持的 Runtime 不可用', () => {
   for (const kind of ['codex', 'jinggong', 'claude_agent_sdk'] as const) {
     const result = automaticAgentTaskAvailability(kind);
     assert.equal(result.available, true);
     assert.match(result.reason!, /无需.*预认证/);
   }
-  assert.equal(automaticAgentTaskAvailability('grok_build_acp').available, false);
 });

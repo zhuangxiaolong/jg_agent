@@ -4,13 +4,12 @@ import { Worker } from 'node:worker_threads';
 import type { RuntimeHealth, RuntimeKind } from '../../../../packages/domain/src';
 import type { RuntimeManifest, RuntimePrewarmRequest, RuntimePrewarmResponse } from './runtime-prewarm-protocol';
 
-const kinds: RuntimeKind[] = ['codex', 'claude_agent_sdk'];
+const kinds: RuntimeKind[] = ['codex', 'claude_agent_sdk', 'antigravity_sdk'];
 interface Pending { worker: Worker; resolve(value: unknown): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }
 interface Options {
   workerFile: string;
   resourcesRoot: string;
   dataRoot: string;
-  grokRuntime(): { executablePath?: string; proxyUrl?: string };
   isBusy(): boolean;
   publish(health: RuntimeHealth & { kind: RuntimeKind }): void;
   initialDelayMs?: number;
@@ -40,8 +39,7 @@ export class RuntimePrewarmService {
   constructor(private readonly options: Options) {}
 
   private configuration(kind: RuntimeKind) {
-    const grok = kind === 'grok_build_acp' ? this.options.grokRuntime() : {};
-    return { resourcesRoot: this.options.resourcesRoot, dataRoot: this.options.dataRoot, kind, grokExecutablePath: grok.executablePath, proxyUrl: grok.proxyUrl };
+    return { resourcesRoot: this.options.resourcesRoot, dataRoot: this.options.dataRoot, kind };
   }
 
   snapshot(kind: RuntimeKind): RuntimeHealth {

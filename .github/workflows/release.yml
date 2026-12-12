@@ -42,10 +42,16 @@ jobs:
         run: npm ci
       - name: 准备 Electron 运行时
         run: node node_modules/electron/install.js
+      - name: 配置 Antigravity 打包工具
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.13'
       - name: 构建应用资源
         run: npm run build
       - name: 准备运行时资源
         run: node scripts/stage-runtime.mjs
+      - name: 验证内置 Antigravity SDK
+        run: npm run test:runtime:antigravity
       - name: 构建 Windows 安装包
         run: node scripts/release-win.mjs
         env:

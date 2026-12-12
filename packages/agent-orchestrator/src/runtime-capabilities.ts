@@ -1,4 +1,5 @@
 import type { RuntimeCapabilityCertification, RuntimeKind } from '../../domain/src';
+import { isAntigravityRuntime } from '../../domain/src/runtime-compatibility';
 
 export type RuntimeCapabilityName = 'native_subagents' | 'independent_agent_context' | 'pause_resume' | 'session_recovery' | 'token_usage' | 'cost_usage' | 'tool_permission_interception' | 'worktree_support' | 'event_stream' | 'structured_result' | 'model_request_interception';
 export interface RuntimeGovernanceCapability { readonly supported: boolean | 'partial'; readonly enforcementLayer: 'platform' | 'runtime' | 'adapter' | 'none'; readonly notes: string }
@@ -22,26 +23,55 @@ export function certifiedControlledAnalysisCapabilities(certifications: readonly
 
 /** 依据当前适配器已接入的协议声明能力，不把上游产品能力当成本平台能力。 */
 export function runtimeCapabilityMatrix(kind: RuntimeKind, executionMode: 'native' | 'controlled_analysis' = 'native'): RuntimeGovernanceCapabilities {
-  if (!['codex', 'jinggong', 'claude_agent_sdk', 'grok_build_acp'].includes(kind)) throw new GovernanceError('unsupported_runtime');
+  if (kind === 'antigravity_cli') {
+    return Object.freeze({
+      native_subagents: capability(false, 'none', 'Headless CLI 的子 Agent 未接入精工任务图。'),
+      independent_agent_context: capability(true, 'adapter', '精工为每个 CLI 会话使用独立目录和会话映射。'),
+      pause_resume: capability(false, 'none', '支持取消，尚不支持暂停运行中的 turn。'),
+      session_recovery: capability('partial', 'adapter', '映射 CLI conversation ID，不能恢复在途工具调用。'),
+      token_usage: capability('partial', 'adapter', '归一化 CLI 返回的 Token 用量，缺失值保留未知。'),
+      cost_usage: capability(false, 'none', '中转站实际费用未知。'),
+      tool_permission_interception: capability(false, 'none', '使用 CLI 自身 Gemini settings deny 策略，未接精工原生工具审批桥接。'),
+      worktree_support: capability(false, 'none', 'CLI Headless 会话不声明隔离写入与合并能力。'),
+      event_stream: capability(true, 'adapter', '解析官方 stream-json 事件并映射精工消息。'),
+      structured_result: capability('partial', 'adapter', '映射 CLI 终态和 Token 用量。'),
+      model_request_interception: capability(false, 'none', 'CLI 内部模型调用不暴露给精工预算网关。'),
+    });
+  }
+  if (isAntigravityRuntime(kind)) {
+    return Object.freeze({
+      native_subagents: capability(false, 'none', 'Antigravity 原生子 Agent 已关闭。'),
+      independent_agent_context: capability(true, 'adapter', '每个精工会话使用独立的 Antigravity 会话绑定。'),
+      pause_resume: capability(false, 'none', '可取消任务，未完成工具不会自动重放。'),
+      session_recovery: capability('partial', 'adapter', '恢复已持久化的对话上下文。'),
+      token_usage: capability('partial', 'adapter', '归一化 Runtime 返回的用量，缺失字段保留未知。'),
+      cost_usage: capability(false, 'none', '中转站实际费用未知。'),
+      tool_permission_interception: capability(true, 'platform', '只注册精工平台工具，写入和浏览器操作逐次审批。'),
+      worktree_support: capability(true, 'platform', '通过平台绑定隔离工作区。'),
+      event_stream: capability(true, 'adapter', '结构化事件映射为精工会话事件。'),
+      structured_result: capability('partial', 'adapter', '适配器封装终态和用量。'),
+      model_request_interception: capability(false, 'none', '模型请求由 Runtime 内部执行。'),
+    });
+  }
+  if (!['codex', 'jinggong', 'claude_agent_sdk'].includes(kind)) throw new GovernanceError('unsupported_runtime');
   const claude = kind === 'claude_agent_sdk';
-  const grok = kind === 'grok_build_acp';
-  const controlled = executionMode === 'controlled_analysis' && !claude && !grok;
+  const controlled = executionMode === 'controlled_analysis' && !claude;
   // 受控分析适配器已经接入，但当前版本没有可复现的 Runtime 兼容性实测证据。
   // 能力声明必须以已验证的治理边界为准，不能因为适配器存在就放行严格任务。
   const controlledGovernanceValidated = false;
   const strictControlled = controlled && controlledGovernanceValidated;
   return Object.freeze({
-    native_subagents: capability(false, 'none', grok ? 'Grok Build ACP 未接入原生子代理；平台不会为 Grok 自动创建子 Agent。' : '当前未接入 Runtime 原生子代理；Codex/jinggong 原生多代理功能已关闭。'),
+    native_subagents: capability(false, 'none', '当前未接入 Runtime 原生子代理；Codex/jinggong 原生多代理功能已关闭。'),
     independent_agent_context: capability(true, 'platform', '平台为每个任务创建独立 Runtime 会话，上下文由平台编排。'),
     pause_resume: capability(false, 'none', '当前只有取消/中断；不支持保存执行栈后继续，不会自动重放工具调用。'),
-    session_recovery: capability(controlled || grok ? false : 'partial', 'adapter', grok ? 'Grok ACP 仅恢复受管 session 绑定，不恢复在途工具执行。' : controlled ? '受控分析请求循环不恢复在途请求；中断后保留审计，由平台决定是否重试。' : claude ? '依赖已持久化 native session ID 及 SDK resume；不恢复在途工具执行。' : '支持 thread/resume 恢复会话上下文；不恢复在途工具执行。'),
+    session_recovery: capability(controlled ? false : 'partial', 'adapter', controlled ? '受控分析请求循环不恢复在途请求；中断后保留审计，由平台决定是否重试。' : claude ? '依赖已持久化 native session ID 及 SDK resume；不恢复在途工具执行。' : '支持 thread/resume 恢复会话上下文；不恢复在途工具执行。'),
     token_usage: capability(false, 'none', '当前适配器未归一化并持久化权威 token usage；缺失值保持 unknown。'),
     cost_usage: capability(false, 'none', '当前未采集可审计实际费用；不依据 token 或固定单价伪造费用。'),
-    tool_permission_interception: capability(grok ? false : controlled ? strictControlled : 'partial', grok ? 'none' : 'platform', grok ? 'Grok 完整访问模式直接执行文件和命令，不逐次审批，也不限制工作区外路径；遵循当前系统用户权限。' : controlled && !strictControlled ? '受控分析适配器虽已接入，但尚无兼容性实测证据，暂不能宣称完整工具权限拦截；自动子 Agent 继续阻塞。' : controlled ? '受控分析仅暴露项目与字典只读工具，全部经契约网关，不提供原生命令、写入、插件或外部工具。' : claude ? 'SDK 普通会话默认完整文件读写与命令访问，按当前系统用户权限直接执行；平台工具网关不覆盖全部原生工具。' : 'Codex/精工普通会话默认完整文件读写与命令访问，不逐次审批；平台动态工具网关及请求归属校验不构成工作区外访问限制。'),
+    tool_permission_interception: capability(controlled ? strictControlled : 'partial', 'platform', controlled && !strictControlled ? '受控分析适配器虽已接入，但尚无兼容性实测证据，暂不能宣称完整工具权限拦截；自动子 Agent 继续阻塞。' : controlled ? '受控分析仅暴露项目与字典只读工具，全部经契约网关，不提供原生命令、写入、插件或外部工具。' : claude ? 'SDK 普通会话默认完整文件读写与命令访问，按当前系统用户权限直接执行；平台工具网关不覆盖全部原生工具。' : 'Codex/精工普通会话默认完整文件读写与命令访问，不逐次审批；平台动态工具网关及请求归属校验不构成工作区外访问限制。'),
     worktree_support: capability(true, 'platform', '隔离 Git worktree 由平台创建和绑定；不是 Runtime 原生隔离声明。'),
     event_stream: capability(true, 'adapter', '适配器提供消息、工具摘要和终态事件；摘要不是权威工具调用计数。'),
     structured_result: capability('partial', 'adapter', '目前仅有终态及平台结果封装，不保证模型输出符合业务结构化 Schema。'),
-    model_request_interception: capability(strictControlled, strictControlled ? 'platform' : 'none', grok ? '平台不能拦截 Grok ACP 内部每个模型请求；文本/Agent 兼容性必须按中转站、模型和 backend 实测。' : controlled && !strictControlled ? '受控分析适配器虽已接入，但尚无兼容性实测证据，暂不能宣称模型请求限额；自动子 Agent 继续阻塞。' : controlled ? '受控分析的每次 HTTP 请求前由平台预留请求预算，适配器不自动重试，超限不发送。' : '平台可统计启动的 turn，不能拦截 Runtime 内部每个模型请求或内部重试。'),
+    model_request_interception: capability(strictControlled, strictControlled ? 'platform' : 'none', controlled && !strictControlled ? '受控分析适配器虽已接入，但尚无兼容性实测证据，暂不能宣称模型请求限额；自动子 Agent 继续阻塞。' : controlled ? '受控分析的每次 HTTP 请求前由平台预留请求预算，适配器不自动重试，超限不发送。' : '平台可统计启动的 turn，不能拦截 Runtime 内部每个模型请求或内部重试。'),
   });
 }
 
@@ -57,6 +87,7 @@ export class GovernanceError extends Error {
 
 /** Codex 与 Jinggong 子 Agent 不要求 Runtime/模型预认证，任务执行仍受契约网关与预算约束。 */
 export function automaticAgentTaskAvailability(kind: RuntimeKind): { available: boolean; reason?: string } {
-  if (kind === 'grok_build_acp') return { available: false, reason: 'Grok Build ACP 暂不支持平台受控子 Agent；请在主会话中执行任务。' };
+  if (kind === 'antigravity_cli') return { available: false, reason: 'Antigravity CLI 已停用。' };
+  if (isAntigravityRuntime(kind)) return { available: false, reason: 'Antigravity 实验 Runtime 已开放独立会话。平台子 Agent 当前使用已支持的 Runtime。' };
   return { available: true, reason: '子 Agent 启动无需 Runtime、Provider 或 Model 预认证，执行时仍按任务契约和预算检查。' };
 }

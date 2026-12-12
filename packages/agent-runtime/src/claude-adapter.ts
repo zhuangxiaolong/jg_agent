@@ -168,6 +168,7 @@ export function buildClaudeEnvironment(apiKey?: string, overrides: Record<string
   const environment: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(process.env)) if (allow.test(key) && value !== undefined) environment[key] = value;
   Object.assign(environment, overrides);
+  environment.CLAUDE_CODE_MAX_RETRIES = '10';
   if (apiKey) environment.ANTHROPIC_API_KEY = apiKey;
   environment.CLAUDE_AGENT_SDK_CLIENT_APP = 'jinggong-agent';
   return environment;
@@ -222,6 +223,8 @@ function brokerInputShape(schema: { properties: Record<string, unknown>; require
       if (property.minimum !== undefined) number = number.min(property.minimum);
       if (property.maximum !== undefined) number = number.max(property.maximum);
       value = number;
+    } else if (property.type === 'boolean') {
+      value = z.boolean();
     } else throw new Error('Claude 受控工具包含未支持的参数类型');
     shape[name] = schema.required?.includes(name) ? value : value.optional();
   }

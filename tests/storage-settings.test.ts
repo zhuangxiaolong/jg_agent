@@ -24,6 +24,73 @@ test('模型路由策略通过现有设置表持久化，无需数据库迁移',
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test('v30 遗留 Grok Runtime 数据升级到 Codex 并清理旧表', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jinggong-remove-grok-runtime-'));
+  const filename = join(root, 'agent.db');
+  let store: LocalStore | undefined;
+  try {
+    const sql = await initSqlJs();
+    store = await LocalStore.open(filename);
+    const project = { id: 'legacy-project', name: '旧项目', path: root, branch: 'main' };
+    const session: Session = {
+      id: 'legacy-grok-session', projectId: project.id, title: '旧 Grok 会话', workspacePath: root,
+      branch: 'agent/legacy-grok-session', status: 'completed', createdAt: '2026-12-01T00:00:00Z',
+      model: 'grok-4', runtimeKind: 'codex',
+    };
+    store.saveProject(project);
+    store.saveSession(session);
+    store.close(); store = undefined;
+
+    const legacy = new sql.Database(await readFile(filename));
+    const legacySession = { ...session, runtimeKind: 'grok_build_acp', grokBinding: { providerId: 'old-provider', model: 'grok-4' } };
+    legacy.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(legacySession), session.id]);
+    const settings = [
+      ['runtime-kind', { kind: 'grok_build_acp' }],
+      ['delivery-schedules', [
+        { id: 'grok-schedule', runtimeKind: 'grok_build_acp', model: 'grok-4' },
+        { id: 'codex-schedule', runtimeKind: 'codex', model: 'gpt-5' },
+      ]],
+      ['model-routing', { rules: [
+        { taskType: 'code_change', runtimeKind: 'grok_build_acp', providerId: 'old-provider', modelId: 'grok-4' },
+        { taskType: 'code_review', runtimeKind: 'codex', providerId: 'new-provider', modelId: 'gpt-5' },
+      ] }],
+      ['grok-runtime', { providerId: 'old-provider' }],
+    ] as const;
+    for (const [key, value] of settings) {
+      legacy.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)]);
+    }
+    legacy.run('CREATE TABLE grok_provider_profiles(id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    legacy.run('CREATE TABLE grok_model_profiles(id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    legacy.run('INSERT INTO grok_provider_profiles VALUES (?, ?)', ['old-provider', '{}']);
+    legacy.run('INSERT INTO grok_model_profiles VALUES (?, ?)', ['old-model', '{}']);
+    legacy.run('PRAGMA user_version = 30');
+    await writeFile(filename, legacy.export());
+    legacy.close();
+
+    store = await LocalStore.open(filename);
+    assert.equal(store.getSession(session.id)?.runtimeKind, 'codex');
+    assert.equal(Object.hasOwn(store.getSession(session.id)!, 'grokBinding'), false);
+    const upgraded = new sql.Database(await readFile(filename));
+    const settingValue = (key: string) => {
+      const rows = upgraded.exec('SELECT value FROM settings WHERE key = ?', [key]);
+      return rows.length ? JSON.parse(String(rows[0].values[0][0])) : undefined;
+    };
+    assert.deepEqual(settingValue('runtime-kind'), { kind: 'codex' });
+    assert.deepEqual(settingValue('delivery-schedules'), [
+      { id: 'grok-schedule', runtimeKind: 'codex', model: 'grok-4' },
+      { id: 'codex-schedule', runtimeKind: 'codex', model: 'gpt-5' },
+    ]);
+    assert.deepEqual(settingValue('model-routing'), { rules: [
+      { taskType: 'code_change', runtimeKind: 'codex', providerId: 'old-provider', modelId: 'grok-4' },
+      { taskType: 'code_review', runtimeKind: 'codex', providerId: 'new-provider', modelId: 'gpt-5' },
+    ] });
+    assert.equal(settingValue('grok-runtime'), undefined);
+    assert.deepEqual(upgraded.exec("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('grok_provider_profiles', 'grok_model_profiles')"), []);
+    assert.equal(upgraded.exec('PRAGMA user_version')[0].values[0][0], 31);
+    upgraded.close();
+  } finally { store?.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test('v1 数据库真实升级到当前 schema，保留项目/会话/事件，迁移旧 Provider 且不重复', async () => {
   const root = await mkdtemp(join(tmpdir(), 'jinggong-migration-'));
   const filename = join(root, 'old.db');
@@ -60,7 +127,7 @@ test('v1 数据库真实升级到当前 schema，保留项目/会话/事件，�
     for (const invalid of [-1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => store!.saveSession({ ...store!.getSession(session.id)!, runtimeExecutionRulesVersion: invalid }), /执行指引版本无效/);
     assert.equal(store.getSession(session.id)?.runtimeExecutionRulesVersion, 1);
     const upgraded = new sql.Database(await readFile(filename));
-    assert.equal(upgraded.exec('PRAGMA user_version')[0].values[0][0], 29); upgraded.close();
+    assert.equal(upgraded.exec('PRAGMA user_version')[0].values[0][0], 31); upgraded.close();
     store.deleteModelProvider(LEGACY_PROVIDER_ID); store.close(); store = await LocalStore.open(filename);
     assert.deepEqual(store.listProviders(), [], '删除旧 Provider 后不会在重启时被旧配置复活');
   } finally { store?.close(); await rm(root, { recursive: true, force: true }); }
@@ -150,7 +217,7 @@ test('v4 升级到 v5 后可持久化无项目会话与事件，外键保持完�
     store.close(); store = undefined;
 
     const upgraded = new sql.Database(await readFile(filename));
-    assert.equal(upgraded.exec('PRAGMA user_version')[0].values[0][0], 29);
+    assert.equal(upgraded.exec('PRAGMA user_version')[0].values[0][0], 31);
     assert.deepEqual(upgraded.exec('PRAGMA foreign_key_check'), []);
     const nullProject = upgraded.exec('SELECT project_id FROM sessions WHERE id = \'standalone-session\'');
     assert.equal(nullProject[0].values[0][0], null);
@@ -235,7 +302,7 @@ test('Jira旧配置不补写默认，新项目及日期字段真实重开保留�
     assert.deepEqual(store.getJira(), configured);
     assert.equal((await readFile(filename)).includes(Buffer.from(secret)), false);
     const sql = await initSqlJs(); const db = new sql.Database(await readFile(filename));
-    assert.equal(db.exec('PRAGMA user_version')[0].values[0][0], 29); db.close();
+    assert.equal(db.exec('PRAGMA user_version')[0].values[0][0], 31); db.close();
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
 });
 

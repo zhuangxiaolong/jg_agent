@@ -1,6 +1,7 @@
 import './jira-password.css';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import { CONVERSATION_FONT_SIZE, type SystemFont } from '../../../../packages/domain/src/conversation-typography';
+import { isAntigravityRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import type { CompletionSound, DesktopApi, JiraConnectionResult, ManagedDocument, Memory, MemoryCategory, MemoryStatus, Preferences, ProductSystem, Project, ProviderModel, ProviderProfile, RuntimeHealth, RuntimeKind, Session, SettingsSnapshot, UpdateStatus, UserProfile, WorkMode } from '../../../../packages/domain/src';
 import { Icon } from './ui';
 import { DictionaryPreview } from './DictionaryPreview';
@@ -80,7 +81,7 @@ export function SettingsPanel({ settings, sessions, projects, currentProjectId, 
         {tab === 'about' && <About version={snapshot.appVersion} />}
         {tab === 'jira' && <Jira snapshot={snapshot} pending={pending} act={act} api={api} />}
         {tab === 'runtime' && <label className="settings-form">交付验证有效期 <select aria-label="交付验证有效期" disabled={pending} value={snapshot.preferences.verificationMaxAgeHours ?? 24} onChange={event => { const verificationMaxAgeHours = Number(event.target.value); void act(() => api.savePreferences({ ...snapshot.preferences, verificationMaxAgeHours }), '交付验证有效期已保存。'); }}>{[1, 6, 12, 24, 48, 72, 168, 720].map(hours => <option key={hours} value={hours}>{hours} 小时</option>)}</select></label>}
-        {tab === 'runtime' && <RuntimeSettings access={snapshot.runtimeAccess ?? 'full'} pending={pending} api={api} act={act} onRuntimeChecked={onRuntimeChecked} />}
+        {tab === 'runtime' && <RuntimeSettings access={snapshot.runtimeAccess ?? 'full'} antigravity={snapshot.antigravity} pending={pending} api={api} act={act} onRuntimeChecked={onRuntimeChecked} />}
         {tab === 'plugins' && (api.pluginManager ? <PluginManagerPanel api={api.pluginManager} projects={projects} /> : <p className="settings-empty">插件管理能力当前不可用，请重启应用后重试。</p>)}
          {tab === 'sessions' && <SessionDataSettings sessions={sessions} projects={projects} currentProjectId={currentProjectId} onImportCompleted={onImportCompleted} pending={pending} act={act} api={api} />}
         {tab === 'wecom' && <WeComSettings snapshot={snapshot} pending={pending} act={act} api={api} />}
@@ -111,9 +112,10 @@ function About({ version }: { version: string }) {
 const runtimeOptions: { kind: RuntimeKind; name: string; description: string; positioning: string }[] = [
   { kind: 'codex', name: 'Codex Runtime', description: '兼容现有 Codex App Server 会话，可在会话中选择。', positioning: 'Codex 会话兼容与通用代码任务。' },
   { kind: 'claude_agent_sdk', name: 'Claude Agent SDK Runtime', description: '通过官方 Claude Agent SDK 运行，使用模型中转站中的地址、模型和凭据。', positioning: 'Claude Agent SDK 能力与 Anthropic-compatible 模型服务。' },
+  { kind: 'antigravity_sdk', name: 'Antigravity SDK', description: '安装包内置。选择 Gemini 模型时自动匹配，使用支持 Gemini 原生 API 的中转站。', positioning: 'Gemini Agent、受控工作区工具、逐次写入审批。' },
 ];
 
-function RuntimeSettings({ api, pending, act, access, onRuntimeChecked }: Operations & { access: NonNullable<SettingsSnapshot['runtimeAccess']>; onRuntimeChecked?: (kind: RuntimeKind, health: RuntimeHealth) => void }) {
+function RuntimeSettings({ api, pending, act, access, antigravity, onRuntimeChecked }: Operations & { access: NonNullable<SettingsSnapshot['runtimeAccess']>; antigravity?: SettingsSnapshot['antigravity']; onRuntimeChecked?: (kind: RuntimeKind, health: RuntimeHealth) => void }) {
   const [health, setHealth] = useState<Partial<Record<RuntimeKind, RuntimeHealth>>>({});
   const [checking, setChecking] = useState<RuntimeKind | ''>('');
 
@@ -163,14 +165,21 @@ function RuntimeSettings({ api, pending, act, access, onRuntimeChecked }: Operat
         <button key={mode} type="button" className={access === mode ? 'selected' : ''} aria-pressed={access === mode} disabled={pending}
           onClick={() => act(() => api.setRuntimeAccess(mode), '已保存所有会话的执行权限。')}>{label}{access === mode && <Icon name="check" />}</button>)}
     </div>
-    <p className="section-description">设置适用于本机所有会话，从下一轮任务起生效。选择完全访问后，运行时按免确认模式执行。若命令需要人工授权，请切换到按需确认后重试。</p>
+    <p className="section-description">Codex 和 Claude 的会话权限从下一轮任务起生效。Antigravity SDK 的工作区写入逐次确认。</p>
     <div className="section-heading"><div><h3>Runtime 组件状态</h3><p>Runtime 按会话独立选择。请在输入区模型旁或新建会话窗口选择运行时。</p></div></div>
     <div className="runtime-options">
       {runtimeOptions.map(option => {
+        const kind = option.kind;
+        const experimental = isAntigravityRuntime(kind);
+        const flags = antigravity ?? { antigravity_sdk: true };
         const current = health[option.kind];
         return <div className="runtime-choice" key={option.kind}>
           <span className="runtime-choice-body"><strong>{option.name}</strong><small>{option.description}</small><small className="runtime-position">定位：{option.positioning}</small><span className={`runtime-health ${current?.compatible ? 'ready' : 'unready'}`}><span className="status-dot" />{healthText(current)}</span>{current?.upstreamCommit && <small className="runtime-provenance">上游 commit：{current.upstreamCommit}</small>}</span>
           <button type="button" className="icon-button runtime-check" aria-label={`检查 ${option.name}`} title={`检查 ${option.name}`} disabled={pending || checking === option.kind} onClick={event => { event.preventDefault(); void check(option.kind); }}><Icon name="refresh" /></button>
+          {experimental && api.saveAntigravitySettings && <label className="checkbox-row"><input type="checkbox" checked={Boolean(flags[kind])} aria-label={`启用 ${option.name}`} disabled={pending} onChange={event => {
+            const enabled = event.target.checked;
+            void act(() => api.saveAntigravitySettings!({ ...flags, [kind]: enabled }), enabled ? '实验 Runtime 已启用。' : '实验 Runtime 已停用。').then(saved => { if (saved) void check(kind); });
+          }} />启用</label>}
         </div>;
       })}
     </div>
@@ -205,7 +214,7 @@ function WeComSettings({ snapshot, api, act, pending }: Operations & { snapshot:
       <label htmlFor="wecom-webhook">群机器人 Webhook{current?.hasCredential && <span className="saved-secret"><Icon name="check" />已安全保存</span>}</label><input id="wecom-webhook" type="password" autoComplete="new-password" value={webhookUrl} onChange={event => setWebhookUrl(event.target.value)} disabled={pending} required={!current?.hasCredential} placeholder={current?.hasCredential ? '留空保留，输入新 Webhook 以替换' : 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…'} />
       <label className="checkbox-row"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} disabled={pending} />启用该通知目标</label>
       {purpose === 'team_group' && <><label htmlFor="wecom-users">@成员 UserID（每行或逗号分隔）</label><textarea id="wecom-users" rows={3} value={users} onChange={event => setUsers(event.target.value)} disabled={pending} placeholder="企业微信内部 UserID" /><label htmlFor="wecom-mobiles">@成员手机号（可选）</label><textarea id="wecom-mobiles" rows={2} value={mobiles} onChange={event => setMobiles(event.target.value)} disabled={pending} placeholder="仅填写用户主动提供且属于目标群的手机号" /></>}
-      <fieldset className="settings-form"><legend>适用 Runtime（全不选表示全部）</legend>{([['codex', 'Codex'], ['claude_agent_sdk', 'Claude Agent SDK']] as const).map(([kind, label]) => <label className="checkbox-row" key={kind}><input type="checkbox" checked={runtimeKinds.includes(kind)} onChange={event => setRuntimeKinds(values => event.target.checked ? [...values, kind] : values.filter(value => value !== kind))} disabled={pending} />{label}</label>)}</fieldset>
+      <fieldset className="settings-form"><legend>适用 Runtime（全不选表示全部）</legend>{runtimeOptions.map(({ kind, name }) => <label className="checkbox-row" key={kind}><input type="checkbox" checked={runtimeKinds.includes(kind)} onChange={event => setRuntimeKinds(values => event.target.checked ? [...values, kind] : values.filter(value => value !== kind))} disabled={pending} />{name}</label>)}</fieldset>
       <fieldset className="settings-form"><legend>默认通知事件</legend>{([['onCompleted', '会话完成'], ['onFailed', '会话失败'], ['onError', '会话异常'], ['onInterrupted', '会话中断'], ['onCancelled', '用户取消']] as const).map(([key, label]) => <label className="checkbox-row" key={key}><input type="checkbox" checked={policy[key]} onChange={event => setPolicy(value => ({ ...value, [key]: event.target.checked }))} disabled={pending} />{label}</label>)}</fieldset>
       <div className="settings-actions">{current && <><button className="secondary-button" type="button" disabled={pending || !current.enabled || !current.hasCredential} onClick={() => void act(async () => { const result = await api.testWeComTarget(current.id); if (result.status !== 'sent') throw new Error(result.errorSummary || '测试消息未发送成功'); }, '测试消息已发送；请确认目标群实际收到。')}>发送测试</button><button className="danger-button" type="button" disabled={pending} onClick={async () => { if (await act(() => api.deleteWeComTarget(current.id), '目标与本机 Webhook 凭据已删除。')) setSelectedId(''); }}>删除目标</button></>}<button className="primary-button" type="submit" disabled={pending || !name.trim()}>{pending ? '正在保存…' : '保存目标'}<Icon name="check" /></button></div>
     </form>

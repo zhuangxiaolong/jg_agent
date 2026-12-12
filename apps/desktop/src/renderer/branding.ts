@@ -9,7 +9,7 @@ export function sessionDisplayName(session: Pick<Session, 'title' | 'alias' | 'j
 
 /** 对话名称跟随当前会话选择，不推断历史消息使用的 Runtime。 */
 export function runtimeAssistantName(kind: RuntimeKind = 'codex'): string {
-  const names: Record<RuntimeKind, string> = { codex: 'codex', claude_agent_sdk: 'claude', grok_build_acp: 'grok', jinggong: 'jinggong' };
+  const names: Record<RuntimeKind, string> = { codex: 'codex', claude_agent_sdk: 'claude', jinggong: 'jinggong', antigravity_sdk: 'Antigravity SDK', antigravity_cli: 'Antigravity CLI' };
   return names[kind];
 }
 

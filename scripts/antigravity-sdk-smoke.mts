@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import os from 'node:os';
+import path from 'node:path';
+import { AntigravityRuntimeAdapter } from '../packages/agent-runtime/src/antigravity-adapter';
+import type { RuntimeEvent } from '../packages/agent-runtime/src';
+
+// 运行随包的真实 Python、SDK 和 localharness。仅 Gemini HTTP 服务是本地测试替身。
+const root = path.resolve(process.env.JINGGONG_TEST_SDK_ROOT ?? 'apps/desktop/resources/runtime/antigravity_sdk');
+const directory = await mkdtemp(path.join(os.tmpdir(), 'jinggong-antigravity-test-'));
+const workspace = path.join(directory, 'workspace');
+await mkdir(workspace);
+await writeFile(path.join(workspace, 'README.md'), 'workspace-marker');
+const imagePath = path.join(workspace, 'fixture.png');
+await writeFile(imagePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aS1sAAAAASUVORK5CYII=', 'base64'));
+const requests: Array<{ url: string; key?: string; body: any }> = [];
+let idleTimeoutRetryAttempts = 0;
+const server = createServer(async (request, response) => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(Buffer.from(chunk));
+  const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+  requests.push({ url: request.url ?? '', key: request.headers.authorization, body });
+  const content = JSON.stringify(body.contents ?? []);
+  if (content.includes('等待取消')) return;
+  if (content.includes('连接故障')) {
+    response.writeHead(404, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ error: { code: 404, status: 'NOT_FOUND', message: 'fixture model missing' } }));
+    return;
+  }
+  const lastContent = body.contents?.at(-1);
+  const last = lastContent?.parts?.map((part: { text?: string }) => part.text ?? '').join('\n') ?? '';
+  if (last.includes('上游空闲超时后恢复')) {
+    idleTimeoutRetryAttempts += 1;
+    if (idleTimeoutRetryAttempts === 1) {
+      response.writeHead(504, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: { code: 504, status: 'DEADLINE_EXCEEDED', message: '上游流式响应空闲超时（2m0s）' } }));
+      return;
+    }
+  }
+  if (process.env.JINGGONG_TEST_SDK_TRACE) console.log(JSON.stringify({ url: request.url, lastContent }));
+  const listing = lastContent?.parts?.find((part: { functionResponse?: { name?: string } }) => part.functionResponse?.name === 'list_project_files');
+  const functionCall = last.includes('读一下这个项目')
+    ? { name: 'list_project_files', args: { path: '.' } }
+    : listing && JSON.stringify(listing).includes('README.md')
+    ? { name: 'read_project_file', args: { path: 'README.md' } }
+    : last.includes('写项目')
+    ? { name: 'write_project_file', args: { path: 'new.md', content: 'approved' } }
+    : undefined;
+  const text = lastContent?.parts?.some((part: { functionResponse?: unknown }) => part.functionResponse) && JSON.stringify(lastContent).includes('workspace-marker') ? 'read-confirmed' : last.includes('恢复会话') ? 'resume-confirmed' : 'hello-from-sdk';
+  const part = functionCall ? { functionCall } : { text };
+  const event = { candidates: [{ index: 0, content: { role: 'model', parts: [part] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 13, candidatesTokenCount: 4, totalTokenCount: 17 } };
+  response.writeHead(200, { 'content-type': 'text/event-stream' });
+  response.end(`: keepalive\n\ndata: ${JSON.stringify(event)}\n\n`);
+});
+server.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const port = (server.address() as { port: number }).port;
+const events: RuntimeEvent[] = [];
+let nativeId: string | undefined;
+let approve = false;
+const options = {
+  executable: path.join(root, 'python', 'python.exe'), sidecar: path.resolve('runtime/antigravity/sidecar.py'),
+  home: path.join(directory, 'runtime'), baseUrl: `http://127.0.0.1:${port}`, model: 'gemini-4-argon', apiKey: 'test-antigravity-key',
+  beforeWrite: async () => {}, onNativeSessionId: (_threadId: string, id: string) => { nativeId = id; }, timeoutMs: 20000,
+};
+const adapters: AntigravityRuntimeAdapter[] = [];
+const makeAdapter = () => {
+  const adapter = new AntigravityRuntimeAdapter(options);
+  adapters.push(adapter);
+  adapter.onEvent(event => {
+    events.push(event);
+    if (event.approval?.state === 'pending') void adapter.respondApproval(event.approval.requestId, approve ? 'allow_once' : 'reject_once');
+  });
+  return adapter;
+};
+async function turn(adapter: AntigravityRuntimeAdapter, id: string, prompt: string) {
+  events.length = 0;
+  await adapter.sendTurn(id, prompt, workspace);
+  assert.equal(events.filter(event => event.type === 'status' && event.text === 'completed').length, 1);
+  return events.filter(event => event.type === 'delta').map(event => event.text).join('');
+}
+async function imageTurn(adapter: AntigravityRuntimeAdapter, id: string) {
+  events.length = 0;
+  await adapter.sendTurn(id, '分析这张图片', workspace, [imagePath]);
+  assert.equal(events.filter(event => event.type === 'status' && event.text === 'completed').length, 1);
+}
+try {
+  const initial = makeAdapter();
+  assert.equal((await initial.checkRuntime()).compatible, true);
+  const thread = await initial.startSession(workspace);
+  assert.equal(await turn(initial, thread, '首次请求'), 'hello-from-sdk');
+  assert.match(requests[0].url, /\/v1beta\/models\/gemini-4-argon:streamGenerateContent/);
+  assert.equal(requests[0].key, 'Bearer test-antigravity-key');
+  assert.equal(events.at(-1)?.usage?.inputTokens, 13);
+  await imageTurn(initial, thread);
+  const imagePart = requests.at(-1)?.body.contents?.at(-1)?.parts?.find((part: { inlineData?: { mimeType?: string; data?: string } }) => part.inlineData);
+  assert.equal(imagePart?.inlineData?.mimeType, 'image/png');
+  assert.ok(imagePart?.inlineData?.data);
+  assert.ok(nativeId);
+  await initial.close();
+
+  const resumed = makeAdapter();
+  await resumed.resumeSession(thread, workspace, nativeId);
+  assert.equal(await turn(resumed, thread, '恢复会话'), 'resume-confirmed');
+  assert.match(JSON.stringify(requests.at(-1)?.body.contents), /首次请求/);
+  const readTurnStart = requests.length;
+  assert.equal(await turn(resumed, thread, '读一下这个项目'), 'read-confirmed');
+  const readRequest = requests[readTurnStart].body;
+  const instructions = JSON.stringify(readRequest.systemInstruction);
+  assert.match(instructions, /会话绑定的工作区/);
+  assert.match(instructions, /先调用 list_project_files.*再用 read_project_file/);
+  assert.match(JSON.stringify(readRequest.contents), /项目文件预检/);
+  assert.match(JSON.stringify(readRequest.contents), /README\.md/);
+  assert.match(JSON.stringify(readRequest.contents), /workspace-marker/);
+  const toolNames = readRequest.tools.flatMap((tool: { functionDeclarations?: { name: string }[] }) =>
+    tool.functionDeclarations?.map(declaration => declaration.name) ?? []);
+  assert.ok(toolNames.includes('list_project_files'));
+  assert.ok(toolNames.includes('read_project_file'));
+  assert.deepEqual(events.filter(event => event.type === 'tool').map(event => event.text), [
+    'Antigravity 工具 · list_project_files',
+    'Antigravity 工具 · read_project_file',
+  ]);
+
+  await turn(resumed, thread, '写项目');
+  assert.ok(events.some(event => event.approval?.state === 'rejected'));
+  await assert.rejects(readFile(path.join(workspace, 'new.md')), { code: 'ENOENT' });
+  approve = true;
+  await turn(resumed, thread, '写项目');
+  assert.ok(events.some(event => event.approval?.state === 'allowed'));
+  assert.equal(await readFile(path.join(workspace, 'new.md'), 'utf8'), 'approved');
+
+  assert.equal(await turn(resumed, thread, '上游空闲超时后恢复'), 'hello-from-sdk');
+  assert.equal(idleTimeoutRetryAttempts, 2, '瞬时 504 后应自动重新发送模型请求');
+
+  await assert.rejects(resumed.sendTurn(thread, '连接故障', workspace), /404|NOT_FOUND|fixture model missing/i);
+  const cancelId = await resumed.startSession(workspace);
+  const cancelled = assert.rejects(resumed.sendTurn(cancelId, '等待取消', workspace));
+  const deadline = Date.now() + 12000;
+  while (!requests.some(request => JSON.stringify(request.body).includes('等待取消')) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.ok(requests.some(request => JSON.stringify(request.body).includes('等待取消')), '取消前模型请求已到达测试服务');
+  await resumed.cancelRun(cancelId);
+  await cancelled;
+  console.log('Antigravity SDK 实包通过流式响应、用量、图片输入、进程重启恢复、文件读取、审批拒绝/批准、中转故障和取消。');
+} finally {
+  await Promise.allSettled(adapters.map(adapter => adapter.close()));
+  server.closeAllConnections();
+  await new Promise<void>(resolve => server.close(() => resolve()));
+  await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+}

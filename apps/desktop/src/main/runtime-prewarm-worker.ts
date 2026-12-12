@@ -3,12 +3,12 @@ import { syncBuiltinESMExports } from 'node:module';
 import { constants, setPriority } from 'node:os';
 import path from 'node:path';
 import { parentPort } from 'node:worker_threads';
-import { createClaudeAgentSdkRuntimeAdapter, createCodexRuntimeAdapter, createGrokBuildRuntimeAdapter, RUNTIME_CAPABILITIES_VERSION, redactRuntimeText } from '../../../../packages/agent-runtime/src';
+import { createClaudeAgentSdkRuntimeAdapter, createCodexRuntimeAdapter, RUNTIME_CAPABILITIES_VERSION, redactRuntimeText } from '../../../../packages/agent-runtime/src';
 import type { RuntimeAdapter } from '../../../../packages/agent-runtime/src/manager';
 import type { RuntimeHealth } from '../../../../packages/domain/src';
-import { DEFAULT_GROK_API_BACKEND } from '../../../../packages/domain/src/grok';
 import { verifyRuntimeManifestAsync } from './runtime-integrity';
 import type { RuntimeManifest, RuntimePrewarmRequest, RuntimePrewarmResponse } from './runtime-prewarm-protocol';
+import { AntigravityRuntimeAdapter } from '../../../../packages/agent-runtime/src/antigravity-adapter';
 
 const port = parentPort;
 if (!port) throw new Error('Runtime 预检只能在后台 Worker 中执行');
@@ -68,9 +68,8 @@ syncBuiltinESMExports();
 function assertOpen(): void { if (closing) throw new Error('Runtime 后台预检已停止'); }
 
 function component(request: Extract<RuntimePrewarmRequest, { kind: unknown }>): { root: string; executable: string; entrypoint: string } {
-  if (request.kind === 'grok_build_acp') throw new Error('Grok 使用本机组件，不支持随包清单校验');
   const root = path.join(request.resourcesRoot, 'runtime', request.kind);
-  const entrypoint = request.kind === 'claude_agent_sdk' ? 'bin/claude.exe' : 'bin/codex.exe';
+  const entrypoint = request.kind === 'antigravity_sdk' ? 'python/python.exe' : request.kind === 'claude_agent_sdk' ? 'bin/claude.exe' : 'bin/codex.exe';
   return { root, executable: path.join(root, ...entrypoint.split('/')), entrypoint };
 }
 
@@ -86,12 +85,12 @@ async function check(request: Extract<RuntimePrewarmRequest, { kind: unknown }>)
   let adapter: RuntimeAdapter | undefined;
   try {
     assertOpen();
-    const manifest = request.kind === 'grok_build_acp' ? undefined : await verify(request);
+    const manifest = await verify(request);
     assertOpen();
     const home = path.join(request.dataRoot, 'runtime', 'homes', request.kind, 'prewarm');
-    if (request.kind === 'grok_build_acp') {
-      if (!request.grokExecutablePath) throw new Error('未检测到本机 Grok Runtime，请安装 Grok Build 1.0.67 后刷新组件状态');
-      adapter = createGrokBuildRuntimeAdapter({ executable: request.grokExecutablePath, home, baseUrl: 'https://health.invalid/v1', model: 'health', apiBackend: DEFAULT_GROK_API_BACKEND, proxyUrl: request.proxyUrl });
+    if (request.kind === 'antigravity_sdk') {
+      const { root, executable } = component(request);
+      adapter = new AntigravityRuntimeAdapter({ executable, sidecar: path.join(root, 'sidecar.py'), home, baseUrl: '', model: '' });
     } else if (request.kind === 'claude_agent_sdk') {
       adapter = createClaudeAgentSdkRuntimeAdapter({ model: 'health', executablePath: component(request).executable });
     } else {
@@ -104,7 +103,7 @@ async function check(request: Extract<RuntimePrewarmRequest, { kind: unknown }>)
     // 只做无模型请求的本地握手；不创建线程或会话，也不调用 Claude query。
     if (request.kind !== 'claude_agent_sdk' && health.available && health.compatible) await adapter.start();
     assertOpen();
-    return { ...health, kind: request.kind, capabilitiesVersion: manifest?.capabilitiesVersion ?? RUNTIME_CAPABILITIES_VERSION, ...(manifest?.upstreamCommit ? { upstreamCommit: manifest.upstreamCommit } : {}), ...(manifest?.buildNumber ? { buildNumber: manifest.buildNumber } : {}), sandbox: manifest?.sandbox ?? 'unverified' };
+    return { ...health, kind: request.kind, capabilitiesVersion: manifest?.capabilitiesVersion ?? health.capabilitiesVersion ?? RUNTIME_CAPABILITIES_VERSION, ...(manifest?.upstreamCommit ? { upstreamCommit: manifest.upstreamCommit } : {}), ...(manifest?.buildNumber ? { buildNumber: manifest.buildNumber } : {}), sandbox: manifest?.sandbox ?? 'unverified' };
   } catch (error) {
     assertOpen();
     return { available: false, compatible: false, version: '', kind: request.kind, capabilitiesVersion: RUNTIME_CAPABILITIES_VERSION, detail: redactRuntimeText(error instanceof Error ? error.message : String(error), undefined, 2000) };
@@ -136,7 +135,7 @@ port.on('message', (request: RuntimePrewarmRequest) => {
   void (async () => {
     try {
       assertOpen();
-      if (!['codex', 'claude_agent_sdk', 'grok_build_acp'].includes(request.kind)) throw new Error('不支持的 Runtime 类型');
+      if (!['codex', 'claude_agent_sdk', 'antigravity_sdk'].includes(request.kind)) throw new Error('不支持的 Runtime 类型');
       const result = request.method === 'check' ? await check(request) : request.method === 'verify' ? await verify(request) : (() => { throw new Error('不支持的 Runtime 预检操作'); })();
       publish({ id: request.id, result });
     } catch (error) { publish({ id: request.id, error: redactRuntimeText(error instanceof Error ? error.message : String(error), undefined, 2000) }); }

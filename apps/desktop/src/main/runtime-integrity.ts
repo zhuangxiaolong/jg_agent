@@ -23,6 +23,9 @@ const requiredFiles: Partial<Record<RuntimeKind, string[]>> = {
   claude_agent_sdk: [
     'bin/claude.exe',
   ],
+  antigravity_sdk: [
+    'python/python.exe', 'sidecar.py',
+  ],
 };
 
 function listPackageFiles(root: string, directory = root, relative = ''): string[] {
@@ -66,7 +69,7 @@ export function verifyRuntimeManifest(root: string, kind: RuntimeKind, entrypoin
     const target = path.resolve(absoluteRoot, ...relative.split('/'));
     if (!target.toLowerCase().startsWith(`${absoluteRoot}${path.sep}`.toLowerCase())) throw new Error(`运行时清单路径非法：${relative}`);
     const metadata = lstatSync(target);
-    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size === 0) throw new Error(`运行时资源缺失、为空或不是普通文件：${relative}`);
+    if (!metadata.isFile() || metadata.isSymbolicLink() || (metadata.size === 0 && (kind !== 'antigravity_sdk' || relative === entrypoint))) throw new Error(`运行时资源缺失、为空或不是普通文件：${relative}`);
     const content = readFileSync(target);
     const actualHash = createHash('sha256').update(content).digest('hex');
     if (actualHash !== expectedHash) throw new Error(`运行时完整性校验失败：${relative}`);
@@ -179,7 +182,7 @@ export async function verifyRuntimeManifestAsync(root: string, kind: RuntimeKind
     const target = path.resolve(absoluteRoot, ...relative.split('/'));
     if (!target.toLowerCase().startsWith(`${absoluteRoot}${path.sep}`.toLowerCase())) throw new Error(`运行时清单路径非法：${relative}`);
     const metadata = await lstat(target);
-    if (!metadata.isFile() || metadata.isSymbolicLink() || metadata.size === 0) throw new Error(`运行时资源缺失、为空或不是普通文件：${relative}`);
+    if (!metadata.isFile() || metadata.isSymbolicLink() || (metadata.size === 0 && (kind !== 'antigravity_sdk' || relative === entrypoint))) throw new Error(`运行时资源缺失、为空或不是普通文件：${relative}`);
     const file = await open(target, 'r');
     try {
       if (!sameFile(metadata, await file.stat())) throw new Error(`运行时资源在校验期间发生变化：${relative}`);

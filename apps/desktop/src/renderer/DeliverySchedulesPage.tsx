@@ -3,7 +3,7 @@ import type { DeliveryTaskProject, DesktopApi, ReasoningEffort, RuntimeKind, Ses
 import { deliveryScheduleRuntimes, isDeliveryScheduleRuntime, type DeliveryScheduleInput, type DeliveryScheduleRuntime, type DeliveryScheduleTime, type DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
 import { Icon } from './ui';
 import { reasoningLabels } from './branding';
-import { sessionProviderChoices } from './grok-ui-state';
+import { sessionProviderChoices } from './session-runtime-selection';
 import './delivery-schedules.css';
 
 const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
@@ -51,7 +51,7 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
   const [reload, setReload] = useState(0);
-  const providerOptions = draft?.runtimeKind ? sessionProviderChoices(settings, draft.runtimeKind).map(provider => {
+  const providerOptions = draft?.runtimeKind ? sessionProviderChoices(settings).map(provider => {
     const models = provider.models.filter(model => model.enabled);
     return { id: provider.id, name: provider.name, models, reason: !provider.hasKey ? '未配置密钥' : models.length ? '' : '无兼容模型' };
   }) : [];

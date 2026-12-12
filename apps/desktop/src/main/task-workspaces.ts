@@ -52,10 +52,15 @@ export class TaskWorkspaceService {
     const input = action.parse(value);
     const { task, session } = this.context(input.sessionId, input.taskId);
     if (task.stateVersion !== input.expectedStateVersion) throw new Error('任务状态已变化，请刷新后重试');
+    await this.ensureWorkspace(task, session);
+    return this.detail(task.sessionId, task.id);
+  }
+
+  private async ensureWorkspace(task: AgentTask, session: Session): Promise<TaskWorkspaceRecord> {
     if (task.workspaceMode !== 'worktree' || task.executionStatus === 'RUNNING') throw new Error('只有已停止的隔离开发任务可以创建工作区');
     const project = this.store.listProjects().find(item => item.id === task.projectId);
     if (!project) throw new Error('任务所属项目已不可用');
-    try { await this.manager(task).create({ taskId: task.id, project, parentSession: session }); }
+    try { return await this.manager(task).create({ taskId: task.id, project, parentSession: session }); }
     catch (error) {
       if (error instanceof TaskWorkspaceCreationError) {
         const current = this.context(task.sessionId, task.id).task;
@@ -64,7 +69,18 @@ export class TaskWorkspaceService {
       }
       throw error;
     }
-    return this.detail(task.sessionId, task.id);
+  }
+
+  async prepareExecution(task: AgentTask): Promise<string> {
+    const snapshot = this.context(task.sessionId, task.id);
+    if (task.stateVersion !== snapshot.task.stateVersion || snapshot.task.executionStatus !== 'READY') throw new Error('开发任务状态已变化');
+    if (this.store.listTaskLifecycleEvents(task.sessionId, task.id).some(event => event.eventType === 'workspace.retained')) throw new Error('工作区创建检查曾失败，请人工核对保留的工作区');
+    const record = await this.ensureWorkspace(snapshot.task, snapshot.session);
+    const current = this.context(task.sessionId, task.id).task;
+    if (current.workspacePath !== record.path || current.contractVersion !== task.contractVersion) throw new Error('开发任务工作区或契约已变化');
+    const result = await this.manager(task).inspect(record);
+    if (!result.stable || !result.changes.baseIsAncestor || result.metadata.unmergedFiles.length || result.metadata.unsafeIndexFiles.length || result.metadata.truncated || result.changes.truncated || result.changes.changes.some(change => change.unsafeReasons.length)) throw new Error('开发任务工作区检查失败，请检查现有成果');
+    return record.path;
   }
 
   async prepareIntegration(value: unknown): Promise<TaskWorkspaceDetail> {

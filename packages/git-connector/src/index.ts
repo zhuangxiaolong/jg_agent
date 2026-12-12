@@ -96,6 +96,10 @@ function inside(root: string, target: string): boolean {
   return part.length > 0 && part !== '..' && !part.startsWith(`..${sep}`) && !isAbsolute(part);
 }
 
+function isSensitiveTaskPath(file: string): boolean {
+  return file.split(/[\\/]/).some(part => /^(?:\.env(?:\.|$)|\.git$|\.ssh$|\.aws$|secrets$)/i.test(part) || /\.(?:pem|pfx|p12|key)$/i.test(part));
+}
+
 /** 受管会话与已登记项目分别校验身份；主进程按操作类型执行校验与确认。 */
 export class GitConnector {
   constructor(private readonly rootWorkspaces: string, private readonly gitExecutable = 'git') {}
@@ -720,8 +724,9 @@ export class GitConnector {
   }
 
   /** 只读取受管工作区身份、完整HEAD与冲突状态，不修改索引或分支。 */
-  async inspectWorkspace(workspacePath: string): Promise<GitWorkspaceMetadata> {
-    const workspace = await this.workspace(workspacePath);
+  async inspectWorkspace(workspacePath: string, options: { allowProjectRoot?: boolean } = {}): Promise<GitWorkspaceMetadata> {
+    if (options.allowProjectRoot) await mkdir(this.rootWorkspaces, { recursive: true });
+    const workspace = await this.workspace(workspacePath, options.allowProjectRoot);
     const overrides = await this.filterOverrides(workspace);
     const head = (await this.run(workspace, ['rev-parse', '--verify', 'HEAD^{commit}'])).text.trim();
     const branch = (await this.run(workspace, ['branch', '--show-current'])).text.trim();
@@ -737,9 +742,9 @@ export class GitConnector {
   }
 
   /** 同时保留冻结基准以来的提交成果、暂存、未暂存和未跟踪变更。 */
-  async changesSince(workspacePath: string, baseCommit: string): Promise<GitWorkspaceChanges> {
+  async changesSince(workspacePath: string, baseCommit: string, options: { allowProjectRoot?: boolean; rejectSensitivePaths?: boolean } = {}): Promise<GitWorkspaceChanges> {
     if (!/^[a-f0-9]{40,64}$/.test(baseCommit)) throw new Error('任务基准提交必须为完整SHA');
-    const workspace = await this.workspace(workspacePath);
+    const workspace = await this.workspace(workspacePath, options.allowProjectRoot);
     await this.run(workspace, ['rev-parse', '--verify', `${baseCommit}^{commit}`]);
     const head = (await this.run(workspace, ['rev-parse', '--verify', 'HEAD^{commit}'])).text.trim();
     const baseIsAncestor = (await this.run(workspace, ['merge-base', '--is-ancestor', baseCommit, head], { allowMissing: true })).code === 0;
@@ -775,6 +780,7 @@ export class GitConnector {
       for (const file of [entry.previousPath, entry.path].filter((value): value is string => Boolean(value))) {
         try { await this.validateCommitPath(workspace, file); }
         catch (error) { unsafeReasons.push(error instanceof Error ? error.message : '变更路径检查失败'); }
+        if (options.rejectSensitivePaths && isSensitiveTaskPath(file)) unsafeReasons.push('变更包含敏感文件路径，未读取变更正文');
       }
       let patch = '', binary = false, clipped = false;
       if (unsafeReasons.length) patch = '路径存在安全风险，未读取变更正文。';
@@ -813,8 +819,8 @@ export class GitConnector {
   }
 
   /** 检查集成可能触达的目标路径，包含被status忽略的同名文件；仅检查，不覆盖。 */
-  async inspectIncomingPaths(workspacePath: string, files: string[]): Promise<GitIncomingPathRisk[]> {
-    const workspace = await this.workspace(workspacePath);
+  async inspectIncomingPaths(workspacePath: string, files: string[], options: { allowProjectRoot?: boolean } = {}): Promise<GitIncomingPathRisk[]> {
+    const workspace = await this.workspace(workspacePath, options.allowProjectRoot);
     if (files.length > MAX_FILES) return [{ path: '（完整清单）', reason: '目标路径检查数量超过上限' }];
     const risks: GitIncomingPathRisk[] = [];
     for (const file of [...new Set(files)]) {
@@ -864,10 +870,11 @@ export class GitConnector {
     return ['-c', `core.hooksPath=${hookDirectory}`, '-c', 'commit.gpgsign=false', ...await this.filterOverrides(workspace)];
   }
 
-  private async validateCommitPath(workspace: string, file: string): Promise<void> {
+  private async validateCommitPath(workspace: string, file: string, rejectSensitive = false): Promise<void> {
     if (!file || isAbsolute(file) || /[:\x00-\x1f]/.test(file)) throw new Error('提交文件路径无效');
     const segments = file.split(/[\\/]/);
     if (segments.some((part) => !part || part === '.' || part === '..')) throw new Error('提交文件路径无效');
+    if (rejectSensitive && isSensitiveTaskPath(file)) throw new Error('提交包含敏感文件路径，已拒绝');
     let current = workspace;
     for (const part of segments) {
       current = resolve(current, part);
@@ -891,7 +898,7 @@ export class GitConnector {
     const changed = entries.map((item) => item.slice(3));
     const files = input.files ?? changed;
     if (!files.length || files.length > MAX_FILES || new Set(files).size !== files.length || files.some((file) => !changed.includes(file))) throw new Error('提交文件清单为空、超限或与实际变更不一致');
-    for (const file of files) await this.validateCommitPath(workspace, file);
+    for (const file of files) await this.validateCommitPath(workspace, file, true);
     const stagedBefore = (await this.run(workspace, ['diff', '--cached', '--name-only', '-z', '--'])).text.split('\0').filter(Boolean);
     if (stagedBefore.some((file) => !files.includes(file))) throw new Error('暂存区包含本次文件清单以外的变更，请先人工处理');
     const author = [];
@@ -908,7 +915,7 @@ export class GitConnector {
     const stagedAfter = (await this.run(workspace, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', oldHead, tree, '--'])).text.split('\0').filter(Boolean);
     if (!stagedAfter.length) throw new Error('当前文件清单没有可提交变更');
     if (stagedAfter.some((file) => !files.includes(file))) throw new Error('暂存区发生并发变化，已停止提交');
-    for (const file of stagedAfter) await this.validateCommitPath(workspace, file);
+    for (const file of stagedAfter) await this.validateCommitPath(workspace, file, true);
     const stagedContent = new Map<string, string | null>();
     for (const file of stagedAfter) {
       const entry = (await this.run(workspace, ['ls-tree', '-z', tree, '--', file])).text;

@@ -23,9 +23,9 @@ export const RUNTIME_CAPABILITIES_VERSION = 10;
 // Codex 内部的模型 SSE 可能在命令执行、数据库操作或网络抖动期间长时间没有增量。
 // 这里不设置短任务时限；24 小时只作为协议层的最长空闲保护，避免断线后无限挂起。
 export const CODEX_STREAM_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-// HTTP 错误也由原生 Responses 重试处理。统一预算，避免 HTTP 重试与流重试叠加。
+// 中转站请求错误与流中断分别最多重试十次。
 export const CODEX_MODEL_RETRY_OVERRIDES = {
-  'model_providers.jinggong.request_max_retries': 0,
+  'model_providers.jinggong.request_max_retries': 10,
   'model_providers.jinggong.stream_max_retries': 10,
   'features.unbounded_connection_retries': false,
 } as const;
@@ -60,8 +60,6 @@ export { CodexRuntimeAdapter, JinggongRuntimeAdapter, RuntimeManager, createCode
 export type { RuntimeAdapter, RuntimeAdapterFactory, RuntimeManagerOptions } from './manager';
 export { CLAUDE_AGENT_SDK_RUNTIME_KIND, CLAUDE_AGENT_SDK_RUNTIME_VERSION, ClaudeAgentSdkRuntimeAdapter, createClaudeAgentSdkRuntimeAdapter, createClaudeWorkspaceSandbox, loadOfficialClaudeAgentSdk } from './claude-adapter';
 export type { ClaudePermissionRequest, ClaudeRuntimeOptions, ClaudeSdkLoader, ClaudeSdkModule, ClaudeSdkQueryHandle, ClaudeSdkQueryOptions } from './claude-adapter';
-export { GROK_BUILD_RUNTIME_VERSION, GrokBuildRuntimeAdapter, createGrokBuildRuntimeAdapter, grokRuntimeReuseKey } from './grok-adapter';
-export type { GrokRuntimeOptions } from './grok-adapter';
 export interface RuntimeOptions {
   runtimeAccess?: RuntimeAccess;
   executable: string;

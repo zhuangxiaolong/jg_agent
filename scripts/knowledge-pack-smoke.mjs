@@ -14,7 +14,7 @@ await mkdir(path.dirname(dbFile), { recursive: true });
 const store = await LocalStore.open(dbFile);
 const file = path.join(data, '知识包验收.jinggongpack');
 const now = new Date().toISOString();
-for (const runtime of ['grok_build_acp', 'jinggong']) {
+for (const runtime of ['jinggong']) {
   const id = randomUUID();
   const workspacePath = path.join(data, 'sessions', id);
   await mkdir(workspacePath, { recursive: true });
@@ -60,7 +60,7 @@ try {
   await page.getByRole('button', { name: '确认导入', exact: true }).click();
   await expect(page.getByText(/已写入 0 项.*跳过 1 项/)).toBeVisible();
   await page.getByRole('button', { name: '关闭设置', exact: true }).click();
-  for (const runtime of ['grok_build_acp', 'jinggong']) {
+  for (const runtime of ['jinggong']) {
     await page.getByText('历史会话 ' + runtime, { exact: true }).first().click();
     await expect(page.getByText('历史消息可查', { exact: true })).toBeVisible();
     const switchButton = page.getByRole('button', { name: /该运行时已停用.*切换到 Claude Runtime/ });
@@ -73,9 +73,9 @@ try {
     await expect(selector.locator('option')).toHaveCount(2);
     await expect(page.getByText('历史消息可查', { exact: true })).toBeVisible();
   }
-  const retiredBlocked = await page.evaluate(() => Promise.all(['jinggong', 'grok_build_acp']
+  const retiredBlocked = await page.evaluate(() => Promise.all(['jinggong']
     .map(runtimeKind => window.jinggong.createSession({ workMode: 'development', runtimeKind }).then(() => false, () => true))));
-  assert.deepEqual(retiredBlocked, [true, true]);
+  assert.deepEqual(retiredBlocked, [true]);
   if (process.env.JINGGONG_TEST_CONTEXT === '1') {
     const result = await page.evaluate(() => window.jinggong.context.query({ text: 'PASS_STATION_UI' }));
     assert.equal(result.hits[0].kind, 'business_dictionary');
@@ -135,7 +135,7 @@ try {
     console.log('交付闭环 Electron 界面验收通过：诊断受理和阶段解锁、交付项目包导出与导入预览。');
   }
   const current = new DatabaseSync(dbFile, { readOnly: true });
-  try { assert.equal(current.prepare('PRAGMA user_version').get().user_version, 29); }
+  try { assert.equal(current.prepare('PRAGMA user_version').get().user_version, 31); }
   finally { current.close(); }
   console.log('Electron 界面验收通过：旧数据库迁移、选中导出预估、知识包保存、重复导入、两类旧会话切换与新建限制。');
 } finally {

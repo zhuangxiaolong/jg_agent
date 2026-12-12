@@ -88,6 +88,24 @@ test('源任务干净且有独立提交仍显示基准以来成果，预检不�
   } finally { await rm(setup.root, { recursive: true, force: true }); }
 });
 
+test('当前项目会话可从项目根目录创建隔离任务工作区并对原分支做只读预检', async () => {
+  const setup = await fixture();
+  try {
+    const session = { ...setup.parentSession, workspacePath: setup.project.path, branch: 'main' };
+    const record = await setup.manager.create({ taskId: 'direct-project', project: setup.project, parentSession: session });
+    assert.equal(record.baseCommit, setup.mainHead);
+    assert.equal(record.baseBranch, 'main');
+    assert.notEqual(record.path, setup.project.path);
+    await writeFile(join(record.path, 'source.txt'), '独立工作区成果\n');
+    await commit(record.path, '提交独立工作区成果');
+    const plan = await setup.manager.prepareIntegration(record, session);
+    assert.equal(plan.ready, true, JSON.stringify(plan.blockers));
+    assert.equal(plan.requiresApproval, true);
+    assert.equal(await git(setup.repo, ['rev-parse', 'HEAD']), setup.mainHead);
+    assert.equal(await readFile(join(setup.repo, 'source.txt'), 'utf8'), '原始内容\n');
+  } finally { await rm(setup.root, { recursive: true, force: true }); }
+});
+
 test('inspect分别展示已提交、暂存、未暂存与未跟踪真实diff；未提交源只允许查看', async () => {
   const setup = await fixture();
   try {

@@ -9,7 +9,6 @@ export interface CodexRuntimeReusePolicy {
 }
 
 const DEFAULT_CODEX_IDLE_TTL_MS = 5 * 60 * 1000;
-const DEFAULT_GROK_IDLE_TTL_MS = 2 * 60 * 1000;
 
 interface RuntimeEntry {
   ticket: RunTicket;
@@ -25,7 +24,7 @@ interface RuntimeEntry {
 }
 
 function supportsIdleReuse(adapter: RuntimeAdapter): boolean {
-  return adapter.kind === 'grok_build_acp' || adapter.kind === 'codex';
+  return adapter.kind === 'codex';
 }
 
 /** 运行实例同时绑定会话和本轮票据，旧实例不能覆盖或关闭后续轮次。 */
@@ -33,13 +32,9 @@ export class SessionRuntimes {
   private readonly entries = new Map<string, RuntimeEntry>();
   private readonly closing = new Map<string, Promise<void>>();
   private idleSequence = 0;
-  private readonly legacyIdleTtlMs: number;
-  private readonly legacyMaxIdleInstances: number;
   private codexPolicy: CodexRuntimeReusePolicy;
 
   constructor(idleTtlMs?: number, maxIdleInstances = 3) {
-    this.legacyIdleTtlMs = idleTtlMs ?? DEFAULT_GROK_IDLE_TTL_MS;
-    this.legacyMaxIdleInstances = maxIdleInstances;
     this.codexPolicy = { enabled: true, idleTtlMs: idleTtlMs ?? DEFAULT_CODEX_IDLE_TTL_MS, maxIdleInstances };
   }
 
@@ -131,7 +126,7 @@ export class SessionRuntimes {
     if (!entry.reusable || ticket.cancelled) { await this.closeEntry(entry); return; }
     if (entry.idleExpiresAt !== undefined) return;
     this.unsubscribe(entry.unsubscribe); entry.unsubscribe = undefined;
-    const idleTtlMs = entry.adapter.kind === 'codex' ? this.codexPolicy.idleTtlMs : this.legacyIdleTtlMs;
+    const idleTtlMs = this.codexPolicy.idleTtlMs;
     entry.idleExpiresAt = performance.now() + idleTtlMs;
     entry.idleOrder = ++this.idleSequence;
     entry.idleTimer = setTimeout(() => { void this.closeEntry(entry).catch(() => undefined); }, idleTtlMs);
@@ -142,11 +137,7 @@ export class SessionRuntimes {
   private async trimIdleEntries(): Promise<void> {
     const idle = [...this.entries.values()].filter(item => item.idleExpiresAt !== undefined).sort((a, b) => a.idleOrder! - b.idleOrder!);
     const codexIdle = idle.filter(item => item.adapter.kind === 'codex');
-    const legacyIdle = idle.filter(item => item.adapter.kind !== 'codex');
-    await Promise.allSettled([
-      ...codexIdle.slice(0, Math.max(0, codexIdle.length - this.codexPolicy.maxIdleInstances)),
-      ...legacyIdle.slice(0, Math.max(0, legacyIdle.length - this.legacyMaxIdleInstances)),
-    ].map(item => this.closeEntry(item)));
+    await Promise.allSettled(codexIdle.slice(0, Math.max(0, codexIdle.length - this.codexPolicy.maxIdleInstances)).map(item => this.closeEntry(item)));
   }
 
   private unsubscribe(unsubscribe?: () => void): void {

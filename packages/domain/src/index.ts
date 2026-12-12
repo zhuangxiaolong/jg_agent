@@ -1,6 +1,5 @@
 export * from './engineering';
 export * from './task-api';
-export * from './grok';
 export * from './iteration-07';
 export * from './iteration-governance';
 export * from './delivery';
@@ -21,7 +20,6 @@ import type { DeliverySchedulesApi } from './delivery-schedules';
 import type { ImpactReviewApi } from '../../impact-analysis/src/contracts';
 import type { RecoveryStatus, TaskCheckpoint, TaskPlan, TaskPlanStep, TaskPlanStepStatus } from './iteration-governance';
 import type { FieldMapping, MappingConversionResult, MappingJobSelection, MappingJobView, MappingSourcePreview, MappingSuggestion, ProjectContextSnapshot, ProjectDecision, ProjectFact, ProjectResourceLink, ProjectWorkspaceContext } from './iteration-07';
-import type { GrokManagerApi, GrokSettingsSnapshot } from './grok';
 import type { TaskEngineeringApi } from './task-api';
 import type { LearningEngineApi } from './learning';
 import type { TaskAcceptanceRecord, TaskAcceptanceStatus, TaskDependencyCondition, TaskExecutionStatus, TaskVerificationStatus } from './engineering';
@@ -34,7 +32,10 @@ export type WorkspaceAccess = 'read' | 'write';
 export interface DesktopWorkspaceRepository { id: string; alias: string; name: string; rootPath: string; role: WorkspaceRepositoryRole; primary: boolean; access: WorkspaceAccess; description?: string; defaultBranch?: string; currentBranch?: string; remoteUrl?: string; status?: 'clean' | 'dirty' | 'conflicted' | 'unavailable' }
 export interface DesktopWorkspace { id: string; name: string; description?: string; system?: string; instructions?: string; primaryRepositoryId?: string; repositories: DesktopWorkspaceRepository[]; createdAt: string; updatedAt: string }
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
-export type RuntimeKind = 'jinggong' | 'codex' | 'claude_agent_sdk' | 'grok_build_acp';
+export const RUNTIME_KINDS = ['jinggong', 'codex', 'claude_agent_sdk', 'antigravity_sdk', 'antigravity_cli'] as const;
+export type RuntimeKind = typeof RUNTIME_KINDS[number];
+export type AntigravityRuntimeKind = 'antigravity_sdk';
+export type AntigravitySettings = Record<AntigravityRuntimeKind, boolean> & { antigravity_cli?: boolean; cliExecutablePath?: string };
 /** Codex 会话的子 Agent 委派机制。三种模式互斥。 */
 export type AgentDelegationMode = 'native' | 'governed' | 'off';
 export type RuntimeAccess = 'full' | 'confirm';
@@ -159,7 +160,7 @@ export interface RequirementAcceptanceCriterion { id: string; criterionKey: stri
 export interface RequirementSnapshot { id: string; issueKey: string; jiraUpdated?: string; contentHash: string; fetchedAt: string; issue: JiraIssue }
 export interface RequirementAnalysis { taskType: RequirementTaskType; projectGeneration: ProductSystem | 'unknown'; summary: string; items: RequirementCheckItem[]; acceptanceCriteria: RequirementAcceptanceCriterion[] }
 export interface RequirementAdmission { id: string; status: RequirementAdmissionStatus; implementationAllowed: boolean; projectGeneration: ProductSystem | 'unknown'; taskType: RequirementTaskType; snapshotHash: string; templateVersion: string; ruleVersion: string; checkedAt: string; items: RequirementCheckItem[]; resolutions: RequirementResolution[]; acceptanceCriteria: RequirementAcceptanceCriterion[]; stageBlockers: RequirementBlockingStage[] }
-export interface Session { id: string; workMode?: WorkMode; workspaceId?: string; projectId?: string; deliveryProjectId?: string; title: string; titleSource?: 'content'; alias?: string; reasoningEffort?: ReasoningEffort; workspacePath: string; branch?: string; baseBranch?: string; runtimeKind?: RuntimeKind; delegationMode?: AgentDelegationMode; runtimeVersion?: string; runtimeThreadId?: string; runtimeNativeSessionId?: string; grokBinding?: string; runtimeCapabilitiesVersion?: number; runtimeExecutionRulesVersion?: number; modelRouteTaskType?: ModelRouteTaskType; status: SessionStatus; createdAt: string; model: string; providerId?: string; system?: ProductSystem; manualKnowledgeScope?: 'auto' | 'MES5' | 'MES6' | 'WMS' | 'SRM' | 'JMOM' | 'PDA' | 'off'; jiraIssue?: JiraIssue; jiraProjectKey?: string; requirementAdmission?: RequirementAdmission; requirementAdmissionHistory?: RequirementAdmission[]; unreadCompletionId?: string; imported?: boolean; readAccess?: SessionReadAccess }
+export interface Session { id: string; workMode?: WorkMode; workspaceId?: string; projectId?: string; deliveryProjectId?: string; title: string; titleSource?: 'content'; alias?: string; reasoningEffort?: ReasoningEffort; workspacePath: string; branch?: string; baseBranch?: string; runtimeKind?: RuntimeKind; delegationMode?: AgentDelegationMode; runtimeVersion?: string; runtimeThreadId?: string; runtimeNativeSessionId?: string; runtimeCapabilitiesVersion?: number; runtimeExecutionRulesVersion?: number; modelRouteTaskType?: ModelRouteTaskType; status: SessionStatus; createdAt: string; model: string; providerId?: string; system?: ProductSystem; manualKnowledgeScope?: 'auto' | 'MES5' | 'MES6' | 'WMS' | 'SRM' | 'JMOM' | 'PDA' | 'off'; jiraIssue?: JiraIssue; jiraProjectKey?: string; requirementAdmission?: RequirementAdmission; requirementAdmissionHistory?: RequirementAdmission[]; unreadCompletionId?: string; imported?: boolean; readAccess?: SessionReadAccess }
 export interface IpcErrorInfo { error: string; code?: string; details?: unknown; retryable?: boolean; suggestedAction?: string }
 export type IpcResult<T> = { ok: true; value: T } | ({ ok: false } & IpcErrorInfo);
 export interface AgentEvent { id: string; sessionId: string; type: 'user' | 'delta' | 'message' | 'tool' | 'status' | 'error' | 'approval'; text: string; createdAt: string; requestId?: number | string; approval?: RuntimeApproval; activity?: { kind: 'command_output' | 'turn_diff_updated'; itemId?: string }; expert?: { id: string; name: string }; attachments?: ConversationAttachment[]; citations?: { report: import('./context').CitationReport; refs: import('./evidence').SourceRef[] } }
@@ -177,6 +178,7 @@ export interface AgentTaskStructuredResult {
 }
 export interface AgentTaskResult {
   summary?: string;
+  usage?: import('./usage').RuntimeUsage;
   changedFiles?: string[];
   testSummary?: string;
   unresolved?: string[];
@@ -334,11 +336,11 @@ export interface UpdateStatus { state: UpdateState; version?: string; progress?:
 export interface RequirementsSync { url: string; automatic: boolean; version?: string; lastChecked?: string; lastUpdated?: string; message?: string; error?: string }
 export interface ShareExportInput { kind: 'session' | 'memories'; sessionId?: string; memoryIds?: string[] }
 export interface ShareImportResult { sessions: number; memories: number; skippedSensitive?: number; sessionId?: string }
-export interface BrowserAction { action: 'open' | 'snapshot' | 'click' | 'click_at' | 'drag' | 'fill' | 'select' | 'press' | 'evaluate' | 'screenshot' | 'back' | 'forward' | 'reload' | 'tab'; url?: string; ref?: string; selector?: string; frame?: string; value?: string; script?: string; key?: string; tabId?: string; showPanel?: boolean; x?: number; y?: number; toX?: number; toY?: number }
+export interface BrowserAction { action: 'http_status' | 'open' | 'snapshot' | 'click' | 'click_at' | 'drag' | 'fill' | 'select' | 'press' | 'evaluate' | 'screenshot' | 'back' | 'forward' | 'reload' | 'tab'; url?: string; ref?: string; selector?: string; frame?: string; value?: string; script?: string; key?: string; tabId?: string; showPanel?: boolean; x?: number; y?: number; toX?: number; toY?: number }
 export interface BrowserTabState { id: string; title: string; url: string; active: boolean; canGoBack?: boolean; canGoForward?: boolean; loading?: boolean }
 export interface BrowserPanelState { sessionId: string; visible: boolean; tabs: BrowserTabState[]; downloads: string[] }
 export interface BrowserViewport { sessionId: string; visible: boolean; bounds?: { x: number; y: number; width: number; height: number } }
-export interface SettingsSnapshot { runtimeAccess?: RuntimeAccess; grok?: GrokSettingsSnapshot; modelRouting?: ModelRoutingPolicy; preferences: Preferences; providers: ProviderProfile[]; jira: JiraSettings; documents: ManagedDocument[]; memories: Memory[]; memorySettings: MemorySettings; memoryDiagnostics?: MemoryDiagnostics; update: UpdateStatus; appVersion: string; updateUrl: string; runtimeKind?: RuntimeKind; requirementsSync?: RequirementsSync; wecom?: WeComNotificationSettings; claude?: ClaudeRuntimeSettings; notificationWorkspaces?: Array<{ id: string; name: string }> }
+export interface SettingsSnapshot { runtimeAccess?: RuntimeAccess; antigravity?: AntigravitySettings; modelRouting?: ModelRoutingPolicy; preferences: Preferences; providers: ProviderProfile[]; jira: JiraSettings; documents: ManagedDocument[]; memories: Memory[]; memorySettings: MemorySettings; memoryDiagnostics?: MemoryDiagnostics; update: UpdateStatus; appVersion: string; updateUrl: string; runtimeKind?: RuntimeKind; requirementsSync?: RequirementsSync; wecom?: WeComNotificationSettings; claude?: ClaudeRuntimeSettings; notificationWorkspaces?: Array<{ id: string; name: string }> }
 export interface GitCommit { hash: string; shortHash: string; author: string; date: string; message: string }
 export interface GitState { branch: string; upstream?: string; commits: GitCommit[]; remotes: string[]; dirty: boolean; changesBlockedReason?: string }
 export interface GitFileEntry { path: string; status?: string }
@@ -435,7 +437,6 @@ export interface DesktopApi {
     checkpoints(sessionId: string, runId: string): Promise<import('./run-lifecycle').AgentRunCheckpoint[]>;
     recover(sessionId: string, runId: string, decision: import('./run-lifecycle').AgentRunRecoveryDecision): Promise<import('./run-lifecycle').AgentRunRecord>;
   };
-  grok?: GrokManagerApi;
   respondRuntimeApproval?(sessionId: string, requestId: string, decision: 'allow_once' | 'reject_once' | 'full'): Promise<void>;
   performance?: {
     report(sessionId: string): Promise<import('../../performance/src/types').PerformanceReport>;
@@ -510,6 +511,9 @@ export interface DesktopApi {
   getSettings(mode?: WorkMode): Promise<SettingsSnapshot>;
   listSystemFonts(): Promise<import('./conversation-typography').SystemFont[]>;
   checkRuntime(kind: RuntimeKind): Promise<RuntimeHealth>;
+  saveAntigravitySettings?(input: AntigravitySettings): Promise<AntigravitySettings>;
+  pickAntigravityCli?(): Promise<AntigravitySettings | undefined>;
+  testAntigravityCli?(providerId: string, model: string): Promise<{ version: string; elapsedMs: number }>;
   onRuntimeHealthChanged?(listener: (health: RuntimeHealth & { kind: RuntimeKind }) => void): () => void;
   saveRuntimeKind(kind: RuntimeKind): Promise<RuntimeKind>;
   setRuntimeAccess(mode: RuntimeAccess): Promise<void>;

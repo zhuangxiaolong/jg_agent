@@ -26,13 +26,13 @@ const fixture = `
 const now = '2026-11-13T00:00:00Z';
 const copy = value => JSON.parse(JSON.stringify(value));
 const provider = {id:'common',name:'合成中转站',baseUrl:'https://relay.invalid/v1',models:['gpt-test'],hasKey:true};
-const settings = {runtimeKind:'grok_build_acp',preferences:{theme:'dark',style:'minimal',completionSound:'off'},providers:[provider],jira:{baseUrl:'',account:'',hasPassword:false},documents:[],memories:[],update:{state:'disabled',message:'合成离线回归'},appVersion:'0.7.1',updateUrl:'https://update.invalid'};
-const health = {available:true,compatible:true,version:'1.0.67',detail:'合成运行时状态'};
+const settings = {runtimeKind:'codex',preferences:{theme:'dark',style:'minimal',completionSound:'off'},providers:[provider],jira:{baseUrl:'',account:'',hasPassword:false},documents:[],memories:[],update:{state:'disabled',message:'合成离线回归'},appVersion:'0.7.1',updateUrl:'https://update.invalid'};
+const health = {available:true,compatible:true,version:'fixture',detail:'合成运行时状态'};
 let state = window.__initialFixture || {sessions:[],events:{},calls:[],sequence:0};
 const listeners = new Set();
 const sessionById = id => {const item=state.sessions.find(session=>session.id===id);if(!item)throw new Error('未知合成会话');return item;};
 const emit = event => {state.events[event.sessionId] ||= [];state.events[event.sessionId].push(event);listeners.forEach(fn=>fn(copy(event)));};
-const bootstrap = () => ({projects:[],sessions:copy(state.sessions),activeSessionIds:state.sessions.filter(item=>['running','waiting-approval'].includes(item.status)).map(item=>item.id),provider:{baseUrl:provider.baseUrl,model:'gpt-test',hasKey:true},runtime:health,runtimes:{codex:health,jinggong:health,claude_agent_sdk:health,grok_build_acp:health},dataDirectory:'C:/synthetic-data',gitVersion:'synthetic',settings:copy(settings),layout:{leftVisible:true,rightVisible:false,bottomVisible:false,leftWidth:220,rightWidth:420,bottomHeight:180},closeToTray:false});
+const bootstrap = () => ({projects:[],sessions:copy(state.sessions),activeSessionIds:state.sessions.filter(item=>['running','waiting-approval'].includes(item.status)).map(item=>item.id),provider:{baseUrl:provider.baseUrl,model:'gpt-test',hasKey:true},runtime:health,runtimes:{codex:health,jinggong:health,claude_agent_sdk:health,codex:health},dataDirectory:'C:/synthetic-data',gitVersion:'synthetic',settings:copy(settings),layout:{leftVisible:true,rightVisible:false,bottomVisible:false,leftWidth:220,rightWidth:420,bottomHeight:180},closeToTray:false});
 const api = {
   bootstrap:async()=>{state.calls.push({action:'bootstrap'});return bootstrap();},
   getSettings:async()=>copy(settings),
@@ -91,18 +91,18 @@ async function selectedId() { return page.evaluate(() => document.querySelector(
 try {
   await mount();
   await page.locator('.top-nav').getByRole('button', { name: '新建会话', exact: true }).click();
-  await expect(page.getByLabel('当前会话运行时', { exact: true })).toHaveValue('grok_build_acp');
+  await expect(page.getByLabel('当前会话运行时', { exact: true })).toHaveValue('codex');
   await expect(page.getByLabel('当前会话本地项目', { exact: true })).toHaveValue('');
   await openSettings();
   await expect(reasoning()).toHaveValue('');
-  // 修复前在这里失败：全新的空闲 Grok 会话被无条件禁用。
+  // 修复前在这里失败：全新的空闲 Codex 会话被无条件禁用。
   await expect(reasoning()).toBeEnabled();
-  checks.push('真实点击新建独立 Grok 会话后推理强度可选择');
+  checks.push('真实点击新建独立 Codex 会话后推理强度可选择');
   await choose('high', '高');
   let state = await page.evaluate(() => window.__state());
   const firstId = state.sessions[0].id;
   assert.equal(state.sessions[0].reasoningEffort, 'high');
-  assert.deepEqual(state.calls.find(item => item.action === 'create'), { action: 'create', runtimeKind: 'grok_build_acp' });
+  assert.deepEqual(state.calls.find(item => item.action === 'create'), { action: 'create', runtimeKind: 'codex' });
   assert.equal(state.calls.filter(item => item.action === 'configure').at(-1).reasoningEffort, 'high');
   checks.push('选择高并应用后桥接收到 high，刷新后选值和摘要一致');
   if (screenshotRoot) await page.screenshot({ path: path.join(screenshotRoot, 'new-session-reasoning-high.png') });
@@ -147,7 +147,7 @@ try {
   await choose('high', '高');
   state = await page.evaluate(() => window.__state());
   assert.equal(state.sessions.find(item => item.id === secondId).runtimeThreadId, 'synthetic-thread-' + secondId);
-  checks.push('已绑定但空闲的 Grok 会话可改推理强度，保留原线程绑定');
+  checks.push('已绑定但空闲的 Codex 会话可改推理强度，保留原线程绑定');
   await page.evaluate(id => window.__status(id, 'running'), secondId);
   await expect(reasoning()).toBeDisabled();
   await expect(apply()).toBeDisabled();

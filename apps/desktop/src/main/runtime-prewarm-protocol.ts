@@ -10,8 +10,6 @@ export type RuntimePrewarmRequest = {
   kind: RuntimeKind;
   resourcesRoot: string;
   dataRoot: string;
-  grokExecutablePath?: string;
-  proxyUrl?: string;
 } | { id: number; method: 'close' };
 
 export type RuntimePrewarmResponse = {

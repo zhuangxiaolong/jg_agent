@@ -5,7 +5,6 @@ import { compactAgentEvent, compactToolEvent, runtimeAssistantName } from '../ap
 test('对话助手名称对应当前会话 Runtime，兼容未记录 Runtime 的旧会话', () => {
   assert.equal(runtimeAssistantName('codex'), 'codex');
   assert.equal(runtimeAssistantName('claude_agent_sdk'), 'claude');
-  assert.equal(runtimeAssistantName('grok_build_acp'), 'grok');
   assert.equal(runtimeAssistantName('jinggong'), 'jinggong');
   assert.equal(runtimeAssistantName(), 'codex');
 });

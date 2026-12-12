@@ -1,7 +1,6 @@
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { CredentialStore } from './credentials';
-import type { GrokSettingsService } from './grok-settings';
 import { claudeCredentialSchema, claudeRuntimeSchema, idSchema, jiraSchema, layoutSchema, memorySchema, memorySettingsSchema, memoryStatusSchema, modelApiKeySchema, modelProfileSchema, modelRoutingSchema, preferencesSchema, profileIdSchema, providerCredentialRevealSchema, providerModelsSchema, redact, requirementInputSchema, wecomTargetSchema } from './security';
 import { parseJiraLocation } from '../../../../packages/jira-connector/src';
 import { parsePolicy } from '../../../../packages/policy/src';
@@ -27,14 +26,14 @@ function containsProviderCredential(value: string, secret: string, kind: 'text' 
 
 /** 凭据在主进程解密，常规快照只返回配置状态；Jira 密码仅在明确查看时单独读取。 */
 export class SettingsService {
-  constructor(private readonly store: LocalStore, private readonly dataRoot: string, private readonly assertIdle: () => void, private readonly appVersion = '开发版', private readonly grok?: GrokSettingsService) {}
+  constructor(private readonly store: LocalStore, private readonly dataRoot: string, private readonly assertIdle: () => void, private readonly appVersion = '开发版') {}
 
   credential(id: string): CredentialStore {
     profileIdSchema.parse(id);
     return new CredentialStore(id === 'legacy-default' ? path.join(this.dataRoot, 'config/model-key.dpapi') : path.join(this.dataRoot, 'config/secrets', `${id}.dpapi`));
   }
   memorySecrets(): string[] {
-    const vaults = [...this.store.listProviders().map(profile => this.credential(profile.id)), ...(this.grok?.profiles().map(profile => this.grok!.credential(profile.id)) ?? []), this.jiraCredential(), this.claudeCredential(), ...this.store.listWeComTargets<{ id: string }>().map(target => this.wecomCredential(target.id))];
+    const vaults = [...this.store.listProviders().map(profile => this.credential(profile.id)), this.jiraCredential(), this.claudeCredential(), ...this.store.listWeComTargets<{ id: string }>().map(target => this.wecomCredential(target.id))];
     return vaults.flatMap(vault => { try { const secret = vault.read(); return secret ? [secret] : []; } catch { return []; } });
   }
   jiraCredential(): CredentialStore { return new CredentialStore(path.join(this.dataRoot, 'config/secrets/jira.dpapi')); }
@@ -66,7 +65,7 @@ export class SettingsService {
     const development = mode === 'development';
     const memories = this.store.listMemories().filter(memory => development || !memory.projectId).map(memory => normalizeMemory(memory));
     const memorySettings = normalizeMemorySettings(this.store.getMemorySettings());
-    return { ...(this.grok ? { grok: this.grok.snapshot() } : {}), modelRouting: this.store.getModelRouting(), runtimeAccess: this.store.getRuntimeAccess(), preferences: this.store.getPreferences(), providers: this.profiles(), jira: development ? { ...this.store.getJira(), hasPassword: this.jiraCredential().hasKey } : { baseUrl: '', account: '', hasPassword: false, projectKey: '', dateFieldId: '' }, documents: development ? this.store.listDocuments() : [], memories, memorySettings, ...(development && getLatestMemoryDiagnostics() ? { memoryDiagnostics: getLatestMemoryDiagnostics() } : {}), update, appVersion: this.appVersion, updateUrl: this.store.getUpdateUrl() ?? DEFAULT_UPDATE_URL, runtimeKind: this.store.getRuntimeKind(), ...(development ? { requirementsSync: this.store.getRequirementsSync() } : {}), claude: this.claudeRuntime(), notificationWorkspaces: development ? this.store.listProjects().map(({ id, name }) => ({ id, name })) : [], wecom: { targets: this.wecomTargets(), deliveries: this.store.listWeComDeliveries().map((record: WeComDeliveryRecord) => ({ id: record.id, kind: record.kind, status: record.status, targetId: record.targetId, targetName: record.targetName, eventType: record.eventType, content: record.content, attempts: record.attempts, createdAt: record.createdAt, updatedAt: record.updatedAt, errorCode: record.errorCode, errorSummary: record.errorSummary, retryOfId: record.retryOfId })) } };
+    return { modelRouting: this.store.getModelRouting(), runtimeAccess: this.store.getRuntimeAccess(), antigravity: this.store.getAntigravitySettings(), preferences: this.store.getPreferences(), providers: this.profiles(), jira: development ? { ...this.store.getJira(), hasPassword: this.jiraCredential().hasKey } : { baseUrl: '', account: '', hasPassword: false, projectKey: '', dateFieldId: '' }, documents: development ? this.store.listDocuments() : [], memories, memorySettings, ...(development && getLatestMemoryDiagnostics() ? { memoryDiagnostics: getLatestMemoryDiagnostics() } : {}), update, appVersion: this.appVersion, updateUrl: this.store.getUpdateUrl() ?? DEFAULT_UPDATE_URL, runtimeKind: this.store.getRuntimeKind(), ...(development ? { requirementsSync: this.store.getRequirementsSync() } : {}), claude: this.claudeRuntime(), notificationWorkspaces: development ? this.store.listProjects().map(({ id, name }) => ({ id, name })) : [], wecom: { targets: this.wecomTargets(), deliveries: this.store.listWeComDeliveries().map((record: WeComDeliveryRecord) => ({ id: record.id, kind: record.kind, status: record.status, targetId: record.targetId, targetName: record.targetName, eventType: record.eventType, content: record.content, attempts: record.attempts, createdAt: record.createdAt, updatedAt: record.updatedAt, errorCode: record.errorCode, errorSummary: record.errorSummary, retryOfId: record.retryOfId })) } };
   }
   saveModelRouting(value: unknown) {
     const policy = modelRoutingSchema.parse(value);
@@ -74,12 +73,12 @@ export class SettingsService {
     return policy;
   }
   saveRuntimeKind(value: unknown): RuntimeKind {
-    if (value !== 'codex' && value !== 'claude_agent_sdk' && value !== 'grok_build_acp') throw new Error('Runtime 类型无效');
+    if (value !== 'codex' && value !== 'claude_agent_sdk') throw new Error('Runtime 类型无效');
     return this.store.saveRuntimeKind(value);
   }
   redact(text: string): string {
     let value = redact(text);
-    const vaults = [...this.store.listProviders().map(profile => this.credential(profile.id)), ...(this.grok?.profiles().map(profile => this.grok!.credential(profile.id)) ?? []), this.jiraCredential(), this.claudeCredential(), ...this.store.listWeComTargets<{ id: string }>().map(target => this.wecomCredential(target.id))];
+    const vaults = [...this.store.listProviders().map(profile => this.credential(profile.id)), this.jiraCredential(), this.claudeCredential(), ...this.store.listWeComTargets<{ id: string }>().map(target => this.wecomCredential(target.id))];
     for (const vault of vaults) {
       try { const secret = vault.read(); if (secret) value = redact(value, secret); } catch { /* 凭据损坏不能阻断错误收尾。 */ }
     }
@@ -97,7 +96,7 @@ export class SettingsService {
   }
   private providerMetadataSecrets(suppliedKey?: string): { secret: string; modelKey: boolean }[] {
     const secrets = suppliedKey ? [{ secret: suppliedKey, modelKey: true }] : [];
-    const modelVaults = [...this.store.listProviders().map(profile => this.credential(profile.id)), ...(this.grok?.profiles().map(profile => this.grok!.credential(profile.id)) ?? [])];
+    const modelVaults = this.store.listProviders().map(profile => this.credential(profile.id));
     const otherVaults = [this.jiraCredential(), this.claudeCredential(), ...this.store.listWeComTargets<{ id: string }>().map(target => this.wecomCredential(target.id))];
     for (const { vault, modelKey } of [...modelVaults.map(vault => ({ vault, modelKey: true })), ...otherVaults.map(vault => ({ vault, modelKey: false }))]) {
       try { const secret = vault.read(); if (secret) secrets.push({ secret, modelKey }); } catch { /* 损坏凭据仍由对应服务提示，不阻断其他中转站配置。 */ }
@@ -106,7 +105,7 @@ export class SettingsService {
   }
   redactContent(content: string): string {
     let value = content;
-    const vaults = [...this.store.listProviders().map(profile => this.credential(profile.id)), ...(this.grok?.profiles().map(profile => this.grok!.credential(profile.id)) ?? []), this.jiraCredential(), this.claudeCredential(), ...this.store.listWeComTargets<{ id: string }>().map(target => this.wecomCredential(target.id))];
+    const vaults = [...this.store.listProviders().map(profile => this.credential(profile.id)), this.jiraCredential(), this.claudeCredential(), ...this.store.listWeComTargets<{ id: string }>().map(target => this.wecomCredential(target.id))];
     for (const vault of vaults) {
       try { const secret = vault.read(); if (secret) value = value.split(secret).join('[已脱敏]'); } catch { /* 凭据损坏不能阻断会话显示。 */ }
     }
@@ -254,7 +253,7 @@ export class SettingsService {
       ...(input.purpose === 'team_group' && input.mentionedUserIds?.length ? { mentionedUserIds: input.mentionedUserIds } : {}),
       ...(input.purpose === 'team_group' && input.mentionedMobiles?.length ? { mentionedMobiles: input.mentionedMobiles } : {}),
       ...(input.workspaceIds?.length ? { workspaceIds: [...new Set(input.workspaceIds)] } : {}),
-      ...(input.runtimeKinds?.length && input.runtimeKinds.length < 4 ? { runtimeKinds: [...new Set(input.runtimeKinds)] } : {}),
+      ...(input.runtimeKinds?.length ? { runtimeKinds: [...new Set(input.runtimeKinds)] } : {}),
       eventPolicy: input.eventPolicy, createdAt: current?.createdAt ?? now, updatedAt: now,
     };
     this.assertCleanValue(target);

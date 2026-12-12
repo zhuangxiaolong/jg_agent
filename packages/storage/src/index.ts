@@ -12,11 +12,11 @@ import { constants, copyFileSync, existsSync, mkdirSync, openSync, readSync, clo
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { CONVERSATION_FONT_SIZE, isFontFamily } from '../../domain/src/conversation-typography';
+import { RUNTIME_KINDS, type AntigravitySettings } from '../../domain/src';
 import type { AgentEvent, AgentTask, AgentTaskEvent, AgentRunCheckpoint, AgentRunEvent, AgentRunRecord, AgentRunStatus, ClaudeRuntimeSettings, DeliveryTaskProject, JiraAttachment, JiraIssue, JiraSavedQuery, JiraSearchInput, JiraSearchPage, JiraSettings, LayoutPreferences, ManagedDocument, Memory, MemorySettings, ModelRoutingPolicy, PluginAuditAction, PluginAuditRecord, PluginMcpConfigRedacted, PluginMcpHealthStatus, PluginMcpServerRecord, PluginRecord, PluginSkillRecord, PluginSourceType, PluginStatus, PluginTrustStatus, PluginVersionRecord, Preferences, Project, ProviderProfile, ProviderSettings, RequirementsSync, RuntimeAccess, RuntimeApproval, RuntimeCapabilityCertification, RuntimeKind, RuntimePluginBindingRecord, RuntimePluginInstallState, Session, SessionPluginSnapshot, ProjectWorkspaceContext, ProjectResourceLink, ProjectFact, ProjectDecision, ProjectContextSnapshot, MappingJob, MappingRuleSet, MappingRun, MappingValidationIssue, TaskPlan, TaskPlanStep, TaskCheckpoint, ImpactReport, ReviewRun, ReviewFinding, DeliveryPackageRecord, JiraWritebackRecord, SkillScopeRecord, SkillUsageEvent, KnowledgeSource, KnowledgeDocument, KnowledgeChunk, CodeIndexSymbol, KnowledgeRelation, ProjectKnowledgeItem, KnowledgeIndexJob, DiagnosticCase, DiagnosticRun, DiagnosticStep, DiagnosticEvidence, DiagnosticHypothesis, DiagnosticResolution, DiagnosticKnowledgeCase, DiagnosticEvent, DiagnosticListInput, DiagnosticLegacyProject, DiagnosticLegacyIssue } from '../../domain/src/index';
 import type { WeComDeliveryRecord, WeComDeliveryStatus } from '../../wecom-notification/src/desktop-service';
 import { assertDocumentTextSize } from '../../knowledge/src/limits';
 import { contentTitledSession } from '../../domain/src/session-title';
-import { grokProfileId, safeGrokProvider, safeGrokRuntime, type GrokModelProfile, type GrokProviderProfile, type GrokRuntimeSettings } from '../../domain/src/grok';
 import { tokenizeManualContent, type ManualChunk, type ManualImportJob, type ManualProductType, type OperationManual } from '../../operation-manuals/src';
 
 import type { ExpertProfile, ExpertSelection, ExpertCase, ExpertComparison, ExpertRun, ExpertUsage } from '../../domain/src/expert';
@@ -24,7 +24,7 @@ import type { ExpertCollaborationPlan } from '../../domain/src/expert-collaborat
 import { builtinProfiles } from '../../expert-engine/src';
 import { benchmarkCases } from '../../expert-engine/src/cases';
 
-const SCHEMA_VERSION = 29;
+const SCHEMA_VERSION = 31;
 const EMPTY_TASK_EVENT_HASH = '0'.repeat(64);
 export const LEGACY_PROVIDER_ID = 'legacy-default';
 /** 审批事件可用于本地历史展示；完整工具参数只留在当前进程，不写入 SQLite。 */
@@ -174,7 +174,7 @@ function safeSkillScope(record: SkillScopeRecord): SkillScopeRecord {
 
 function safeSkillUsageEvent(record: SkillUsageEvent): SkillUsageEvent {
   const eventTypes: SkillUsageEvent['eventType'][] = ['skill.recommended', 'skill.selected', 'skill.load_requested', 'skill.loaded', 'skill.load_failed', 'skill.resource_read', 'skill.skipped'];
-  if (!record || typeof record !== 'object' || !eventTypes.includes(record.eventType) || !['jinggong', 'codex', 'claude_agent_sdk', 'grok_build_acp'].includes(record.runtimeKind) || !['scope', 'manual', 'automatic'].includes(record.selectionSource) || !PLUGIN_HASH_PATTERN.test(record.pluginHash) || !PLUGIN_HASH_PATTERN.test(record.skillHash)) throw new Error('Skill 使用事件格式无效');
+  if (!record || typeof record !== 'object' || !eventTypes.includes(record.eventType) || !['jinggong', 'codex', 'claude_agent_sdk', 'antigravity_sdk', 'antigravity_cli'].includes(record.runtimeKind) || !['scope', 'manual', 'automatic'].includes(record.selectionSource) || !PLUGIN_HASH_PATTERN.test(record.pluginHash) || !PLUGIN_HASH_PATTERN.test(record.skillHash)) throw new Error('Skill 使用事件格式无效');
   const detail: NonNullable<SkillUsageEvent['detailRedacted']> = {};
   if (record.detailRedacted !== undefined) {
     if (!record.detailRedacted || typeof record.detailRedacted !== 'object' || Array.isArray(record.detailRedacted) || Object.keys(record.detailRedacted).some(key => !['reason', 'score', 'resourcePath', 'errorCode'].includes(key))) throw new Error('Skill 使用事件明细无效');
@@ -365,7 +365,7 @@ function safeWeComDeliveryRecord(record: WeComDeliveryRecord): WeComDeliveryReco
     ...(target.mentionedUserIds ? { mentionedUserIds: target.mentionedUserIds.map(value => String(value).slice(0, 128)).slice(0, 50) } : {}),
     ...(target.mentionedMobiles ? { mentionedMobiles: target.mentionedMobiles.map(value => String(value).slice(0, 20)).slice(0, 50) } : {}),
     ...(Array.isArray(target.workspaceIds) && target.workspaceIds.length ? { workspaceIds: target.workspaceIds.map(value => String(value).slice(0, 128)).slice(0, 50) } : {}),
-    ...(Array.isArray(target.runtimeKinds) && target.runtimeKinds.length ? { runtimeKinds: target.runtimeKinds.filter(value => value === 'jinggong' || value === 'codex' || value === 'claude_agent_sdk' || value === 'grok_build_acp').slice(0, 4) } : {}),
+    ...(Array.isArray(target.runtimeKinds) && target.runtimeKinds.length ? { runtimeKinds: target.runtimeKinds.filter(value => RUNTIME_KINDS.includes(value)).slice(0, RUNTIME_KINDS.length) } : {}),
   };
   const value: WeComDeliveryRecord = {
     id: record.id,
@@ -602,8 +602,6 @@ export class LocalStore {
       if (version <= 10) {
         store.transaction(() => {
           store.db.run(`
-            CREATE TABLE grok_provider_profiles (id TEXT PRIMARY KEY, value TEXT NOT NULL);
-            CREATE TABLE grok_model_profiles (provider_id TEXT NOT NULL REFERENCES grok_provider_profiles(id) ON DELETE CASCADE, model_id TEXT NOT NULL, api_backend TEXT NOT NULL, enabled INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY(provider_id, model_id));
             PRAGMA user_version = 11;
           `);
         });
@@ -870,6 +868,56 @@ export class LocalStore {
         CREATE INDEX IF NOT EXISTS usage_by_day ON usage_records(created_at);
         CREATE INDEX IF NOT EXISTS usage_by_session ON usage_records(session_id, created_at DESC);
         PRAGMA user_version = 29;
+      `));
+      if (version < 30) store.transaction(() => store.db.exec(`
+        DELETE FROM expert_profiles WHERE id = 'after-sales';
+        UPDATE expert_bindings
+          SET value = json_set(value, '$.profileId', 'auto')
+          WHERE json_extract(value, '$.profileId') = 'after-sales';
+        PRAGMA user_version = 30;
+      `));
+      if (version < 31) store.transaction(() => store.db.exec(`
+        CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        UPDATE sessions
+          SET value = json_remove(json_set(value, '$.runtimeKind', 'codex'), '$.grokBinding')
+          WHERE json_extract(value, '$.runtimeKind') = 'grok_build_acp';
+        UPDATE settings
+          SET value = json_set(value, '$.kind', 'codex')
+          WHERE key = 'runtime-kind' AND json_extract(value, '$.kind') = 'grok_build_acp';
+        UPDATE settings
+          SET value = (
+            SELECT json_group_array(json(item))
+            FROM (
+              SELECT CASE
+                WHEN json_extract(entry.value, '$.runtimeKind') = 'grok_build_acp'
+                  THEN json_set(entry.value, '$.runtimeKind', 'codex')
+                ELSE entry.value
+              END AS item
+              FROM json_each(settings.value) AS entry
+              ORDER BY CAST(entry.key AS INTEGER)
+            )
+          )
+          WHERE key = 'delivery-schedules'
+            AND EXISTS (SELECT 1 FROM json_each(settings.value) AS entry WHERE json_extract(entry.value, '$.runtimeKind') = 'grok_build_acp');
+        UPDATE settings
+          SET value = json_set(value, '$.rules', json((
+            SELECT json_group_array(json(item))
+            FROM (
+              SELECT CASE
+                WHEN json_extract(entry.value, '$.runtimeKind') = 'grok_build_acp'
+                  THEN json_set(entry.value, '$.runtimeKind', 'codex')
+                ELSE entry.value
+              END AS item
+              FROM json_each(json_extract(settings.value, '$.rules')) AS entry
+              ORDER BY CAST(entry.key AS INTEGER)
+            )
+          )))
+          WHERE key = 'model-routing'
+            AND EXISTS (SELECT 1 FROM json_each(json_extract(settings.value, '$.rules')) AS entry WHERE json_extract(entry.value, '$.runtimeKind') = 'grok_build_acp');
+        DELETE FROM settings WHERE key = 'grok-runtime';
+        DROP TABLE IF EXISTS grok_model_profiles;
+        DROP TABLE IF EXISTS grok_provider_profiles;
+        PRAGMA user_version = 31;
       `));
       store.transaction(() => {
         for (const item of builtinProfiles) store.db.run('INSERT OR IGNORE INTO expert_profiles VALUES (?,?)', [item.id, JSON.stringify(item)]);
@@ -1315,7 +1363,7 @@ export class LocalStore {
         this.writeOperationManual({ ...manual, originalStorageKey, ...(current?.bundled ? { bundled: true } : {}) });
         this.writeOperationManualChunks(manual.id, chunks);
       }
-      upsert('expert_profiles', [], payload.experts.map(value => {
+      upsert('expert_profiles', [], payload.experts.filter(value => value.id !== 'after-sales').map(value => {
         const existing = this.rows<ExpertProfile>('SELECT value FROM expert_profiles WHERE id = ?', [value.id])[0];
         return { value: { ...value, builtin: existing?.builtin ?? false, isDefault: existing?.isDefault ?? false }, fields: [value.id] };
       }));
@@ -1869,7 +1917,7 @@ export class LocalStore {
     if (workMode === 'development' && session.deliveryProjectId) throw new Error('开发会话不能绑定交付项目');
     if (session.deliveryProjectId && !this.listDeliveryTaskProjects().some(project => project.id === session.deliveryProjectId)) throw new Error('会话关联的交付项目不存在');
     const nextRuntime = session.runtimeKind ?? current?.runtimeKind ?? 'codex';
-    if (nextRuntime !== 'jinggong' && nextRuntime !== 'codex' && nextRuntime !== 'claude_agent_sdk' && nextRuntime !== 'grok_build_acp') throw new Error('会话 Runtime 类型无效');
+    if (!RUNTIME_KINDS.includes(nextRuntime)) throw new Error('会话 Runtime 类型无效');
     const value: Session = { id: session.id, workMode, projectId: session.projectId, deliveryProjectId: session.deliveryProjectId, title: normalizeSession(session).title, workspacePath: session.workspacePath, branch: session.branch, status: session.status, createdAt: session.createdAt, model: session.model };
     if (session.titleSource === 'content') value.titleSource = session.titleSource;
     if (session.workspaceId !== undefined) {
@@ -1900,10 +1948,6 @@ export class LocalStore {
     if (!['native', 'governed', 'off'].includes(delegationMode) || nextRuntime !== 'codex' && delegationMode === 'native') throw new Error('会话委派模式无效');
     value.delegationMode = nextRuntime === 'codex' ? delegationMode : 'off';
     if (session.runtimeVersion !== undefined) value.runtimeVersion = session.runtimeVersion;
-    if (session.grokBinding !== undefined) {
-      if (typeof session.grokBinding !== 'string' || !/^[a-f0-9]{64}$/.test(session.grokBinding)) throw new Error('Grok 会话配置绑定无效');
-      value.grokBinding = session.grokBinding;
-    }
     if (session.providerId !== undefined) value.providerId = session.providerId;
     if (session.system !== undefined) value.system = session.system;
     if (session.manualKnowledgeScope !== undefined) {
@@ -2086,13 +2130,23 @@ export class LocalStore {
 
   getRuntimeKind(): RuntimeKind {
     const value = this.rows<{ kind?: unknown }>('SELECT value FROM settings WHERE key = ?', ['runtime-kind'])[0];
-    if (value?.kind === 'jinggong' || value?.kind === 'codex' || value?.kind === 'claude_agent_sdk' || value?.kind === 'grok_build_acp') return value.kind;
+    if (typeof value?.kind === 'string' && RUNTIME_KINDS.includes(value.kind as RuntimeKind)) return value.kind as RuntimeKind;
     this.saveRuntimeKind('codex');
     return 'codex';
   }
 
+  getAntigravitySettings(): AntigravitySettings {
+    const value = this.rows<Partial<AntigravitySettings>>('SELECT value FROM settings WHERE key = ?', ['antigravity-runtimes'])[0];
+    return { antigravity_sdk: value?.antigravity_sdk !== false, antigravity_cli: value?.antigravity_cli !== false, ...(value?.cliExecutablePath ? { cliExecutablePath: value.cliExecutablePath } : {}) };
+  }
+
+  saveAntigravitySettings(value: AntigravitySettings): AntigravitySettings {
+    this.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['antigravity-runtimes', JSON.stringify(value)]));
+    return value;
+  }
+
   saveRuntimeKind(kind: RuntimeKind): RuntimeKind {
-    if (kind !== 'jinggong' && kind !== 'codex' && kind !== 'claude_agent_sdk' && kind !== 'grok_build_acp') throw new Error('Runtime 类型无效');
+    if (!RUNTIME_KINDS.includes(kind)) throw new Error('Runtime 类型无效');
     this.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['runtime-kind', JSON.stringify({ kind })]));
     return kind;
   }
@@ -2104,40 +2158,6 @@ export class LocalStore {
   saveModelRouting(policy: ModelRoutingPolicy): ModelRoutingPolicy {
     this.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['model-routing', JSON.stringify(policy)]));
     return policy;
-  }
-
-  getGrokRuntime(): GrokRuntimeSettings {
-    const value = this.rows<GrokRuntimeSettings>('SELECT value FROM settings WHERE key = ?', ['grok-runtime'])[0];
-    return value ? safeGrokRuntime(value) : { enabled: false, executablePath: '' };
-  }
-
-  saveGrokRuntime(input: GrokRuntimeSettings): void {
-    const value = safeGrokRuntime(input);
-    this.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['grok-runtime', JSON.stringify(value)]));
-  }
-
-  listGrokProviders(): Array<GrokProviderProfile & { sharedIdentity?: string }> {
-    return this.rows<Omit<GrokProviderProfile, 'models'> & { sharedIdentity?: string }>('SELECT value FROM grok_provider_profiles ORDER BY rowid').map(provider => ({
-      ...provider, hasKey: false,
-      models: this.rows<GrokModelProfile>('SELECT value FROM grok_model_profiles WHERE provider_id = ? ORDER BY rowid', [provider.id]),
-    }));
-  }
-
-  saveGrokProvider(input: GrokProviderProfile, sharedIdentity?: string): void {
-    const value = safeGrokProvider(input);
-    if (sharedIdentity !== undefined && !/^[a-f0-9]{64}$/.test(sharedIdentity)) throw new Error('Grok 共享模型配置绑定无效');
-    const providers = this.listGrokProviders();
-    if (!providers.some(provider => provider.id === value.id) && providers.length >= 20) throw new Error('最多保存 20 个 Grok 中转站');
-    const metadata = { id: value.id, name: value.name, baseUrl: value.baseUrl, enabled: value.enabled, hasKey: false, ...(sharedIdentity ? { sharedIdentity } : {}) };
-    this.transaction(() => {
-      this.db.run('INSERT INTO grok_provider_profiles(id, value) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', [value.id, JSON.stringify(metadata)]);
-      this.db.run('DELETE FROM grok_model_profiles WHERE provider_id = ?', [value.id]);
-      for (const model of value.models) this.db.run('INSERT INTO grok_model_profiles(provider_id, model_id, api_backend, enabled, value) VALUES (?, ?, ?, ?, ?)', [value.id, model.id, model.apiBackend, model.enabled ? 1 : 0, JSON.stringify(model)]);
-    });
-  }
-
-  deleteGrokProvider(id: string): void {
-    this.transaction(() => this.db.run('DELETE FROM grok_provider_profiles WHERE id = ?', [grokProfileId(id)]));
   }
 
   /** Claude 的模型和可选兼容 Base URL 仅保存为元数据；API Key 不进入 SQLite。 */

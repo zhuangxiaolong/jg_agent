@@ -2,7 +2,7 @@ import { useTransientError } from './use-transient-error';
 import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type CSSProperties, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactElement, type SetStateAction, type UIEvent } from 'react';
 import type { AgentDelegationMode, AgentEvent, Bootstrap, BrowserPanelState, CompletionSound, ConversationAttachment, DeliveryTaskProject, FileDiff, LayoutPreferences, ProductSystem, ReasoningEffort, RequirementResolutionAction, RuntimeHealth, RuntimeKind, Session, SessionStatus, SettingsSnapshot, UserProfile, WorkMode } from '../../../../packages/domain/src';
 import { requiresRequirementAdmission } from '../../../../packages/domain/src/jira-requirements';
-import { isGrokModel, isRetiredRuntime } from '../../../../packages/domain/src/runtime-compatibility';
+import { isAntigravityRuntime, isRetiredRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import { Icon, Mark } from './ui';
 import { SettingsPanel, type SettingsTab } from './SettingsPanel';
 import { conversationTypographyStyle } from './conversation-typography';
@@ -40,7 +40,7 @@ import { RunRecoveryPanel } from './RunRecoveryPanel';
 import { latestRunningIndicator, runningIndicatorDetails } from './running-indicator';
 import { BrowserPanel } from './BrowserPanel';
 import { ProjectFilesPanel } from './ProjectFilesPanel';
-import { pendingRuntimeApprovals, sessionProviderChoices } from './grok-ui-state';
+import { pendingRuntimeApprovals, sessionProviderChoices } from './session-runtime-selection';
 import { runtimeForSelectedModel } from './session-runtime-selection';
 import { assistantMessageDurations, formatClockTime, formatDuration } from './message-timing';
 import './runtime-approval.css';
@@ -59,9 +59,12 @@ interface ModeSelection { projectId: string; sessionId: string }
 interface DiffTreeNode { name: string; path: string; children: DiffTreeNode[]; file?: FileDiff }
 function time(value: string) { return formatClockTime(value); }
 function message(error: unknown) { return engineText(error instanceof Error ? error.message : String(error)); }
-function activeRuntime(kind?: RuntimeKind): 'codex' | 'claude_agent_sdk' { return kind === 'codex' ? 'codex' : 'claude_agent_sdk'; }
+function activeRuntime(kind?: RuntimeKind): RuntimeKind { return isAntigravityRuntime(kind) || kind === 'codex' ? kind : 'claude_agent_sdk'; }
 
-function runtimeLabel(kind?: RuntimeKind): string { return kind === 'grok_build_acp' ? 'Grok Runtime' : kind === 'claude_agent_sdk' ? 'Claude Agent SDK Runtime' : 'Codex Runtime'; }
+function runtimeLabel(kind?: RuntimeKind): string {
+  if (kind === 'antigravity_sdk') return 'Antigravity SDK';
+  return kind === 'claude_agent_sdk' ? 'Claude Agent SDK Runtime' : 'Codex Runtime';
+}
 function reasoningLabel(value?: ReasoningEffort): string { return value ? reasoningLabels[value] : '模型默认'; }
 function displayUserMessageText(text: string): string {
   return text.replace(/\r?\n\r?\n【本轮上传附件(?:；[^】]*)?】[\s\S]*$/, '').trim();
@@ -360,12 +363,11 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     return () => { document.removeEventListener('pointerdown', close); window.removeEventListener('resize', dismiss); window.removeEventListener('blur', dismiss); };
   }, [newSessionMenu]);
   const activeDiff = diffs.find(file => file.path === selectedFile);
-  const providerChoices = useMemo(() => sessionProviderChoices(data?.settings, sessionRuntimeKind), [data?.settings, sessionRuntimeKind]);
+  const providerChoices = useMemo(() => sessionProviderChoices(data?.settings), [data?.settings]);
   const defaultProvider = providerChoices.find(item => item.enabled && item.models.some(model => model.enabled));
   const configuredProvider = providerChoices.find(item => item.id === session?.providerId) || (!session?.providerId ? defaultProvider : undefined);
   const configuredModel = configuredProvider?.models.find(item => item.id === session?.model);
-  const configuredBackend = configuredModel?.backend || (sessionRuntimeKind === 'grok_build_acp' ? 'Responses' : sessionRuntimeKind === 'claude_agent_sdk' ? 'Anthropic Messages' : 'Responses');
-  const claudeGrokSelection = sessionRuntimeKind === 'claude_agent_sdk' && !!configuredProvider && !!session?.model && isGrokModel(configuredProvider, session.model);
+  const configuredBackend = (sessionRuntimeKind === 'antigravity_sdk' || sessionRuntimeKind === 'antigravity_cli') ? 'Gemini API' : sessionRuntimeKind === 'claude_agent_sdk' ? 'Anthropic Messages' : 'Responses';
   completionSoundRef.current = data?.settings?.preferences.completionSound ?? 'chime';
   const selectedProvider = providerChoices.find(item => item.id === draftProvider);
   const projectBindingChanged = !!session && (mode === 'development' ? bindProjectId !== (session.projectId || '') : bindDeliveryProjectId !== (session.deliveryProjectId || ''));
@@ -675,13 +677,19 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   async function switchSessionRuntime(kind: RuntimeKind) {
     if (!session || kind === sessionRuntimeKind || running || busy) return;
     if (isRetiredRuntime(kind)) return;
-    const choices = sessionProviderChoices(data?.settings, kind);
-    const usableProvider = (item: typeof choices[number]) => item.enabled && item.hasKey && item.models.some(model => model.enabled);
-    const provider = choices.find(item => item.id === session.providerId && usableProvider(item)) || choices.find(usableProvider);
-    if (kind === 'claude_agent_sdk' && !provider && !runtimeRetired) { setSessionSettingsOpen(true); setError('Claude Runtime 不支持 Grok 模型，请先配置带有效凭据的非 Grok 模型。'); return; }
+    const matches = (model: { id: string; name: string; enabled: boolean }) => model.enabled && runtimeForSelectedModel(model.id, model.name) === (kind === 'antigravity_cli' ? 'antigravity_sdk' : kind);
+    const requiresMatch = isAntigravityRuntime(kind) || isAntigravityRuntime(sessionRuntimeKind) || kind === 'antigravity_cli' || sessionRuntimeKind === 'antigravity_cli';
+    const choices = sessionProviderChoices(data?.settings);
+    const usable = choices.filter(item => item.enabled && item.hasKey);
+    const matching = usable.filter(item => item.models.some(matches));
+    const eligible = (model: Parameters<typeof matches>[0]) => matching.length || requiresMatch ? matches(model) : model.enabled && runtimeForSelectedModel(model.id, model.name) !== 'antigravity_sdk';
+    const candidates = matching.length ? matching : usable.filter(item => item.models.some(eligible));
+    const provider = candidates.find(item => item.id === session.providerId) ?? candidates[0];
+    if (kind === 'claude_agent_sdk' && !provider && !runtimeRetired) { setSessionSettingsOpen(true); setError('Claude Runtime 需要先配置有效的模型中转站和模型。'); return; }
+    if (requiresMatch && !provider) { setSessionSettingsOpen(true); setError('请先保存与目标 Runtime 匹配的模型配置。'); return; }
     setBusy('runtime'); setError(''); setNotice('');
     try {
-      const model = provider?.models.find(item => item.id === session.model && item.enabled) || provider?.models.find(item => item.enabled);
+      const model = provider?.models.find(item => item.id === session.model && eligible(item)) || provider?.models.find(eligible);
       const updated = await api.configureSession(session.id, { runtimeKind: kind, ...(provider && model ? { providerId: provider.id, model: model.id } : {}) });
       setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === updated.id ? updated : item) } : current);
       setNotice(`当前会话已切换为 ${runtimeLabel(kind)}。`);
@@ -782,7 +790,11 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     finally { setBusy(''); }
   }
   function handleComposerPaste(event: ReactClipboardEvent<HTMLTextAreaElement>) {
-    const files = Array.from(event.clipboardData.files);
+    const itemFiles = Array.from(event.clipboardData.items)
+      .filter(item => item.kind === 'file')
+      .map(item => item.getAsFile())
+      .filter((file): file is File => file !== null);
+    const files = itemFiles.length ? itemFiles : Array.from(event.clipboardData.files);
     if (!files.length) return;
     const clipboardText = event.clipboardData.getData('text/plain');
     const target = event.currentTarget;
@@ -1219,7 +1231,6 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     event?.preventDefault();
     if ((!prompt.trim() && !conversationAttachments.length) || !session || busy) return;
     if (runtimeRetired) { setError('该运行时已停用，请先切换为 Claude Runtime。'); return; }
-    if (claudeGrokSelection) { setSessionSettingsOpen(true); setError('Claude Runtime 不支持 Grok 模型，请在会话设置中选择其他模型后应用。'); return; }
     if (!configuredProvider?.hasKey) { setSessionSettingsOpen(true); setError('请先在当前会话设置中选择已配置密钥的中转站，或管理中转站凭据。'); return; }
     if (projectBindingChanged) { setError('请先应用本地项目选择，再发送任务。'); return; }
     const text = prompt.trim() || '请分析本轮上传的附件。';
@@ -1517,9 +1528,9 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
                 const decided = approvalSubmitted.has(marker);
                 return <section className="runtime-approval" aria-label="运行时工具审批" key={event.id}>
                   <strong>{approval.title || '工具执行请求'}</strong><p>{approval.toolName} · {runtimeLabel(sessionRuntimeKind)}</p>
-                  <pre>{approval.input}</pre><p>选择「完全访问」将允许本次操作，并为本机所有会话保存此设置。</p>
+                  <pre>{approval.input}</pre>{!isAntigravityRuntime(sessionRuntimeKind) && <p>选择「完全访问」将允许本次操作，并为本机所有会话保存此设置。</p>}
                   <div className="runtime-approval-actions">
-                    {([{ decision: 'allow_once', label: '允许一次' }, { decision: 'reject_once', label: '拒绝' }, { decision: 'full', label: '完全访问' }] as const).map(({ decision, label }) =>
+                    {([{ decision: 'allow_once', label: '允许一次' }, { decision: 'reject_once', label: '拒绝' }, { decision: 'full', label: '完全访问' }] as const).filter(({ decision }) => decision !== 'full' || !isAntigravityRuntime(sessionRuntimeKind)).map(({ decision, label }) =>
                       <button key={decision} type="button" className={decision === 'allow_once' ? 'primary-button' : 'secondary-button'}
                         disabled={!api.respondRuntimeApproval || approvalBusy.has(marker) || decided}
                         onClick={() => { void respondApproval(approval.requestId, decision); }}>{label}</button>)}
@@ -1542,6 +1553,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
             <div className="composer-container">
               <button type="button" className="panel-resize-handle composer-resize-handle" role="separator" aria-label="调整输入框高度" aria-orientation="horizontal" aria-valuemin={80} aria-valuemax={400} aria-valuenow={layout.composerHeight ?? 110} title="拖动调整输入框高度，双击恢复" onPointerDown={event => beginResize('composer', event)} onKeyDown={event => adjustResize('composer', event)} onDoubleClick={() => changeLayout({ composerHeight: 110 })} />
               {!configuredProvider?.hasKey && <button className="setup-notice" onClick={() => setSessionSettingsOpen(true)}><Icon name="settings" /><span>当前会话尚未配置中转站凭据</span><Icon name="chevron" /></button>}
+              {(isAntigravityRuntime(sessionRuntimeKind) || sessionRuntimeKind === 'antigravity_cli') && sessionRuntimeHealth && !sessionRuntimeHealth.compatible && !sessionRuntimeHealth.warmingUp && <p className="field-hint" role="status">{sessionRuntimeHealth.detail}</p>}
               {sessionRuntimeHealth?.warmingUp && <p className="field-hint" role="status">本地组件后台预热中，可直接发送任务。</p>}
               <form className={`composer ${running ? 'is-running' : ''}`} onSubmit={send} onDragOver={handleComposerDragOver} onDrop={handleComposerDrop}>
                 <textarea aria-label="输入任务" placeholder={`向 ${assistantName} 描述您的任务…`} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={inputKey} onPaste={handleComposerPaste} rows={3} maxLength={32000} />
@@ -1555,23 +1567,22 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
                     <ExpertSession key={session.id} session={session} running={running} latestExpert={latestTurnExpert} settingsOpen={showSettings} open={() => { setSettingsTab('experts'); setShowSettings(true); }} />
                     {mode === 'development' ? <><label className="session-branch-picker" title="选择当前会话的本地项目"><Icon name="branch" /><select aria-label="当前会话本地项目" value={bindProjectId} onChange={event => { void bindCurrentSession(event.target.value); }} disabled={running || !!busy}><option value="">不关联项目</option>{data?.projects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>{bindProjectId && !session?.projectId && <label className="session-branch-picker" title="选择当前会话的基准分支"><Icon name="branch" /><select aria-label="当前会话基准分支" value={baseBranch} onChange={event => setBaseBranch(event.target.value)} disabled={running || !!busy || branchLoading || !branchOptions.length}>{!branchOptions.length && <option value="">{branchLoading ? '读取分支…' : '默认分支'}</option>}{branchOptions.map(branch => <option key={branch} value={branch}>{branch}</option>)}</select></label>}</> : <label className="session-branch-picker" title="选择当前会话的交付项目"><Icon name="folder" /><select aria-label="当前会话交付项目" value={bindDeliveryProjectId} onChange={event => { void bindCurrentDeliveryProject(event.target.value); }} disabled={running || !!busy}><option value="">不归属项目</option>{data?.deliveryProjects?.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
                   </div>
-                  {running && <button className="cancel-button" type="button" onClick={cancel}><Icon name="stop" />停止</button>}<button className="send-button" type="submit" disabled={runtimeRetired || (!prompt.trim() && !conversationAttachments.length) || !(sessionRuntimeHealth?.compatible || sessionRuntimeHealth?.warmingUp) || projectBindingChanged || claudeGrokSelection || !!busy} aria-label="发送任务" title={claudeGrokSelection ? 'Claude Runtime 不支持当前 Grok 模型，请更换模型' : projectBindingChanged ? '请先应用项目选择' : running ? conversationAttachments.length ? '排队发送补充任务（Enter；本轮结束后执行）' : sessionRuntimeKind === 'claude_agent_sdk' ? '补充当前任务（Enter；引导本轮）' : '补充当前任务（Enter；不支持即时补充时排队执行）' : '发送任务（Enter）'}><Icon name="arrow" /></button>
+                  {running && <button className="cancel-button" type="button" onClick={cancel}><Icon name="stop" />停止</button>}<button className="send-button" type="submit" disabled={runtimeRetired || (!prompt.trim() && !conversationAttachments.length) || !(sessionRuntimeHealth?.compatible || sessionRuntimeHealth?.warmingUp) || projectBindingChanged || !!busy} aria-label="发送任务" title={projectBindingChanged ? '请先应用项目选择' : running ? conversationAttachments.length ? '排队发送补充任务（Enter；本轮结束后执行）' : sessionRuntimeKind === 'claude_agent_sdk' ? '补充当前任务（Enter；引导本轮）' : '补充当前任务（Enter；不支持即时补充时排队执行）' : '发送任务（Enter）'}><Icon name="arrow" /></button>
                 </div>
               </form>
               <div className="composer-caption"><div className="composer-caption-controls"><span className="composer-shortcuts">Enter 发送 · Shift + Enter 换行 · Ctrl + V 粘贴文件</span><div className="session-settings-anchor" ref={sessionSettingsRef}><button ref={sessionSettingsTriggerRef} className="session-settings-trigger" type="button" aria-label="打开当前会话设置" title={(configuredProvider?.name || '选择中转站') + ' / ' + (session.model || '选择模型') + ' / ' + configuredBackend} aria-expanded={sessionSettingsOpen} aria-controls="session-configuration" onClick={() => setSessionSettingsOpen(value => !value)}><Icon name="box" /><span>{configuredProvider?.name || '选择中转站'} · {session.model || '选择模型'} · {configuredBackend}</span><Icon name="chevron" /></button>
             {sessionSettingsOpen && <div id="session-configuration" role="region" className="session-configuration" aria-label="会话设置">
               <div className="session-settings-heading"><strong>会话设置</strong><button type="button" className="icon-button" aria-label="关闭会话设置" onClick={() => { setSessionSettingsOpen(false); sessionSettingsTriggerRef.current?.focus(); }}><Icon name="close" /></button></div>
               <label>中转站<select aria-label="会话中转站" value={draftProvider} disabled={running || !!busy} onChange={e => selectSessionProvider(e.target.value)}>{!draftProvider && <option value="">请先配置中转站</option>}{draftProvider && !selectedProvider && <option value={draftProvider}>原中转站已删除</option>}{providerChoices.map(item => <option value={item.id} key={item.id} disabled={!item.enabled}>{item.name}{!item.enabled ? '（已停用）' : item.hasKey ? '' : '（未配置密钥）'}</option>)}</select></label>
-              <label>模型<select aria-label="会话模型" value={draftModel} disabled={running || !!busy || !selectedProvider} onChange={e => { const modelId = e.target.value; const model = selectedProvider?.models.find(item => item.id === modelId); if (model) configureSelectedModel(draftProvider, model); else { setDraftModel(modelId); void configure({ providerId: draftProvider, model: modelId }); } }}>{!draftModel && <option value="">请选择模型</option>}{draftModel && !selectedProvider?.models.some(model => model.id === draftModel) && <option value={draftModel}>{draftModel}（不在当前列表）</option>}{selectedProvider?.models.map(item => <option key={item.id} value={item.id} disabled={!item.enabled}>{item.name || item.id}{item.name && item.name !== item.id ? ` · ${item.id}` : ''}{item.backend ? ` · ${item.backend}` : ''}{item.unavailableReason === 'claude-grok' ? '（Claude Runtime 不支持）' : item.enabled ? '' : '（已停用）'}</option>)}</select></label>
+              <label>模型<select aria-label="会话模型" value={draftModel} disabled={running || !!busy || !selectedProvider} onChange={e => { const modelId = e.target.value; const model = selectedProvider?.models.find(item => item.id === modelId); if (model) configureSelectedModel(draftProvider, model); else { setDraftModel(modelId); void configure({ providerId: draftProvider, model: modelId }); } }}>{!draftModel && <option value="">请选择模型</option>}{draftModel && !selectedProvider?.models.some(model => model.id === draftModel) && <option value={draftModel}>{draftModel}（不在当前列表）</option>}{selectedProvider?.models.map(item => <option key={item.id} value={item.id} disabled={!item.enabled}>{item.name || item.id}{item.name && item.name !== item.id ? ` · ${item.id}` : ''}{item.enabled ? '' : '（已停用）'}</option>)}</select></label>
               <p className="field-hint">选择 GPT 或 Claude 模型会自动匹配 Runtime，也可在右侧手动切换。</p>
-              {claudeGrokSelection && <p className="grok-session-note">Claude Runtime 不支持 Grok 模型。请选择其他模型后再发送。</p>}
               <label>系统<select aria-label="会话适用系统" value={draftSystem} disabled={running || !!busy} onChange={e => { const system = e.target.value as ProductSystem; setDraftSystem(system); void configure({ system }); }}>{['通用', 'MES5', 'MES6', 'WMS', '前端'].map(item => <option key={item}>{item}</option>)}</select></label>
-              <label>推理强度<select aria-label="推理强度" value={draftReasoning} disabled={running || !!busy} onChange={event => { const value = event.target.value as ReasoningEffort | ''; setDraftReasoning(value); void configure({ reasoningEffort: value || undefined }); }}>{([{ value: '', label: '模型默认' }, { value: 'none', label: '无' }, { value: 'minimal', label: '最低' }, { value: 'low', label: '低' }, { value: 'medium', label: '中' }, { value: 'high', label: '高' }, { value: 'xhigh', label: '超高' }] as const).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
+              {sessionRuntimeKind !== 'antigravity_cli' && <label>推理强度<select aria-label="推理强度" value={draftReasoning} disabled={running || !!busy} onChange={event => { const value = event.target.value as ReasoningEffort | ''; setDraftReasoning(value); void configure({ reasoningEffort: value || undefined }); }}>{([{ value: '', label: '模型默认' }, { value: 'none', label: '无' }, { value: 'minimal', label: '最低' }, { value: 'low', label: '低' }, { value: 'medium', label: '中' }, { value: 'high', label: '高' }, { value: 'xhigh', label: '超高' }] as const).map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>}
               {sessionRuntimeKind === 'codex' && <label>任务协作<select aria-label="任务协作模式" value={session?.delegationMode ?? 'native'} disabled={running || !!busy} onChange={event => { const mode = event.target.value as AgentDelegationMode; void configure({ delegationMode: mode }, `已切换为${mode === 'native' ? ' Codex 原生 Multi-Agent' : mode === 'governed' ? ' 精工受控任务' : ' 单 Agent'}。`); }}><option value="native">Codex 原生 Multi-Agent</option><option value="governed">精工受控任务</option><option value="off">单 Agent</option></select></label>}
               <button className="text-button session-provider-manage" type="button" onClick={() => openSettings('providers')}>管理中转站与凭据</button>
               <p className="session-requirements-note"><Icon name="shield" />开发任务将参考 {data?.settings.documents.filter(item => item.enabled && item.kind === 'requirement' && (item.system === '通用' || item.system === (session.system || '通用'))).length ?? 0} 份当前系统开发要求；执行时遵循当前 Runtime 配置和本机安全策略；提交前检查规范。</p>
             </div>}
-</div><span className="session-reasoning-indicator" aria-label={`当前会话推理强度：${reasoningLabel(draftReasoning || undefined)}`} title="当前会话推理强度">推理 {reasoningLabel(draftReasoning || undefined)}</span>{runtimeRetired ? <button type="button" className="session-runtime-picker" disabled={running || !!busy} onClick={() => void switchSessionRuntime('claude_agent_sdk')}><Icon name="terminal" />该运行时已停用 · 切换到 Claude Runtime</button> : <label className="session-runtime-picker"><Icon name="terminal" /><select aria-label="当前会话运行时" title="仅切换当前会话的 Runtime" value={sessionRuntimeKind} disabled={running || !!busy} onChange={event => { void switchSessionRuntime(event.target.value as RuntimeKind); }}><option value="claude_agent_sdk">Claude Runtime</option><option value="codex">Codex Runtime</option></select></label>}</div></div>
+</div>{sessionRuntimeKind !== 'antigravity_cli' && <span className="session-reasoning-indicator" aria-label={`当前会话推理强度：${reasoningLabel(draftReasoning || undefined)}`} title="当前会话推理强度">推理 {reasoningLabel(draftReasoning || undefined)}</span>}{runtimeRetired ? <button type="button" className="session-runtime-picker" disabled={running || !!busy} onClick={() => void switchSessionRuntime('claude_agent_sdk')}><Icon name="terminal" />该运行时已停用 · 切换到 Claude Runtime</button> : <label className="session-runtime-picker"><Icon name="terminal" /><select aria-label="当前会话运行时" title="仅切换当前会话的 Runtime" value={sessionRuntimeKind} disabled={running || !!busy} onChange={event => { void switchSessionRuntime(event.target.value as RuntimeKind); }}><option value="claude_agent_sdk">Claude Runtime</option><option value="codex">Codex Runtime</option>{(data?.settings.antigravity?.antigravity_sdk || sessionRuntimeKind === 'antigravity_sdk') && <option value="antigravity_sdk">Antigravity SDK</option>}{(data?.settings.antigravity?.antigravity_cli || sessionRuntimeKind === 'antigravity_cli') && <option value="antigravity_cli">Antigravity CLI</option>}</select></label>}</div></div>
             </div>
           </> : data ? mode === 'delivery'
             ? <DeliveryTaskWorkbench api={api} projects={data.deliveryProjects ?? []} sessions={data.sessions} statuses={statuses} onOpenSession={item => { readSession(item.id); setProjectId(item.deliveryProjectId ?? ''); setSessionId(item.id); }} onCreateSession={targetProjectId => openCreateSession(targetProjectId || projectId)} onCreateProject={openDeliveryProjectDialog} />
@@ -1591,7 +1602,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
        <button type="button" className="panel-resize-handle inspector-resize-handle" role="separator" aria-label="调整右侧面板宽度" aria-orientation="vertical" aria-valuemin={320} aria-valuemax={840} aria-valuenow={Math.min(layout.rightWidth ?? 420, 840)} title="拖动调整右侧面板宽度" onPointerDown={event => beginResize('right', event)} onKeyDown={event => adjustResize('right', event)} onDoubleClick={() => changeLayout({ rightWidth: 420 })} />
           <div className="inspector-tabs" role="group" aria-label="右侧面板分类">{mode === 'development' && <button id="jira-panel-tab" className={currentInspector === 'jira' ? 'active' : ''} aria-pressed={currentInspector === 'jira'} aria-controls="jira-panel" onClick={() => setInspector('jira')}>Jira</button>}{hasAgentTasks && <button id="agents-panel-tab" className={currentInspector === 'agents' ? 'active' : ''} aria-pressed={currentInspector === 'agents'} aria-controls="agents-panel" onClick={() => setInspector('agents')}>子 Agent</button>}{mode === 'development' && <><button id="iteration-panel-tab" className={currentInspector === 'iteration' ? 'active' : ''} aria-pressed={currentInspector === 'iteration'} aria-controls="iteration-panel" disabled={!project && !sessionProject} onClick={() => setInspector('iteration')}>项目工作台</button><button id="git-panel-tab" className={currentInspector === 'git' ? 'active' : ''} aria-pressed={currentInspector === 'git'} aria-controls="git-panel" disabled={!project && !sessionProject} onClick={() => setInspector('git')}>Git{diffs.length > 0 && <span>{diffs.length}</span>}</button><button id="files-panel-tab" className={currentInspector === 'files' ? 'active' : ''} aria-pressed={currentInspector === 'files'} aria-controls="files-panel" disabled={!project && !sessionProject} onClick={() => setInspector('files')}>项目文件</button></>}<button id="performance-panel-tab" className={currentInspector === 'performance' ? 'active' : ''} aria-pressed={currentInspector === 'performance'} aria-controls="performance-panel" onClick={() => setInspector('performance')}>执行监控</button>{mode === 'development' && <><button id="context-panel-tab" className={currentInspector === 'context' ? 'active' : ''} aria-pressed={currentInspector === 'context'} aria-controls="context-panel" onClick={() => setInspector('context')}>上下文</button><button className={`icon-button ${diffBusy ? 'spinning' : ''}`} onClick={() => refreshDiff()} disabled={!session?.projectId || diffBusy} title="刷新代码差异" aria-label="刷新代码差异"><Icon name="refresh" /></button></>}</div>
           {mode === 'development' && <div id="jira-panel" className="inspector-panel jira-inspector-panel" role="region" aria-label="右侧 Jira 任务" hidden={currentInspector !== 'jira'}>{data?.settings && <JiraPanel compact api={api} settings={data.settings.jira} projects={data.projects} projectId={jiraAssociationId} onProjectChange={setJiraLocalProjectId} onConfigure={() => openSettings('jira')} onCreateIssue={sessionFromJira} creating={isJiraSessionCreating(busy)} />}</div>}
-          {hasAgentTasks && <div id="agents-panel" className="inspector-panel" role="region" aria-labelledby="agents-panel-tab" hidden={currentInspector !== 'agents'}><AgentTasksPanel api={api} session={session} tasks={agentTasks.tasks} events={agentTasks.events} refreshTasks={agentTasks.refreshTasks} onError={text => setError(message(text))} /></div>}
+          {hasAgentTasks && <div id="agents-panel" className="inspector-panel" role="region" aria-labelledby="agents-panel-tab" hidden={currentInspector !== 'agents'}><AgentTasksPanel api={api} session={session} providers={data?.settings.providers} antigravityEnabled={data?.settings.antigravity?.antigravity_sdk} tasks={agentTasks.tasks} events={agentTasks.events} refreshTasks={agentTasks.refreshTasks} onError={text => setError(message(text))} /></div>}
           {mode === 'development' && <div id="iteration-panel" className="inspector-panel" role="region" aria-labelledby="iteration-panel-tab" hidden={currentInspector !== 'iteration'}>{(sessionProject || project) ? <IterationWorkbench project={sessionProject || project} session={session} runActive={running} onExecuteStep={executeGovernanceStep} onResume={resumeGovernedTask} /> : <div className="inspector-empty"><strong>选择项目后打开项目工作台</strong></div>}</div>}
           <div id="performance-panel" className="inspector-panel" role="region" aria-label="执行监控" hidden={currentInspector !== 'performance'}>{currentInspector === 'performance' && <PerformancePanel api={api} session={session} />}</div>
           <div id="git-panel" className="inspector-panel" role="region" aria-labelledby="git-panel-tab" hidden={currentInspector !== 'git'} style={{ '--git-diff-flex': gitDiffHeight === null ? '3 1 0' : `0 1 ${gitDiffHeight}px` } as CSSProperties}>
@@ -1673,4 +1684,3 @@ function GitChangesTree({ files, selectedPath, onSelect, onContextMenu }: { file
   }
   return <div className="file-list" aria-label="已更改的文件">{render(tree)}</div>;
 }
-

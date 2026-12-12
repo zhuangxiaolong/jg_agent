@@ -188,12 +188,12 @@ test('独立完整密钥可用于正常地址，元数据或路径携带真实�
     const request = t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       assert.equal(String(input), url + '/models');
       assert.equal(new Headers(init?.headers).get('Authorization'), `Bearer ${key}`);
-      return Response.json({ data: [{ id: 'grok-4.7' }] });
+      return Response.json({ data: [{ id: 'custom-4.7' }] });
     });
     const models = await state.settings.fetchProviderModels({ baseUrl: url, apiKey: key });
-    const input = { name: 'model_grok', baseUrl: url, models: models.map(item => item.id), apiKey: key };
+    const input = { name: 'model_custom', baseUrl: url, models: models.map(item => item.id), apiKey: key };
     const profile = state.settings.saveProfile(input);
-    assert.equal((await state.settings.fetchProviderModels(profile.id))[0]?.id, 'grok-4.7');
+    assert.equal((await state.settings.fetchProviderModels(profile.id))[0]?.id, 'custom-4.7');
     const before = state.store.listProviders();
     for (const changes of [{ name: `意外写入 ${key}` }, { models: [`model-${key}`] }, { baseUrl: `${url}/${key}` }, { baseUrl: `${url}/${key.split('').map(char => '%' + char.charCodeAt(0).toString(16)).join('')}` }]) {
       assert.throws(() => state.settings.saveProfile({ ...input, id: profile.id, ...changes }), /不能包含/);

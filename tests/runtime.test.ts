@@ -19,10 +19,10 @@ test('JSONL 协议处理跨行分帧和超长行', () => {
   assert.deepEqual(decoder.push(`${unboundedLine}\n`), [unboundedLine]);
 });
 
-test('Runtime 保持长 SSE 空闲保护且对中转站波动自动重试十次', () => {
+test('Runtime 保持长 SSE 空闲保护，并将中转站 API 重试限定为十次', () => {
   assert.equal(CODEX_RUNTIME_VERSION, '0.156.1');
   assert.equal(CODEX_STREAM_IDLE_TIMEOUT_MS, 24 * 60 * 60 * 1000);
-  assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.request_max_retries'], 0);
+  assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.request_max_retries'], 10);
   assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.stream_max_retries'], 10);
   assert.equal(CODEX_MODEL_RETRY_OVERRIDES['features.unbounded_connection_retries'], false);
   assert.ok(CODEX_STREAM_IDLE_TIMEOUT_MS > 30_000);
