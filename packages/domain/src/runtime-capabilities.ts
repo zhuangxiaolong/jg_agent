@@ -42,7 +42,7 @@ export const RUNTIME_CAPABILITIES: Record<ActiveRuntimeKind, RuntimeCapability> 
     kind: 'antigravity_sdk',
     displayName: 'Antigravity SDK',
     processReuse: false,
-    nativeMultiAgent: false,
+    nativeMultiAgent: true,
     computerUse: false,
     structuredToolEvents: true,
     tokenUsageReporting: true,

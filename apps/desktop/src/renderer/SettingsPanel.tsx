@@ -112,7 +112,7 @@ function About({ version }: { version: string }) {
 const runtimeOptions: { kind: RuntimeKind; name: string; description: string; positioning: string }[] = [
   { kind: 'codex', name: 'Codex Runtime', description: '兼容现有 Codex App Server 会话，可在会话中选择。', positioning: 'Codex 会话兼容与通用代码任务。' },
   { kind: 'claude_agent_sdk', name: 'Claude Agent SDK Runtime', description: '通过官方 Claude Agent SDK 运行，使用模型中转站中的地址、模型和凭据。', positioning: 'Claude Agent SDK 能力与 Anthropic-compatible 模型服务。' },
-  { kind: 'antigravity_sdk', name: 'Antigravity SDK', description: '安装包内置。选择 Gemini 模型时自动匹配，使用支持 Gemini 原生 API 的中转站。', positioning: 'Gemini Agent、受控工作区工具、遵循全局会话执行权限。' },
+  { kind: 'antigravity_sdk', name: 'Antigravity SDK', description: '安装包内置。选择 Gemini 模型时自动匹配，使用支持 Gemini 原生 API 的中转站。', positioning: 'Gemini Agent、原生 Subagents 分派、多开发 Agent 并行 Worktree 与受控工作区工具。' },
 ];
 
 function RuntimeSettings({ api, pending, act, access, antigravity, onRuntimeChecked }: Operations & { access: NonNullable<SettingsSnapshot['runtimeAccess']>; antigravity?: SettingsSnapshot['antigravity']; onRuntimeChecked?: (kind: RuntimeKind, health: RuntimeHealth) => void }) {

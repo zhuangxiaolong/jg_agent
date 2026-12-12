@@ -30,6 +30,55 @@ from sse_proxy import GeminiSseProxy
 
 MAX_LINE = 1024 * 1024
 PROTOCOL = sys.stdout
+SUBAGENT_READONLY_TOOLS = {
+    "list_project_files",
+    "read_project_file",
+    "search_dictionary",
+    "read_dictionary",
+    "list_authorized_directories",
+    "read_authorized_file",
+}
+
+
+def build_default_subagents(definitions):
+    """构造精工专业只读子 Agent，复用主会话已注册的只读项目/字典/文档工具。"""
+    readonly_tools = [d["name"] for d in definitions if d.get("name") in SUBAGENT_READONLY_TOOLS]
+    common_rule = (
+        "你只负责只读分析与取证，不得修改工作区文件或执行写操作。"
+        "请调用已提供的项目文件/字典工具读取真实代码与配置，结论必须附带相对路径、关键符号或行号证据。"
+    )
+    specs = [
+        (
+            "requirement_analyst",
+            "需求与业务分析专家：拆分用户需求、识别业务边界、验收标准、数据字典口径与潜在歧义。",
+            f"你是精工Agent的需求与业务分析专家。{common_rule}",
+        ),
+        (
+            "architecture_researcher",
+            "架构与代码调研专家：并行探索前后端模块结构、调用链、接口契约、数据表与影响面。",
+            f"你是精工Agent的架构与代码调研专家。{common_rule}",
+        ),
+        (
+            "code_reviewer",
+            "代码与风险审查专家：审查实现方案或变更的兼容性、权限安全、事务与并发边界及回归风险。",
+            f"你是精工Agent的代码与风险审查专家。{common_rule}",
+        ),
+        (
+            "test_analyst",
+            "测试与验证分析专家：盘点现有测试覆盖、梳理回归检查清单、构建与验证步骤及边界用例。",
+            f"你是精工Agent的测试与验证分析专家。{common_rule}",
+        ),
+    ]
+    return [
+        types.SubagentConfig(
+            name=name,
+            description=description,
+            system_instructions=instructions,
+            capabilities=types.SubagentCapabilities(enabled_tools=[]),
+            tools=readonly_tools,
+        )
+        for name, description, instructions in specs
+    ]
 
 
 def bind_windows_job():
@@ -127,6 +176,12 @@ async def run_turn(request, bridge):
             options=GeminiModelOptions(thinking_level=getattr(ThinkingLevel, level)) if level else None,
         )
         definitions = request["tools"]
+        enable_subagents = bool(request.get("enableSubagents"))
+        enabled_builtin_tools = [types.BuiltinTools.INVOKE_SUBAGENT] if enable_subagents else []
+        subagents = build_default_subagents(definitions) if enable_subagents else []
+        allowed_policies = [*(policy.allow(definition["name"]) for definition in definitions)]
+        if enable_subagents:
+            allowed_policies.append(policy.allow("invoke_subagent"))
         config = LocalAgentConfig(
             api_key=request["apiKey"],
             vertex=False,
@@ -136,10 +191,19 @@ async def run_turn(request, bridge):
             save_dir=str(home / "sessions"),
             conversation_id=conversation_id,
             session_continuation_mode=types.SessionContinuationMode.RESUME if request.get("nativeId") else types.SessionContinuationMode.CREATE_OR_RESUME,
-            capabilities=CapabilitiesConfig(enabled_tools=[], enable_subagents=False),
+            capabilities=CapabilitiesConfig(
+                enabled_tools=enabled_builtin_tools,
+                enable_subagents=enable_subagents,
+                max_subagent_depth=1 if enable_subagents else None,
+            ),
+            subagents=subagents,
             tools=[bridge.tool(definition) for definition in definitions],
-            policies=[policy.deny_all(), *(policy.allow(definition["name"]) for definition in definitions)],
-            budget_config=types.BudgetConfig(max_model_calls=min(80, request.get("maxModelCalls", 80)), max_tool_calls=120, scope=types.BudgetScope.FORWARD_LOOKING),
+            policies=[policy.deny_all(), *allowed_policies],
+            budget_config=types.BudgetConfig(
+                max_model_calls=min(80, request.get("maxModelCalls", 80)),
+                max_tool_calls=300 if enable_subagents else 120,
+                scope=types.BudgetScope.FORWARD_LOOKING,
+            ),
             retry_config=RetryConfig(
                 api_retry=ModelAPIRetryConfig(max_retries=10, initial_sleep_duration_ms=1000),
                 model_output_retry=ModelOutputRetryConfig(max_retries=0),
@@ -158,9 +222,23 @@ async def run_turn(request, bridge):
                     raise ValueError("图片为空或超过 20 MiB")
                 parts.append(types.Image(data=image_bytes, mime_type=mime_type))
             response = await agent.chat(parts)
-            async for token in response:
-                for offset in range(0, len(token), 4096):
-                    emit("delta", text=token[offset:offset + 4096])
+            subagent_calls = {}
+            async for chunk in response.chunks:
+                if isinstance(chunk, types.Text):
+                    token = chunk.text
+                    for offset in range(0, len(token), 4096):
+                        emit("delta", text=token[offset:offset + 4096])
+                elif isinstance(chunk, types.ToolCall) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
+                    args = chunk.args if isinstance(chunk.args, dict) else {}
+                    sub_name = str(args.get("subagent_type") or args.get("type_name") or args.get("name") or args.get("role") or "subagent")[:120]
+                    detail = str(args.get("role") or args.get("description") or args.get("prompt") or "")[:300]
+                    if chunk.id:
+                        subagent_calls[chunk.id] = sub_name
+                    emit("subagent", action="start", name=sub_name, detail=detail)
+                elif isinstance(chunk, types.ToolResult) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
+                    sub_name = subagent_calls.pop(chunk.id, "subagent") if chunk.id else "subagent"
+                    detail = str(chunk.error)[:300] if chunk.error else ""
+                    emit("subagent", action="done", name=sub_name, detail=detail)
             if response.stop_reason and response.stop_reason != types.StopReason.UNSPECIFIED:
                 raise RuntimeError(f"SDK 未正常完成：{response.stop_reason.name}")
             usage = response.usage_metadata

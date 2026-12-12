@@ -179,6 +179,20 @@ test('并行受控写任务使用各自绑定目录，实际写入经过契约�
   await assert.rejects(readFile(path.join(f.workspace, 'src', 'result.ts')), { code: 'ENOENT' });
 });
 
+test('Antigravity SDK 支持多开发 Agent 并行独立 Worktree 隔离写入', async t => {
+  const f = await fixture(t, undefined, true, true);
+  for (const id of ['ag-write-a', 'ag-write-b']) {
+    const task = createAgentTask({ id, sessionId: f.sessionId, projectId: f.projectId, name: id, role: 'developer', description: 'Antigravity 隔离写入', runtimeKind: 'antigravity_sdk', workspaceMode: 'worktree' });
+    f.store.saveAgentTaskContract(task, createTaskContract(task, { allowedPaths: ['src/**'], permissions: ['read_project', 'write_workspace'], allowedTools: ['read_project', 'write_project_file'], modelPolicy: { kind: 'specified', model: 'gemini-example', providerRef: 'gemini-provider' }, acceptanceCriteria: ['检查 Antigravity 写入隔离'] }), 0, 'local-user');
+  }
+  await f.runner.startForSession(f.sessionId);
+  await until(() => f.runtimes.length === 2 && f.runtimes.every(runtime => runtime.turns === 1));
+  assert.deepEqual(f.runtimeKinds, ['antigravity_sdk', 'antigravity_sdk']);
+  assert.notEqual(f.runtimes[0].cwd, f.runtimes[1].cwd);
+  assert.notEqual(f.runtimes[0].cwd, f.workspace);
+  assert.notEqual(f.runtimes[1].cwd, f.workspace);
+});
+
 test('真实 Runtime interrupted 事件使用工程状态 INTERRUPTED 而非失败重试', async t => {
   const f = await fixture(t); f.add(); const task = f.running(); const runtime = new FixtureRuntime();
   const active = { task, adapter: runtime, threadId: 'fixture-thread', finished: false, cancelled: false, output: '' };

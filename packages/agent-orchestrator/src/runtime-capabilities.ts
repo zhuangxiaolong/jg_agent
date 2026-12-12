@@ -40,7 +40,7 @@ export function runtimeCapabilityMatrix(kind: RuntimeKind, executionMode: 'nativ
   }
   if (isAntigravityRuntime(kind)) {
     return Object.freeze({
-      native_subagents: capability(false, 'none', 'Antigravity 原生子 Agent 已关闭。'),
+      native_subagents: capability(true, 'runtime', 'Antigravity SDK 原生 Subagents 已启用，可分派专业只读子 Agent 并行分析。'),
       independent_agent_context: capability(true, 'adapter', '每个精工会话使用独立的 Antigravity 会话绑定。'),
       pause_resume: capability(false, 'none', '可取消任务，未完成工具不会自动重放。'),
       session_recovery: capability('partial', 'adapter', '恢复已持久化的对话上下文。'),
@@ -88,6 +88,6 @@ export class GovernanceError extends Error {
 /** Codex 与 Jinggong 子 Agent 不要求 Runtime/模型预认证，任务执行仍受契约网关与预算约束。 */
 export function automaticAgentTaskAvailability(kind: RuntimeKind): { available: boolean; reason?: string } {
   if (kind === 'antigravity_cli') return { available: false, reason: 'Antigravity CLI 已停用。' };
-  if (isAntigravityRuntime(kind)) return { available: false, reason: 'Antigravity 实验 Runtime 已开放独立会话。平台子 Agent 当前使用已支持的 Runtime。' };
+  if (isAntigravityRuntime(kind)) return { available: true, reason: 'Antigravity SDK 已支持原生 Subagents 与精工受控子 Agent 协作。' };
   return { available: true, reason: '子 Agent 启动无需 Runtime、Provider 或 Model 预认证，执行时仍按任务契约和预算检查。' };
 }

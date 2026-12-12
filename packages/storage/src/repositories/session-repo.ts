@@ -100,12 +100,14 @@ export class SessionRepository {
       value.runtimeExecutionRulesVersion = session.runtimeExecutionRulesVersion;
     }
     value.runtimeKind = nextRuntime;
-    const inheritedCodexMode = nextRuntime !== 'codex' && current?.runtimeKind === 'codex' && session.delegationMode === current.delegationMode;
-    const delegationMode = session.delegationMode === undefined || inheritedCodexMode
-      ? (nextRuntime === 'codex' ? current?.delegationMode ?? 'native' : nextRuntime === 'jinggong' ? 'governed' : 'off')
+    const supportsMultiAgent = nextRuntime === 'codex' || nextRuntime === 'antigravity_sdk';
+    const currentSupportsMultiAgent = current?.runtimeKind === 'codex' || current?.runtimeKind === 'antigravity_sdk';
+    const inheritedMode = !supportsMultiAgent && currentSupportsMultiAgent && session.delegationMode === current?.delegationMode;
+    const delegationMode = session.delegationMode === undefined || inheritedMode
+      ? (supportsMultiAgent ? current?.delegationMode ?? 'native' : nextRuntime === 'jinggong' ? 'governed' : 'off')
       : session.delegationMode;
-    if (!['native', 'governed', 'off'].includes(delegationMode) || nextRuntime !== 'codex' && delegationMode === 'native') throw new Error('会话委派模式无效');
-    value.delegationMode = nextRuntime === 'codex' ? delegationMode : 'off';
+    if (!['native', 'governed', 'off'].includes(delegationMode) || !supportsMultiAgent && delegationMode === 'native') throw new Error('会话委派模式无效');
+    value.delegationMode = supportsMultiAgent ? delegationMode : 'off';
     if (session.runtimeVersion !== undefined) value.runtimeVersion = session.runtimeVersion;
     if (session.providerId !== undefined) value.providerId = session.providerId;
     if (session.routingMode === 'auto' || session.routingMode === 'manual') value.routingMode = session.routingMode;

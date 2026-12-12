@@ -14,7 +14,7 @@ import { RuntimeApprovals } from './runtime-approvals';
 import { BROWSER_TOOL } from './browser-tool';
 
 export const ANTIGRAVITY_SDK_VERSION = '0.1.24';
-export const ANTIGRAVITY_CAPABILITIES_VERSION = 2;
+export const ANTIGRAVITY_CAPABILITIES_VERSION = 3;
 const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGES = 20;
@@ -24,6 +24,11 @@ const PROJECT_TOOL_INSTRUCTIONS = [
   '用户要求了解当前项目时，先调用 list_project_files（path 为 "."）查找项目文件，再用 read_project_file 读取实际文件。已知文件路径时可直接读取。工具的 path 使用以 / 分隔的项目相对路径。',
   '需要构建、测试、启动服务或检查 Git 时，调用 execute_command。命令在当前会话项目目录执行，遵循当前会话执行权限。需要保持运行的本地服务使用 Start-Process 启动，之后用 browser_action 检查服务。',
   '只有实际调用项目文件工具并核对返回结果后，才能判断工作区是否为空或文件是否不可访问。不得仅凭 SDK 工作目录、上下文中缺少文件内容或工具似乎不可用就声称无法访问项目。读取项目无需终端，根据实际工具结果回答，遇到读取失败时报告具体路径和工具错误。',
+].join('\n');
+const NATIVE_SUBAGENT_INSTRUCTIONS = [
+  '【Antigravity 原生 Subagents】当前会话已启用原生子 Agent 分派（invoke_subagent），已注册四个专业只读子 Agent：requirement_analyst（需求分析）、architecture_researcher（架构与代码调研）、code_reviewer（代码与风险审查）、test_analyst（测试与验证分析）。',
+  '当任务包含多个相对独立的调研、审查或分析工作面时，可并行调用 invoke_subagent 分派给不同专业子 Agent；简单单一问题由主 Agent 直接处理。',
+  '专业子 Agent 仅负责只读取证与分析；主 Agent 负责汇总结果、执行代码修改、命令构建与最终验证。',
 ].join('\n');
 const nativeIdSchema = z.string().regex(/^[a-zA-Z0-9-]{32,128}$/);
 const usageSchema = z.object({ input_tokens: z.number().optional(), output_tokens: z.number().optional(), cache_read_tokens: z.number().optional() });
@@ -37,11 +42,12 @@ const toolCallSchema = z.object({ id: z.string().uuid(), name: z.string().max(10
 const sdkEventSchema = z.discriminatedUnion('event', [
   z.object({ event: z.literal('delta'), text: z.string() }),
   z.object({ event: z.literal('tool'), call: toolCallSchema }),
+  z.object({ event: z.literal('subagent'), action: z.enum(['start', 'done']), name: z.string().max(120), detail: z.string().max(500).optional() }),
   z.object({ event: z.literal('result'), conversation_id: nativeIdSchema.optional(), usage: usageSchema.optional() }),
   z.object({ event: z.literal('error'), text: z.string() }),
 ]);
 
-interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model' | 'baseUrl' | 'apiKey' | 'reasoningEffort' | 'developerInstructions' | 'runtimeAccess' | 'beforeWrite' | 'browser' | 'dictionaries' | 'authorizedDirectories' | 'toolGateway' | 'platformToolProvider' | 'onTurnStarted' | 'modelRequestGateway'> {
+interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model' | 'baseUrl' | 'apiKey' | 'reasoningEffort' | 'developerInstructions' | 'runtimeAccess' | 'delegationMode' | 'beforeWrite' | 'browser' | 'dictionaries' | 'authorizedDirectories' | 'toolGateway' | 'platformToolProvider' | 'onTurnStarted' | 'modelRequestGateway'> {
   executable: string;
   sidecar: string;
   projectName?: string;
@@ -268,13 +274,17 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
             const event = sdkEventSchema.parse(value);
             if (event.event === 'error') throw new Error(this.clean(event.text, 4000));
             if (event.event === 'delta') delta(event.text);
+            if (event.event === 'subagent') {
+              const suffix = event.detail ? ` · ${this.clean(event.detail, 240)}` : '';
+              this.emit({ threadId, type: 'tool', text: `Antigravity 子 Agent（${event.name}）${event.action === 'start' ? '已分派' : '已完成'}${suffix}` });
+            }
             if (event.event === 'result') {
               result = { conversationId: event.conversation_id, usage: usage(event.usage) };
               child.stdin.end();
             }
             if (event.event === 'tool') {
               const call = event.call;
-              if (toolIds.has(call.id) || toolIds.size >= 120 || !tools.some(tool => tool.name === call.name)) throw new Error('Antigravity 返回重复或未授权的工具调用');
+              if (toolIds.has(call.id) || toolIds.size >= (this.options.delegationMode === 'native' ? 300 : 120) || !tools.some(tool => tool.name === call.name)) throw new Error('Antigravity 返回重复或未授权的工具调用');
               toolIds.add(call.id);
               const request = { toolName: call.name, arguments: call.args, turnId, threadId, requestId: call.id, toolCallId: call.id };
               const execute = async (): Promise<Record<string, unknown>> => {
@@ -355,8 +365,9 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     this.active.set(threadId, { process: child, abort, finished });
     try {
       this.options.onTurnStarted?.(threadId, turnId);
-      const instructions = [PROJECT_TOOL_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
-      write({ event: 'turn', threadId, nativeId: binding.nativeId, model: this.options.model, baseUrl: this.options.baseUrl, apiKey: this.options.apiKey, cwd: privateWorkspace, home: this.options.home, prompt: prompt + overview, images, instructions, reasoning: this.options.reasoningEffort, maxModelCalls: this.options.maxModelCalls, tools });
+      const enableSubagents = this.options.delegationMode === 'native';
+      const instructions = [PROJECT_TOOL_INSTRUCTIONS, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
+      write({ event: 'turn', threadId, nativeId: binding.nativeId, model: this.options.model, baseUrl: this.options.baseUrl, apiKey: this.options.apiKey, cwd: privateWorkspace, home: this.options.home, prompt: prompt + overview, images, instructions, reasoning: this.options.reasoningEffort, maxModelCalls: this.options.maxModelCalls, enableSubagents, tools });
     } catch {
       await stop(new Error('Antigravity 请求无法发送'));
     }

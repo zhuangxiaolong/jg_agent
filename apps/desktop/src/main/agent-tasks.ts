@@ -479,7 +479,7 @@ export class AgentTaskRunner {
     const selectedModel = contract?.modelPolicy.kind === 'specified' ? contract.modelPolicy : undefined;
     const providerId = selectedModel?.providerRef ?? session.providerId;
     const model = selectedModel?.model ?? task.model ?? session.model;
-    if (kind === 'antigravity_sdk' && (!contract || !active.budget || !this.options.store.getAntigravitySettings().antigravity_sdk)) throw new Error('Antigravity SDK 需要启用并绑定只读任务契约');
+    if (kind === 'antigravity_sdk' && (!contract || !active.budget || !this.options.store.getAntigravitySettings().antigravity_sdk)) throw new Error('Antigravity SDK 需要启用并绑定受控任务契约');
     const sdkRoot = path.join(this.options.resourcesRoot, 'runtime', 'antigravity_sdk');
     const executable = kind === 'jinggong' ? this.options.jinggongExecutable : kind === 'claude_agent_sdk' ? this.options.claudeExecutable : this.options.codexExecutable;
     if (!task.contractVersion && !existsSync(executable)) throw new Error(`${kind === 'jinggong' ? 'Jinggong' : 'Codex'} Runtime 尚未部署`);
@@ -539,6 +539,8 @@ export class AgentTaskRunner {
     if (kind === 'antigravity_sdk') return new AntigravityRuntimeAdapter({
       ...runtimeOptions, executable: path.join(sdkRoot, 'python', 'python.exe'), sidecar: path.join(sdkRoot, 'sidecar.py'),
       baseUrl: provider.baseUrl.replace(/\/v1(?:beta)?\/?$/i, '').replace(/\/$/, ''),
+      delegationMode: 'off',
+      isFullAccess: () => true,
       maxModelCalls: active.budget!.policy.maxModelRequests - active.budget!.snapshot().modelTurns,
       sanitizeToolResult: data => { this.options.settings.assertCleanValue(data); return data; },
     });
@@ -564,7 +566,8 @@ export class AgentTaskRunner {
     if (!task || task.status !== 'PENDING' || this.active.has(taskId) || this.preparing.has(taskId) || this.closing) return;
     if (task.workspaceMode === 'worktree') {
       const contract = this.options.store.getAgentTaskContractVersions(task.sessionId, task.id).at(-1)?.contract;
-      if (!this.options.prepareTaskWorkspace || task.runtimeKind !== 'codex' || !contract || contract.contractVersion !== task.contractVersion || !contract.permissions.includes('write_workspace')) {
+      const supportsWorktree = task.runtimeKind === 'codex' || task.runtimeKind === 'antigravity_sdk';
+      if (!this.options.prepareTaskWorkspace || !supportsWorktree || !contract || contract.contractVersion !== task.contractVersion || !contract.permissions.includes('write_workspace')) {
         this.blockGovernance(task, new GovernanceError('worktree_execution_not_supported'));
         return;
       }

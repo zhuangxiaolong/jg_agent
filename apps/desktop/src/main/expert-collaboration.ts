@@ -67,7 +67,8 @@ export function registerExpertCollaborationIpc(options: CollaborationOptions): v
   const { handle, store, runner, settings } = options;
   function assertTaskMode(task: ExpertTaskSpec, session: Session): void {
     if (task.permissionTier === 'read_only' && task.workspaceMode === 'read') return;
-    if (task.permissionTier !== 'workspace_write' || task.workspaceMode !== 'worktree' || task.role !== 'developer' || !session.projectId || !session.branch || session.branch === '(detached)' || (task.execution?.runtimeKind ?? session.runtimeKind ?? 'codex') !== 'codex') throw new Error('隔离写入需要项目分支、开发角色和支持受控写入的 Codex 模型');
+    const targetRuntime = task.execution?.runtimeKind ?? session.runtimeKind ?? 'codex';
+    if (task.permissionTier !== 'workspace_write' || task.workspaceMode !== 'worktree' || task.role !== 'developer' || !session.projectId || !session.branch || session.branch === '(detached)' || (targetRuntime !== 'codex' && targetRuntime !== 'antigravity_sdk')) throw new Error('隔离写入需要项目分支、开发角色和支持受控写入的 Codex 或 Antigravity SDK 模型');
   }
   function assertExecution(execution: NonNullable<ExpertTaskSpec['execution']>): void {
     const provider = settings.profiles().find(item => item.id === execution.providerId);

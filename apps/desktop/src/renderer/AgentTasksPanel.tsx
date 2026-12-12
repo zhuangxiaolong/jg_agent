@@ -162,7 +162,8 @@ function SessionAgentTasksPanel({ api, session, providers, antigravityEnabled, t
     return <select aria-label={`${task.expertName}的 Runtime 和模型`} disabled={busy} value={task.execution ? String(selected) : ''} onChange={event => {
       const value = event.target.value;
       const execution = value === '' ? undefined : executionChoices[Number(value)]?.execution;
-      const supportsWrite = (execution?.runtimeKind ?? session.runtimeKind ?? 'codex') === 'codex';
+      const targetRuntime = execution?.runtimeKind ?? session.runtimeKind ?? 'codex';
+      const supportsWrite = targetRuntime === 'codex' || targetRuntime === 'antigravity_sdk';
       void editPlannedTask(plan, task.taskKey, { execution, ...(!supportsWrite ? { workspaceMode: 'read', permissionTier: 'read_only' } : {}) });
     }}>
       <option value="">继承主会话模型</option>
@@ -174,7 +175,8 @@ function SessionAgentTasksPanel({ api, session, providers, antigravityEnabled, t
   function workspaceSelect(plan: ExpertCollaborationPlan, task: ExpertTaskSpec) {
     if (task.role !== 'developer') return null;
     if (plan.status !== 'review') return <small>{task.workspaceMode === 'worktree' ? '独立 Worktree · 文件写入' : '共享工作区 · 只读'}</small>;
-    const canWrite = Boolean(session.projectId && session.branch && session.branch !== '(detached)') && (task.execution?.runtimeKind ?? session.runtimeKind ?? 'codex') === 'codex';
+    const targetRuntime = task.execution?.runtimeKind ?? session.runtimeKind ?? 'codex';
+    const canWrite = Boolean(session.projectId && session.branch && session.branch !== '(detached)') && (targetRuntime === 'codex' || targetRuntime === 'antigravity_sdk');
     return <select aria-label={`${task.expertName}的工作区权限`} disabled={busy} value={task.workspaceMode} onChange={event => {
       const write = event.target.value === 'worktree';
       const constraints = task.constraints.filter(item => item !== '不得修改工作区、提交或推送 Git' && item !== '只在任务独立 Worktree 写入，不得删除文件、提交或推送 Git');

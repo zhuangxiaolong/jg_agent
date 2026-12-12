@@ -6,7 +6,7 @@ import { lstat, mkdir, realpath, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { automaticAgentTaskAvailability, classifyRetryFailure, CONTROLLED_ANALYSIS_TEST_SUITE_VERSION, createExpertCollaborationPlan, taskContentHash } from '../../../../packages/agent-orchestrator/src';
 import { classifyModelRouteTask, CLAUDE_AGENT_SDK_RUNTIME_VERSION, CODEX_MODEL_RETRY_OVERRIDES, CODEX_RUNTIME_VERSION, createClaudeAgentSdkRuntimeAdapter, createCodexRuntimeAdapter, createJinggongRuntimeAdapter, createRuntimeManager, JINGGONG_RUNTIME_VERSION, resolveModelRoute, RUNTIME_CAPABILITIES_VERSION, runtimeEnvironment, type AuthorizedDirectoryPolicy, type ClaudeRuntimeOptions, type ModelRouteResolution, type RuntimeEvent, type RuntimeLifecycleEvent, type RuntimeOptions } from '../../../../packages/agent-runtime/src';
-import { AntigravityRuntimeAdapter, ANTIGRAVITY_CAPABILITIES_VERSION } from '../../../../packages/agent-runtime/src/antigravity-adapter';
+import { AntigravityRuntimeAdapter, ANTIGRAVITY_CAPABILITIES_VERSION, ANTIGRAVITY_SDK_VERSION } from '../../../../packages/agent-runtime/src/antigravity-adapter';
 import { AntigravityCliRuntimeAdapter, ANTIGRAVITY_CLI_CAPABILITIES_VERSION } from '../../../../packages/agent-runtime/src/antigravity-cli-adapter';
 import { AuthorizedDirectoryBroker } from '../../../../packages/agent-runtime/src/authorized-directory-broker';
 import { RUNTIME_EXECUTION_RULES_VERSION } from '../../../../packages/agent-runtime/src/execution-instructions';
@@ -351,7 +351,7 @@ export class SessionTurnService {
 
   sessionDelegationMode(session: Session): AgentDelegationMode {
     const runtimeKind = session.runtimeKind ?? this.deps.getStore().getRuntimeKind();
-    return runtimeKind === 'codex' ? session.delegationMode ?? 'native' : runtimeKind === 'jinggong' ? 'governed' : 'off';
+    return runtimeKind === 'codex' || runtimeKind === 'antigravity_sdk' ? session.delegationMode ?? 'native' : runtimeKind === 'jinggong' ? 'governed' : 'off';
   }
 
   agentOrchestrationAvailability(session: Session): AgentOrchestrationAvailability {
@@ -359,17 +359,17 @@ export class SessionTurnService {
     const settings = this.deps.getSettings();
     const runtimeKind = session.runtimeKind ?? store.getRuntimeKind();
     const delegationMode = this.sessionDelegationMode(session);
-    const runtimeVersion = runtimeKind === 'jinggong' ? JINGGONG_RUNTIME_VERSION : runtimeKind === 'codex' ? CODEX_RUNTIME_VERSION : runtimeKind === 'claude_agent_sdk' ? CLAUDE_AGENT_SDK_RUNTIME_VERSION : session.runtimeVersion ?? 'unknown';
+    const runtimeVersion = runtimeKind === 'jinggong' ? JINGGONG_RUNTIME_VERSION : runtimeKind === 'codex' ? CODEX_RUNTIME_VERSION : runtimeKind === 'claude_agent_sdk' ? CLAUDE_AGENT_SDK_RUNTIME_VERSION : runtimeKind === 'antigravity_sdk' ? ANTIGRAVITY_SDK_VERSION : session.runtimeVersion ?? 'unknown';
     const provider = settings.profiles().find(item => item.id === (session.providerId ?? '')) ?? (!session.providerId ? settings.profiles()[0] : undefined);
     const identity = { runtimeKind, runtimeVersion, providerId: provider?.id ?? '', modelId: session.model, wireApi: 'responses' };
     const capabilities = store.listRuntimeCapabilityCertifications().filter(item => item.runtimeKind === runtimeKind && item.runtimeVersion === runtimeVersion && item.providerId === identity.providerId && item.modelId === identity.modelId && item.wireApi === identity.wireApi && item.testSuiteVersion === CONTROLLED_ANALYSIS_TEST_SUITE_VERSION).sort((left, right) => Date.parse(right.testedAt) - Date.parse(left.testedAt));
     const latest: AgentOrchestrationAvailability['capabilities'] = {};
     for (const item of capabilities) if (latest[item.capability] === undefined) latest[item.capability] = item.testStatus;
-    const supportedRuntime = runtimeKind === 'codex' || runtimeKind === 'jinggong' || runtimeKind === 'claude_agent_sdk';
+    const supportedRuntime = runtimeKind === 'codex' || runtimeKind === 'jinggong' || runtimeKind === 'claude_agent_sdk' || runtimeKind === 'antigravity_sdk';
     const available = delegationMode === 'governed' && supportedRuntime && !!this.deps.getAgentTaskRunner() && !!session.projectId;
     const reason = available
       ? '已取消 Runtime、Provider 和 Model 预认证门禁；子 Agent 复用当前会话配置并按任务契约和预算执行。'
-      : delegationMode === 'native' ? '当前会话使用 Codex 原生 Multi-Agent V2，平台治理型子 Agent 已关闭。'
+      : delegationMode === 'native' ? (runtimeKind === 'antigravity_sdk' ? '当前会话使用 Antigravity 原生 Subagents；如需精工受控多 Agent 编排，可在会话设置中切换为“精工受控任务”。' : '当前会话使用 Codex 原生 Multi-Agent V2，平台治理型子 Agent 已关闭。')
         : delegationMode === 'off' ? '当前会话已关闭子 Agent。'
           : !supportedRuntime ? `${runtimeKind} Runtime 暂不支持平台受控子 Agent。`
             : !session.projectId ? '当前会话未关联项目，不能启动子 Agent。' : '子 Agent 服务尚未就绪。';
@@ -531,8 +531,9 @@ export class SessionTurnService {
       const reasoningEffort = schedule?.reasoningEffort ?? (savedProvider ? modelDefaults?.reasoningEffort : undefined);
       const createdAt = new Date().toISOString();
       if (runtimeKind === 'antigravity_cli' && !store.getAntigravitySettings().antigravity_cli) throw new Error('请先在运行时设置中启用 Antigravity CLI');
-      const delegationMode = runtimeKind === 'codex' ? input.delegationMode ?? 'native' : 'off';
-      if (runtimeKind !== 'codex' && input.delegationMode !== undefined && input.delegationMode !== 'off') throw new Error('Multi-Agent 委派模式仅适用于 Codex Runtime');
+      const supportsMultiAgent = runtimeKind === 'codex' || runtimeKind === 'antigravity_sdk';
+      const delegationMode = supportsMultiAgent ? input.delegationMode ?? 'native' : 'off';
+      if (!supportsMultiAgent && input.delegationMode !== undefined && input.delegationMode !== 'off') throw new Error('Multi-Agent 委派模式仅适用于 Codex 或 Antigravity SDK Runtime');
       const session: Session = { id: sessionId, workMode: input.workMode, ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}), ...(project ? { projectId: project.id } : {}), ...(deliveryProject ? { deliveryProjectId: deliveryProject.id } : {}), title: initialSessionTitle(jiraIssue), ...(input.alias?.trim() ? { alias: input.alias.trim() } : {}), workspacePath, ...(branch ? { branch } : {}), ...(baseBranch ? { baseBranch } : {}), runtimeKind, delegationMode, status: 'idle', createdAt, model, providerId: provider?.id, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}), readAccess: { mode: 'full', directories: [] }, ...(detected ? { system: detected.system } : {}), ...(jiraIssue ? { jiraIssue, jiraProjectKey, requirementAdmission } : {}) };
       store.saveSession(session);
       sessionSaved = true;
@@ -675,7 +676,7 @@ export class SessionTurnService {
     collect(projectContext?.candidates ?? []);
     collect(verifiedSkills);
     collect(historyCandidates);
-    const professional = expert?.profile ? '\n' + expertInstructions(expert) + '\n' + buildExpertCollaborationGuidance(expert, delegationMode, delegationMode === 'native') + (verifiedSkills.length ? '\n已匹配的 Skill：' + verifiedSkills.map(s => s.title).join('、') : '') : developmentMode ? '' : '你是精工Agent交付助手。回答产品操作问题时，优先使用本轮匹配的产品手册并注明来源。';
+    const professional = expert?.profile ? '\n' + expertInstructions(expert) + '\n' + buildExpertCollaborationGuidance(expert, delegationMode, delegationMode === 'native', kind) + (verifiedSkills.length ? '\n已匹配的 Skill：' + verifiedSkills.map(s => s.title).join('、') : '') : developmentMode ? '' : '你是精工Agent交付助手。回答产品操作问题时，优先使用本轮匹配的产品手册并注明来源。';
     const legacyInstructions = () => buildDeveloperContext(documents, memories) + (developmentMode ? codexMemoryContext + projectInstructions + jiraContext + admissionContext + taskInstruction : '') + professional + profileContext + sessionHistoryContext(historyCandidates) + manualStatusInstruction + manualFallbackContext + ((!session.runtimeThreadId || (session.runtimeCapabilitiesVersion ?? 0) < capabilitiesVersion) ? sharedSessionContext(store, session) : '') + (previousHistory ? '\n【工具升级前会话历史摘录，仅供参考】\n' + previousHistory : '') + browserInstruction + computerInstruction + skillInstructions;
     const performanceIdentity = performanceService?.identity(session);
     const useUnifiedContext = !!performanceService && !!performanceSettings?.unifiedContextEnabled && performanceSettings.contextOptimizationEnabled && performanceService.telemetry.isEnabled(session.runtimeKind, performanceIdentity?.workspaceId);
@@ -719,7 +720,7 @@ export class SessionTurnService {
       else if (event === 'app_server_initialize_start') lifecycleSpans.set('initialize', performanceService?.telemetry.startSpan(traceId, { stage: 'runtime.initialize', operation: `${kind}.app_server_initialize` }));
       else if (event === 'app_server_initialized') performanceService?.telemetry.endSpan(lifecycleSpans.get('initialize'), 'completed');
     };
-    const orchestrationProvider = developmentMode && agentTaskRunner && provider && (kind === 'jinggong' || (kind === 'codex' && delegationMode === 'governed')) ? createAgentOrchestrationProvider({
+    const orchestrationProvider = developmentMode && agentTaskRunner && provider && (kind === 'jinggong' || ((kind === 'codex' || kind === 'antigravity_sdk') && delegationMode === 'governed')) ? createAgentOrchestrationProvider({
       store, runner: agentTaskRunner, session, orchestrationId: ticket.orchestrationId, runtimeKind: kind,
       assertCurrent: request => {
         runs.assertCurrent(ticket);

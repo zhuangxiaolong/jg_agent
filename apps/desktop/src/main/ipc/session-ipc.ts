@@ -203,7 +203,8 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
       const currentProvider = settings.profiles().find(item => item.id === session.providerId);
       if (currentProvider) runtimeKind = resolveModelRuntime(currentProvider, session.model, runtimeKind);
     }
-    if (runtimeKind !== 'codex' && options.delegationMode !== undefined && options.delegationMode !== 'off') throw new Error('只有 Codex Runtime 可以配置原生或治理型 Multi-Agent');
+    const supportsMultiAgent = (kind: string) => kind === 'codex' || kind === 'antigravity_sdk';
+    if (!supportsMultiAgent(runtimeKind) && options.delegationMode !== undefined && options.delegationMode !== 'off') throw new Error('只有 Codex 或 Antigravity SDK Runtime 可以配置原生或治理型 Multi-Agent');
     if (runtimeKind === 'antigravity_cli' && options.reasoningEffort !== undefined) throw new Error('Antigravity CLI 使用模型默认推理档位');
     if (options.runtimeKind === 'antigravity_cli' && !store.getAntigravitySettings().antigravity_cli) throw new Error('请先在运行时设置中启用 Antigravity CLI');
     if (options.runtimeKind && isRetiredRuntime(runtimeKind)) throw new Error('该运行时已停用，请选择 Codex 或 Claude Runtime');
@@ -211,7 +212,7 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     creating.add(session.id);
     try {
       if (Object.keys(options).length === 1 && options.delegationMode !== undefined) {
-        if (runtimeKind !== 'codex') throw new Error('只有 Codex Runtime 可以配置 Multi-Agent 委派模式');
+        if (!supportsMultiAgent(runtimeKind)) throw new Error('只有 Codex 或 Antigravity SDK Runtime 可以配置 Multi-Agent 委派模式');
         if (sessionDelegationMode(session) === options.delegationMode) return session;
         await runtimes.closeSession(session.id);
         const updated: Session = { ...session, delegationMode: options.delegationMode, runtimeThreadId: undefined, runtimeNativeSessionId: undefined, runtimeVersion: undefined, runtimeCapabilitiesVersion: undefined };
@@ -233,7 +234,7 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
           return session;
         }
         await runtimes.closeSession(session.id);
-        const delegationMode = runtimeKind === 'codex' ? session.delegationMode ?? 'native' : 'off';
+        const delegationMode = supportsMultiAgent(runtimeKind) ? session.delegationMode ?? 'native' : 'off';
         const updated: Session = { ...session, ...(isRetiredRuntime(session.runtimeKind) ? { providerId: undefined, model: '' } : {}), ...(runtimeKind === 'antigravity_cli' ? { reasoningEffort: undefined } : {}), runtimeKind, delegationMode, modelRouteTaskType: undefined, runtimeThreadId: undefined, runtimeNativeSessionId: undefined, runtimeVersion: undefined, runtimeCapabilitiesVersion: undefined };
         store.saveSession(updated);
         if (isRetiredRuntime(session.runtimeKind)) emit(session.id, 'status', '已确认切换停用的运行时，历史消息已保留。');
@@ -255,7 +256,7 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
       if ((routeTaskType || isAntigravityRuntime(options.runtimeKind) || options.runtimeKind === 'antigravity_cli') && options.runtimeKind !== inferred) throw new Error('所选模型与目标 Runtime 不匹配');
       runtimeKind = inferred;
       if (runtimeKind === 'claude_agent_sdk') assertClaudeModelCompatible({ ...session, runtimeKind, providerId, model });
-      const delegationMode = runtimeKind === 'codex' ? options.delegationMode ?? session.delegationMode ?? 'native' : 'off';
+      const delegationMode = supportsMultiAgent(runtimeKind) ? options.delegationMode ?? session.delegationMode ?? 'native' : 'off';
       const configurationChanged = runtimeKind !== (session.runtimeKind ?? 'codex') || delegationMode !== sessionDelegationMode(session) || providerId !== session.providerId || model !== session.model || (options.system !== undefined && options.system !== session.system);
       if (configurationChanged) await runtimes.closeSession(session.id);
       const explicitModelChoice = options.providerId !== undefined || options.model !== undefined || options.runtimeKind !== undefined;
