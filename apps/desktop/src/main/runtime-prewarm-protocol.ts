@@ -20,4 +20,10 @@ export type RuntimePrewarmResponse = {
   type: 'child';
   pid: number;
   active: boolean;
+} | {
+  /** 后台全量校验通过且前后元数据指纹一致，主进程据此登记完整性缓存。 */
+  type: 'verified';
+  kind: RuntimeKind;
+  fingerprint: string;
+  manifest: RuntimeManifest;
 };

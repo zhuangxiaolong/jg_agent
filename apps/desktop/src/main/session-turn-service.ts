@@ -34,6 +34,7 @@ import { createAgentOrchestrationProvider } from './agent-orchestration';
 import { automaticAgentTaskSummary, type AgentTaskRunner } from './agent-tasks';
 import { verifyAntigravityCli } from './antigravity-cli';
 import type { AntigravityPrewarmPool } from './antigravity-prewarm';
+import { recordAntigravityTimings } from './antigravity-timings';
 import type { BrowserManager } from './browser';
 import type { CodexAppServerPrewarm } from './codex-app-server-prewarm';
 import { buildCodexMemoryContext, readCodexMemorySummary } from './codex-memory';
@@ -606,8 +607,10 @@ export class SessionTurnService {
       if (!runtimePrewarm) throw new Error('Runtime 后台服务尚未就绪');
       const verifySpan = performanceService?.telemetry.startSpan(performanceService.traceId(session.id), { stage: 'runtime.initialize', operation: `${kind === 'claude_agent_sdk' ? 'claude' : kind}.integrity_verify` });
       let verifyStatus: 'completed' | 'failed' = 'failed';
-      try { await runtimePrewarm.verify(kind); verifyStatus = 'completed'; }
-      finally { performanceService?.telemetry.endSpan(verifySpan, verifyStatus); }
+      let verifyCached: boolean | undefined;
+      try { verifyCached = (await runtimePrewarm.verifyDetailed(kind)).cached; verifyStatus = 'completed'; }
+      // itemCount：0 = 命中进程内元数据指纹缓存，1 = 重算了全量 SHA-256。
+      finally { performanceService?.telemetry.endSpan(verifySpan, verifyStatus, verifyCached === undefined ? {} : { itemCount: verifyCached ? 0 : 1 }); }
     }
     runs.assertCurrent(ticket);
     if (!provider || !provider.models.includes(session.model)) throw new Error('请先在模型设置中配置中转站和模型，并为会话选择有效配置');
@@ -815,6 +818,7 @@ export class SessionTurnService {
         const current = store.getSession(session.id);
         if (current?.runtimeThreadId === threadId && current.runtimeKind === kind) store.saveSession({ ...current, runtimeNativeSessionId: nativeId });
       },
+      onTimings: (_threadId, timings) => { if (performanceService) recordAntigravityTimings((stage, operation, durationMs) => performanceService.recordCompletedSpan(session.id, stage, operation, durationMs), timings); },
     } : undefined;
     const reuseKey = kind === 'codex' && !selectedPlugins
       ? await codexRuntimeReuseKey(runtimeOptions, session.workspacePath, readAccess)

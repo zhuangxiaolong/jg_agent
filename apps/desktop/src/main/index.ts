@@ -24,7 +24,7 @@ import { WeComDesktopNotificationService, type WeComDeliveryRepository } from '.
 import { WorkspaceService } from '../../../../packages/workspace/src';
 import { AgentTaskRunner } from './agent-tasks';
 import { verifyAntigravityCli } from './antigravity-cli';
-import { AntigravityPrewarmPool } from './antigravity-prewarm';
+import { AntigravityPrewarmPool, resolveAntigravityPrewarmPolicy } from './antigravity-prewarm';
 import { BrowserManager } from './browser';
 import { ensureBuiltinDictionaries } from './bundled-dictionaries';
 import { ensureBundledOperationManuals } from './bundled-operation-manuals';
@@ -471,7 +471,8 @@ if (primaryInstance) app.whenReady().then(async () => {
     home: path.join(dataRoot, 'runtime', 'homes', 'antigravity_sdk'),
     isEnabled: () => store.getAntigravitySettings().antigravity_sdk,
   });
-  await antigravityPrewarm.updatePolicy({ enabled: performanceSettings.runtimeReuseEnabled, idleTtlMs: performanceSettings.runtimeReuseIdleTtlMs, maxIdleInstances: performanceSettings.runtimeReuseMaxIdleInstances });
+  // Antigravity 预热池走速度优先默认值（15 分钟 / 5 个），共享设置只沿用开关且只能调高，避免被 Codex 默认值覆盖。
+  await antigravityPrewarm.updatePolicy(resolveAntigravityPrewarmPolicy(performanceSettings));
   images = new JiraImageStore(dataRoot);
   const windowIcon = process.platform === 'win32' ? path.join(resourcesRoot, 'branding/app.ico') : path.join(__dirname, 'renderer/assets/app-icon.png');
   window = new BrowserWindow({

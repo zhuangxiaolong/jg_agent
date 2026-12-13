@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { RuntimeHealth, RuntimeKind } from '../../../../packages/domain/src';
+import { RuntimeIntegrityCache, runtimeComponentPaths } from './runtime-integrity';
 import type { RuntimeManifest, RuntimePrewarmRequest, RuntimePrewarmResponse } from './runtime-prewarm-protocol';
 
 const kinds: RuntimeKind[] = ['codex', 'claude_agent_sdk', 'antigravity_sdk'];
@@ -25,7 +26,9 @@ export class RuntimePrewarmService {
   private readonly workerChildren = new Map<Worker, Set<number>>();
   private readonly retirements = new Set<Promise<void>>();
   private readonly checks = new Map<string, Promise<RuntimeHealth>>();
-  private readonly verifications = new Map<RuntimeKind, Promise<RuntimeManifest>>();
+  private readonly verifications = new Map<RuntimeKind, Promise<{ manifest: RuntimeManifest; cached: boolean }>>();
+  private readonly integrity = new RuntimeIntegrityCache();
+  private readonly manifestViews = new WeakMap<Promise<{ manifest: RuntimeManifest; cached: boolean }>, Promise<RuntimeManifest>>();
   private readonly health = new Map<RuntimeKind, { key: string; value: RuntimeHealth }>();
   private readonly queue: RuntimeKind[] = [];
   private nextId = 0;
@@ -89,12 +92,23 @@ export class RuntimePrewarmService {
     return checking;
   }
 
-  /** 真实任务仍逐轮全量验证，不把启动时的健康快照当作资源完整性证明。 */
+  /** 真实任务每轮校验：元数据指纹未变直接放行；首次或指纹变化时交给 Worker 重算全量 SHA-256。 */
   verify(kind: RuntimeKind): Promise<RuntimeManifest> {
+    const detailed = this.verifyDetailed(kind);
+    // 同时发起的校验共用同一个 Promise（与合并进行中校验的既有约定一致）。
+    let manifest = this.manifestViews.get(detailed);
+    if (!manifest) { manifest = detailed.then(result => result.manifest); this.manifestViews.set(detailed, manifest); }
+    return manifest;
+  }
+
+  verifyDetailed(kind: RuntimeKind): Promise<{ manifest: RuntimeManifest; cached: boolean }> {
+    if (this.stopped) return Promise.reject(new Error('Runtime 后台服务已关闭'));
     const existing = this.verifications.get(kind);
     if (existing) return existing;
     this.foreground += 1;
-    const verifying = this.request({ ...this.configuration(kind), method: 'verify' }, true).then(result => result as RuntimeManifest).finally(() => {
+    const { root, entrypoint } = runtimeComponentPaths(this.options.resourcesRoot, kind);
+    const full = () => this.request({ ...this.configuration(kind), method: 'verify' }, true).then(result => result as RuntimeManifest);
+    const verifying = this.integrity.verify(root, kind, entrypoint, full).finally(() => {
       this.foreground -= 1;
       if (this.verifications.get(kind) === verifying) this.verifications.delete(kind);
     });
@@ -112,6 +126,13 @@ export class RuntimePrewarmService {
     const children = new Set<number>();
     this.workerChildren.set(worker, children);
     worker.on('message', (message: RuntimePrewarmResponse) => {
+      if ('type' in message && message.type === 'verified') {
+        if (this.workerChildren.has(worker) && !this.stopped) {
+          const { root, entrypoint } = runtimeComponentPaths(this.options.resourcesRoot, message.kind);
+          this.integrity.remember(root, message.kind, entrypoint, message.fingerprint, message.manifest);
+        }
+        return;
+      }
       if ('type' in message) {
         if (this.workerChildren.has(worker) && Number.isSafeInteger(message.pid) && message.pid > 0 && message.pid !== process.pid) {
           if (message.active) children.add(message.pid); else children.delete(message.pid);

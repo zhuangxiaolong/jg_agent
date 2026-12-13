@@ -66,11 +66,13 @@ const events: RuntimeEvent[] = [];
 let nativeId: string | undefined;
 let approve = false;
 let rememberWrite = false;
+const timingLog: Array<Record<string, number>> = [];
 const options = {
   executable: path.join(root, 'python', 'python.exe'), sidecar: path.resolve('runtime/antigravity/sidecar.py'),
   home: path.join(directory, 'runtime'), baseUrl: `http://127.0.0.1:${port}`, model: 'gemini-4-argon', apiKey: 'test-antigravity-key',
   beforeWrite: async () => {}, onNativeSessionId: (_threadId: string, id: string) => { nativeId = id; }, timeoutMs: 20000,
   runtimeAccess: 'confirm' as const,
+  onTimings: (_threadId: string, timings: Record<string, number>) => { timingLog.push(timings); },
   isToolAlwaysAllowed: (tool: string) => store.isAntigravityToolAlwaysAllowed(workspace, tool),
 };
 const adapters: AntigravityRuntimeAdapter[] = [];
@@ -88,6 +90,7 @@ const makeAdapter = () => {
 };
 async function turn(adapter: AntigravityRuntimeAdapter, id: string, prompt: string) {
   events.length = 0;
+  timingLog.length = 0;
   await adapter.sendTurn(id, prompt, workspace);
   assert.equal(events.filter(event => event.type === 'status' && event.text === 'completed').length, 1);
   return events.filter(event => event.type === 'delta').map(event => event.text).join('');
@@ -105,6 +108,13 @@ try {
   assert.match(requests[0].url, /\/v1beta\/models\/gemini-4-argon:streamGenerateContent/);
   assert.equal(requests[0].key, 'Bearer test-antigravity-key');
   assert.equal(events.at(-1)?.usage?.inputTokens, 13);
+  // 分段耗时埋点：本地初始化（代理/Agent 进入）与模型调用（上游首字节/首个数据/总耗时）分开回传。
+  const coldTimings = timingLog.at(-1)!;
+  assert.ok(coldTimings, '每轮完成都应回传 Sidecar 分段耗时');
+  for (const key of ['proxy_init_ms', 'agent_enter_ms', 'local_setup_ms', 'chat_dispatch_ms', 'first_token_ms', 'model_first_ttfb_ms', 'model_first_data_ms', 'model_total_ms', 'turn_total_ms', 'ipc_first_delta_ms']) assert.equal(typeof coldTimings[key], 'number', key);
+  assert.equal(coldTimings.harness_reused, 0);
+  assert.ok(coldTimings.model_calls >= 1);
+  console.log('冷启动首轮分段耗时', JSON.stringify(coldTimings));
   await imageTurn(initial, thread);
   const imagePart = requests.at(-1)?.body.contents?.at(-1)?.parts?.find((part: { inlineData?: { mimeType?: string; data?: string } }) => part.inlineData);
   assert.equal(imagePart?.inlineData?.mimeType, 'image/png');
@@ -166,7 +176,35 @@ try {
   assert.ok(requests.some(request => JSON.stringify(request.body).includes('等待取消')), '取消前模型请求已到达测试服务');
   await resumed.cancelRun(cancelId);
   await cancelled;
-  console.log('Antigravity SDK 实包通过流式响应、用量、图片输入、进程重启恢复、文件读取、审批拒绝/批准、中转故障和取消。');
+
+  // 预热：Sidecar 在 prewarm 阶段已启动 localharness 与常驻 SSE 代理，首轮直接复用（代理初始化为 0）。
+  const warmed = makeAdapter();
+  await warmed.prewarm();
+  assert.equal(warmed.isWorkerAlive(), true);
+  const warmThread = await warmed.startSession(workspace);
+  assert.equal(await turn(warmed, warmThread, '预热首轮'), 'hello-from-sdk');
+  const warmTimings = timingLog.at(-1)!;
+  assert.equal(warmTimings.harness_reused, 1, '首轮应复用预热的 localharness');
+  assert.equal(warmTimings.proxy_init_ms, 0, '首轮应复用预热阶段启动的 SSE 代理');
+  assert.equal(typeof warmTimings.prewarm_proxy_init_ms, 'number');
+  console.log('预热首轮分段耗时', JSON.stringify(warmTimings));
+  // 上下文变化导致 Agent 重建时，复用上一轮结束后后台补位的备用 harness。
+  warmed.rebindTurnContext({ developerInstructions: '第二轮的检索上下文' });
+  assert.equal(await turn(warmed, warmThread, '上下文变化后的下一轮'), 'hello-from-sdk');
+  const rebuiltTimings = timingLog.at(-1)!;
+  assert.equal(rebuiltTimings.agent_reused, 0);
+  assert.equal(rebuiltTimings.harness_reused, 1, 'Agent 重建应复用后台补位的备用 harness');
+  console.log('上下文变化重建分段耗时', JSON.stringify(rebuiltTimings));
+  // 同签名的下一轮直接复用 Agent，并复用到中转站的 keep-alive 连接。
+  assert.equal(await turn(warmed, warmThread, '同上下文的再一轮'), 'hello-from-sdk');
+  const reusedTimings = timingLog.at(-1)!;
+  assert.equal(reusedTimings.agent_reused, 1);
+  assert.equal(reusedTimings.agent_enter_ms, 0);
+  assert.ok(reusedTimings.model_reused_connections >= 1, '上游连接应 keep-alive 复用');
+  console.log('复用 Agent 分段耗时', JSON.stringify(reusedTimings));
+  await warmed.close();
+
+  console.log('Antigravity SDK 实包通过预热复用、备用 harness、上游连接复用、分段耗时埋点、流式响应、用量、图片输入、进程重启恢复、文件读取、审批拒绝/批准、中转故障和取消。');
 } finally {
   await Promise.allSettled(adapters.map(adapter => adapter.close()));
   server.closeAllConnections();

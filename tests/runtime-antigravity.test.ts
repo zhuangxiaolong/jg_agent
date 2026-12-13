@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tmpdir } from 'node:os';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { getRuntimeCapabilities } from '../packages/domain/src/runtime-capabilities';
 import { isRetiredRuntime, resolveModelRuntime, runtimeForModel } from '../packages/domain/src/runtime-compatibility';
@@ -11,7 +12,8 @@ import { LocalStore } from '../packages/storage/src';
 import { AntigravityRuntimeAdapter } from '../packages/agent-runtime/src/antigravity-adapter';
 import { browserActionSchema } from '../packages/agent-runtime/src/browser-tool';
 import { antigravityCliArguments, antigravityCliEnvironment, configureAntigravityCliHome, withAntigravityCliRelayRetries } from '../packages/agent-runtime/src/antigravity-cli-adapter';
-import { AntigravityPrewarmPool } from '../apps/desktop/src/main/antigravity-prewarm';
+import { ANTIGRAVITY_PREWARM_DEFAULTS, AntigravityPrewarmPool, resolveAntigravityPrewarmPolicy } from '../apps/desktop/src/main/antigravity-prewarm';
+import { RuntimeIntegrityCache, verifyRuntimeManifestAsync } from '../apps/desktop/src/main/runtime-integrity';
 
 test('模型 ID 与已保存的别名共用 Gemini SDK 路由', () => {
   assert.equal(runtimeForModel('google/gemini-4-argon'), 'antigravity_sdk');
@@ -177,53 +179,177 @@ test('Antigravity CLI 中转临时失败重试十次后成功，第十次重试�
   assert.equal(requests, 1);
 });
 
-test('AntigravityPrewarmPool 启动预热、首次取用并后台补热，停用策略时立即回收', async () => {
-  let created = 0;
-  let closed = 0;
+interface FakeAdapter { id: number; alive: boolean; closed: number; release?: () => void }
+
+/** 构造可观察的假 Sidecar：记录创建/关闭次数，可选择让 prewarm 挂起直到手动放行。 */
+function fakePool(options: { hold?: boolean } = {}) {
+  const adapters: FakeAdapter[] = [];
   const pool = new AntigravityPrewarmPool({
-    executable: 'python.exe',
-    sidecar: 'sidecar.py',
-    home: 'home',
-    createAdapter: options => {
-      created += 1;
-      let alive = false;
+    executable: 'python.exe', sidecar: 'sidecar.py', home: 'home',
+    createAdapter: adapterOptions => {
+      const state: FakeAdapter = { id: adapters.length + 1, alive: false, closed: 0 };
+      adapters.push(state);
       return {
+        state,
         prewarm: async () => {
-          options.onLifecycle?.('app_server_spawn_start');
-          options.onLifecycle?.('app_server_spawned');
-          options.onLifecycle?.('app_server_initialize_start');
-          alive = true;
-          options.onLifecycle?.('app_server_initialized');
+          adapterOptions.onLifecycle?.('app_server_spawn_start');
+          adapterOptions.onLifecycle?.('app_server_spawned');
+          adapterOptions.onLifecycle?.('app_server_initialize_start');
+          if (options.hold) await new Promise<void>(resolve => { state.release = resolve; });
+          state.alive = true;
+          adapterOptions.onLifecycle?.('app_server_initialized');
         },
-        isWorkerAlive: () => alive,
-        close: async () => { alive = false; closed += 1; },
+        isWorkerAlive: () => state.alive,
+        close: async () => { state.alive = false; state.closed += 1; },
       } as unknown as AntigravityRuntimeAdapter;
     },
   });
+  const stateOf = (adapter: AntigravityRuntimeAdapter) => (adapter as unknown as { state: FakeAdapter }).state;
+  return { pool, adapters, stateOf };
+}
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+test('AntigravityPrewarmPool 默认速度优先策略：多实例预热、取用后后台补热，停用策略时立即回收', async () => {
+  const { pool, adapters, stateOf } = fakePool();
+  assert.deepEqual(pool.getPolicy(), { enabled: true, idleTtlMs: 15 * 60 * 1000, maxIdleInstances: 5 });
   await pool.warm();
-  assert.equal(created, 1);
+  assert.equal(adapters.length, 5, '默认应预热 5 个待命实例');
+  assert.equal(pool.size, 5);
   const first = await pool.take();
-  assert.ok(first?.adapter);
-  assert.equal(first?.spans.length, 2);
-  // 后台自动补热第二个待命实例
-  await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(created, 2);
+  const second = await pool.take();
+  assert.ok(first?.adapter && second?.adapter);
+  assert.notEqual(stateOf(first.adapter).id, stateOf(second.adapter).id, '多实例应各自独立移交');
+  assert.equal(first.spans.length, 2);
+  await sleep(20);
+  assert.equal(pool.size, 5, '取用后应后台补满到 maxIdleInstances');
+  assert.equal(adapters.length, 7);
+  await pool.updatePolicy({ enabled: true, idleTtlMs: 15 * 60 * 1000, maxIdleInstances: 2 });
+  assert.equal(pool.size, 2, '收缩上限时回收多余待命实例');
+  assert.equal(adapters.filter(item => item.closed).length, 3);
   await pool.updatePolicy({ enabled: false, idleTtlMs: 300000, maxIdleInstances: 3 });
-  assert.equal(closed, 1);
+  assert.equal(pool.size, 0);
+  assert.equal(adapters.filter(item => item.closed).length, 5);
+  assert.equal(stateOf(first.adapter).closed + stateOf(second.adapter).closed, 0, '已移交会话的实例不受策略回收影响');
   assert.equal(await pool.take(), undefined);
   await pool.close();
 });
 
-test('AntigravityPrewarmPool 按空闲保留策略回收待命实例', async () => {
-  let closed = 0;
-  const pool = new AntigravityPrewarmPool({
-    executable: 'python.exe', sidecar: 'sidecar.py', home: 'home',
-    createAdapter: () => ({ prewarm: async () => {}, isWorkerAlive: () => true, close: async () => { closed += 1; } } as unknown as AntigravityRuntimeAdapter),
-  });
-  await pool.updatePolicy({ enabled: true, idleTtlMs: 1000, maxIdleInstances: 5 });
+test('AntigravityPrewarmPool take() 移交后超过 idleTtlMs 不会误杀活跃会话', async () => {
+  const { pool, adapters, stateOf } = fakePool();
+  await pool.updatePolicy({ enabled: true, idleTtlMs: 1000, maxIdleInstances: 1 });
   await pool.warm();
-  await new Promise(resolve => setTimeout(resolve, 1100));
-  assert.equal(closed, 1);
-  assert.equal(await pool.take(), undefined);
+  assert.equal(adapters.length, 1);
+  const taken = await pool.take();
+  assert.ok(taken);
+  await sleep(1300);
+  assert.equal(stateOf(taken.adapter).closed, 0, 'take() 后空闲定时器必须已清理');
+  assert.equal(stateOf(taken.adapter).alive, true);
+  // 补热的待命实例仍按 TTL 回收。
+  assert.equal(adapters.length, 2);
+  assert.equal(adapters[1].closed, 1);
   await pool.close();
+  assert.equal(stateOf(taken.adapter).closed, 0, '关闭预热池不影响已移交会话的实例');
+});
+
+test('AntigravityPrewarmPool 接管正在预热的实例：就绪后不挂定时器、不被回收', async () => {
+  const { pool, adapters, stateOf } = fakePool({ hold: true });
+  await pool.updatePolicy({ enabled: true, idleTtlMs: 1000, maxIdleInstances: 1 });
+  await sleep(10);
+  assert.equal(adapters.length, 1);
+  const taking = pool.take();
+  adapters[0].release?.();
+  const taken = await taking;
+  assert.ok(taken, '正在预热的实例完成后应移交给会话，而不是被预热池销毁');
+  assert.equal(stateOf(taken.adapter).id, 1);
+  await sleep(10);
+  adapters[1]?.release?.();
+  await sleep(1300);
+  assert.equal(stateOf(taken.adapter).closed, 0);
+  await pool.close();
+});
+
+test('AntigravityPrewarmPool 按空闲保留策略回收全部待命实例', async () => {
+  const { pool, adapters } = fakePool();
+  await pool.updatePolicy({ enabled: true, idleTtlMs: 1000, maxIdleInstances: 3 });
+  await pool.warm();
+  assert.equal(adapters.length, 3);
+  await sleep(1200);
+  assert.equal(adapters.filter(item => item.closed).length, 3);
+  assert.equal(pool.size, 0);
+  await pool.close();
+});
+
+test('共享 Runtime 复用设置不会压低 Antigravity 速度优先默认值', () => {
+  assert.deepEqual(ANTIGRAVITY_PREWARM_DEFAULTS, { enabled: true, idleTtlMs: 15 * 60 * 1000, maxIdleInstances: 5 });
+  // 共享设置默认值（Codex 口径 5 分钟 / 3 个）不再覆盖 Antigravity 默认值。
+  assert.deepEqual(resolveAntigravityPrewarmPolicy({ runtimeReuseEnabled: true, runtimeReuseIdleTtlMs: 5 * 60 * 1000, runtimeReuseMaxIdleInstances: 3 }), { enabled: true, idleTtlMs: 15 * 60 * 1000, maxIdleInstances: 5 });
+  assert.deepEqual(resolveAntigravityPrewarmPolicy({ runtimeReuseEnabled: true, runtimeReuseIdleTtlMs: 30 * 60 * 1000, runtimeReuseMaxIdleInstances: 8 }), { enabled: true, idleTtlMs: 30 * 60 * 1000, maxIdleInstances: 8 });
+  assert.equal(resolveAntigravityPrewarmPolicy({ runtimeReuseEnabled: false, runtimeReuseIdleTtlMs: 60000, runtimeReuseMaxIdleInstances: 1 }).enabled, false);
+});
+
+test('integrity_verify 进程内元数据指纹缓存：二次命中，文件变更后重算全量 SHA-256', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jinggong-integrity-cache-'));
+  try {
+    const contents: Record<string, string> = { 'python/python.exe': 'python-binary', 'sidecar.py': 'print("sidecar")', 'python/Lib/site-packages/sdk.py': 'value = 1' };
+    const writeManifest = async () => {
+      const files = Object.entries(contents).map(([relative, content]) => ({ path: relative, sha256: createHash('sha256').update(content).digest('hex') }));
+      await writeFile(path.join(root, 'manifest.json'), JSON.stringify({ runtimeId: 'antigravity_sdk', runtimeVersion: '0.1.24', files }));
+    };
+    for (const [relative, content] of Object.entries(contents)) {
+      await mkdir(path.dirname(path.join(root, ...relative.split('/'))), { recursive: true });
+      await writeFile(path.join(root, ...relative.split('/')), content);
+    }
+    await writeManifest();
+    const cache = new RuntimeIntegrityCache();
+    let fullRuns = 0;
+    const full = () => { fullRuns += 1; return verifyRuntimeManifestAsync(root, 'antigravity_sdk', 'python/python.exe'); };
+    const first = await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full);
+    assert.equal(first.cached, false);
+    assert.equal(first.manifest.runtimeVersion, '0.1.24');
+    const started = performance.now();
+    const second = await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full);
+    const hitMs = performance.now() - started;
+    assert.equal(second.cached, true, '元数据未变时第二次应命中缓存');
+    assert.equal(fullRuns, 1, '命中缓存时不得重算全量 SHA-256');
+    assert.ok(hitMs < 200, `缓存命中应为毫秒级，实际 ${hitMs.toFixed(1)}ms`);
+
+    // 关键文件被篡改（大小变化）：重算全量 SHA-256 并拒绝，失败结果不进缓存。
+    await writeFile(path.join(root, 'sidecar.py'), 'print("tampered sidecar")');
+    await assert.rejects(cache.verify(root, 'antigravity_sdk', 'python/python.exe', full), /完整性校验失败/);
+    assert.equal(fullRuns, 2);
+    await assert.rejects(cache.verify(root, 'antigravity_sdk', 'python/python.exe', full), /完整性校验失败/);
+    assert.equal(fullRuns, 3, '校验失败不得缓存');
+
+    // 合法升级：内容与清单同步更新后重算一次，然后再次命中。
+    contents['sidecar.py'] = 'print("upgraded sidecar")';
+    await writeFile(path.join(root, 'sidecar.py'), contents['sidecar.py']);
+    await writeManifest();
+    assert.equal((await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full)).cached, false);
+    assert.equal((await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full)).cached, true);
+    assert.equal(fullRuns, 4);
+
+    // 同大小但修改时间变化（如被覆盖安装）也触发重算。
+    const future = new Date(Date.now() + 60_000);
+    await utimes(path.join(root, 'python', 'python.exe'), future, future);
+    assert.equal((await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full)).cached, false);
+    assert.equal(fullRuns, 5);
+    cache.invalidate('antigravity_sdk');
+    assert.equal((await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full)).cached, false);
+    assert.equal(fullRuns, 6);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Sidecar 分段耗时映射到性能遥测，区分本地初始化与模型推理', async () => {
+  const { recordAntigravityTimings } = await import('../apps/desktop/src/main/antigravity-timings');
+  const spans: Array<[string, string, number]> = [];
+  recordAntigravityTimings((stage, operation, durationMs) => spans.push([stage, operation, durationMs]), {
+    proxy_init_ms: 0, agent_enter_ms: 420, agent_reused: 0, harness_reused: 1, local_setup_ms: 430, chat_dispatch_ms: 3,
+    model_first_ttfb_ms: 900, model_first_data_ms: 5200, first_token_ms: 5800, model_total_ms: 9000, model_calls: 2, model_reused_connections: 1, thoughts_tokens: 812, turn_total_ms: 9400, ipc_first_delta_ms: 5810,
+  });
+  const byOperation = new Map(spans.map(([stage, operation, value]) => [operation, { stage, value }]));
+  assert.deepEqual(byOperation.get('antigravity.agent_enter.agent_new.harness_warm'), { stage: 'runtime.initialize', value: 420 });
+  assert.deepEqual(byOperation.get('antigravity.model_first_ttfb'), { stage: 'model.queue', value: 900 });
+  assert.deepEqual(byOperation.get('antigravity.first_token'), { stage: 'model.first_token', value: 5800 });
+  assert.deepEqual(byOperation.get('antigravity.model_total.calls_2.keepalive_1.thoughts_812'), { stage: 'model.response', value: 9000 });
+  assert.equal(byOperation.get('antigravity.proxy_init')?.value, 0);
 });

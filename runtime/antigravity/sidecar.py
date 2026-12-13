@@ -7,6 +7,7 @@ import importlib.metadata
 import json
 from pathlib import Path
 import sys
+import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -202,33 +203,75 @@ def _session_signature(request):
     )
 
 
+def _elapsed_ms(started):
+    return round((time.perf_counter() - started) * 1000, 1)
+
+
 class PersistentSession:
-    """管理预热的 localharness 与可跨多轮复用的 Agent / GeminiSseProxy 实例。"""
+    """管理预热的 localharness、常驻 GeminiSseProxy 与可跨多轮复用的 Agent 实例。"""
 
     def __init__(self, bridge):
         self.bridge = bridge
         self.prewarmed = None  # (save_dir, proc, ws, ws_url)
+        self.spare_task = None  # 后台补位的 localharness 预热任务
         self.proxy = None
+        self.proxy_url = None
         self.agent = None
         self.signature = None
         self.conversation_id = None
+        self.closing = False
+        self.timings = {}
 
-    async def prewarm(self, home):
-        if self.prewarmed is not None or self.agent is not None:
-            emit("ready")
-            return
-        save_dir = str(Path(home) / "sessions")
+    def _ensure_proxy(self, base_url=None):
+        """常驻代理只启动一次；之后仅切换中转站地址。返回本次初始化耗时（毫秒，已就绪为 0）。"""
+        started = time.perf_counter()
+        if self.proxy is None:
+            proxy = GeminiSseProxy(base_url)
+            self.proxy_url = proxy.__enter__()
+            self.proxy = proxy
+        elif base_url is not None:
+            self.proxy.set_base_url(base_url)
+            return 0.0
+        return _elapsed_ms(started)
+
+    async def _spawn_harness(self, save_dir):
         Path(save_dir).mkdir(parents=True, exist_ok=True)
         strategy = local_conn.LocalConnectionStrategy(save_dir=save_dir)
         proc, ws, ws_url = await strategy._spawn_harness_and_connect_ws()
+        if self.closing or self.prewarmed is not None:
+            await self._close_harness(proc, ws)
+            return
         self.prewarmed = (save_dir, proc, ws, ws_url)
+
+    def _schedule_spare(self, save_dir):
+        """Agent 每次重建都会消耗一个 localharness；后台补一个备用，下次重建（如上下文变化）直接复用。"""
+        if self.closing or self.prewarmed is not None or (self.spare_task is not None and not self.spare_task.done()):
+            return
+        task = asyncio.create_task(self._spawn_harness(save_dir))
+        task.add_done_callback(lambda done: done.cancelled() or done.exception())
+        self.spare_task = task
+
+    async def _await_spare(self):
+        task = self.spare_task
+        if task is None or task.done():
+            return
+        try:
+            await task
+        except Exception:
+            pass
+
+    async def prewarm(self, home):
+        started = time.perf_counter()
+        proxy_ms = self._ensure_proxy()
+        save_dir = str(Path(home) / "sessions")
+        await self._await_spare()
+        if self.prewarmed is None and self.agent is None:
+            await self._spawn_harness(save_dir)
+        self.timings = {"prewarm_proxy_init_ms": proxy_ms, "prewarm_total_ms": _elapsed_ms(started)}
         emit("ready")
 
-    async def _discard_prewarmed(self):
-        if self.prewarmed is None:
-            return
-        _, proc, ws, _ = self.prewarmed
-        self.prewarmed = None
+    @staticmethod
+    async def _close_harness(proc, ws):
         try:
             await ws.close()
         except Exception:
@@ -238,9 +281,15 @@ class PersistentSession:
         except Exception:
             pass
 
+    async def _discard_prewarmed(self):
+        if self.prewarmed is None:
+            return
+        _, proc, ws, _ = self.prewarmed
+        self.prewarmed = None
+        await self._close_harness(proc, ws)
+
     async def close_agent(self):
         agent, self.agent = self.agent, None
-        proxy, self.proxy = self.proxy, None
         self.signature = None
         self.conversation_id = None
         if agent is not None:
@@ -248,20 +297,27 @@ class PersistentSession:
                 await agent.__aexit__(None, None, None)
             except Exception:
                 pass
+
+    async def close_all(self):
+        self.closing = True
+        task = self.spare_task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        await self.close_agent()
+        await self._discard_prewarmed()
+        proxy, self.proxy = self.proxy, None
         if proxy is not None:
             try:
                 proxy.__exit__(None, None, None)
             except Exception:
                 pass
 
-    async def close_all(self):
-        await self.close_agent()
-        await self._discard_prewarmed()
-
     async def _ensure_agent(self, request):
         conversation_id = request.get("nativeId") or request["threadId"]
         signature = _session_signature(request)
         if self.agent is not None and self.signature == signature and self.conversation_id == conversation_id:
+            self.timings.update(proxy_init_ms=self._ensure_proxy(request["baseUrl"]), agent_enter_ms=0.0, agent_reused=1)
             return self.agent, self.conversation_id
 
         await self.close_agent()
@@ -269,85 +325,92 @@ class PersistentSession:
         save_dir = str(home / "sessions")
         reasoning = {"minimal": "MINIMAL", "low": "LOW", "medium": "MEDIUM", "high": "HIGH", "xhigh": "EXTRA_HIGH"}
         level = reasoning.get(request.get("reasoning"))
-        proxy = GeminiSseProxy(request["baseUrl"])
-        proxy_url = proxy.__enter__()
-        try:
-            endpoint = GeminiAPIEndpoint(
-                api_key=request["apiKey"],
-                base_url=proxy_url,
-                http_headers={"Authorization": f"Bearer {request['apiKey']}"},
-                options=GeminiModelOptions(thinking_level=getattr(ThinkingLevel, level)) if level else None,
-            )
-            definitions = request["tools"]
-            enable_subagents = bool(request.get("enableSubagents"))
-            persistent = bool(request.get("persistent"))
-            enabled_builtin_tools = [types.BuiltinTools.INVOKE_SUBAGENT] if enable_subagents else []
-            subagents = build_default_subagents(definitions) if enable_subagents else []
-            allowed_policies = [*(policy.allow(definition["name"]) for definition in definitions)]
-            if enable_subagents:
-                allowed_policies.append(policy.allow("invoke_subagent"))
-            max_model_calls = min(80, request["maxModelCalls"]) if request.get("maxModelCalls") is not None else (1000 if persistent else 80)
-            max_tool_calls = 2000 if persistent else (300 if enable_subagents else 120)
-            config = LocalAgentConfig(
-                api_key=request["apiKey"],
-                vertex=False,
-                model=ModelTarget(name=request["model"], endpoint=endpoint),
-                workspaces=[request["cwd"]],
-                app_data_dir=str(home / "harness"),
-                save_dir=save_dir,
-                conversation_id=conversation_id,
-                session_continuation_mode=types.SessionContinuationMode.RESUME if request.get("nativeId") else types.SessionContinuationMode.CREATE_OR_RESUME,
-                capabilities=CapabilitiesConfig(
-                    enabled_tools=enabled_builtin_tools,
-                    enable_subagents=enable_subagents,
-                    max_subagent_depth=1 if enable_subagents else None,
-                ),
-                subagents=subagents,
-                tools=[self.bridge.tool(definition) for definition in definitions],
-                policies=[policy.deny_all(), *allowed_policies],
-                budget_config=types.BudgetConfig(
-                    max_model_calls=max_model_calls,
-                    max_tool_calls=max_tool_calls,
-                    scope=types.BudgetScope.FORWARD_LOOKING,
-                ),
-                retry_config=RetryConfig(
-                    api_retry=ModelAPIRetryConfig(max_retries=10, initial_sleep_duration_ms=1000),
-                    model_output_retry=ModelOutputRetryConfig(max_retries=0),
-                ),
-                system_instructions=request.get("instructions"),
-            )
-            if self.prewarmed is not None:
-                pre_save_dir, proc, ws, ws_url = self.prewarmed
-                if pre_save_dir == save_dir and proc.poll() is None:
-                    self.prewarmed = None
-                    orig_create = config.create_strategy
-                    reused_bundle = (proc, ws, ws_url)
+        self.timings.update(proxy_init_ms=self._ensure_proxy(request["baseUrl"]), agent_reused=0)
+        proxy_url = self.proxy_url
+        endpoint = GeminiAPIEndpoint(
+            api_key=request["apiKey"],
+            base_url=proxy_url,
+            http_headers={"Authorization": f"Bearer {request['apiKey']}"},
+            options=GeminiModelOptions(thinking_level=getattr(ThinkingLevel, level)) if level else None,
+        )
+        definitions = request["tools"]
+        enable_subagents = bool(request.get("enableSubagents"))
+        persistent = bool(request.get("persistent"))
+        enabled_builtin_tools = [types.BuiltinTools.INVOKE_SUBAGENT] if enable_subagents else []
+        subagents = build_default_subagents(definitions) if enable_subagents else []
+        allowed_policies = [*(policy.allow(definition["name"]) for definition in definitions)]
+        if enable_subagents:
+            allowed_policies.append(policy.allow("invoke_subagent"))
+        max_model_calls = min(80, request["maxModelCalls"]) if request.get("maxModelCalls") is not None else (1000 if persistent else 80)
+        max_tool_calls = 2000 if persistent else (300 if enable_subagents else 120)
+        config = LocalAgentConfig(
+            api_key=request["apiKey"],
+            vertex=False,
+            model=ModelTarget(name=request["model"], endpoint=endpoint),
+            workspaces=[request["cwd"]],
+            app_data_dir=str(home / "harness"),
+            save_dir=save_dir,
+            conversation_id=conversation_id,
+            session_continuation_mode=types.SessionContinuationMode.RESUME if request.get("nativeId") else types.SessionContinuationMode.CREATE_OR_RESUME,
+            capabilities=CapabilitiesConfig(
+                enabled_tools=enabled_builtin_tools,
+                enable_subagents=enable_subagents,
+                max_subagent_depth=1 if enable_subagents else None,
+            ),
+            subagents=subagents,
+            tools=[self.bridge.tool(definition) for definition in definitions],
+            policies=[policy.deny_all(), *allowed_policies],
+            budget_config=types.BudgetConfig(
+                max_model_calls=max_model_calls,
+                max_tool_calls=max_tool_calls,
+                scope=types.BudgetScope.FORWARD_LOOKING,
+            ),
+            retry_config=RetryConfig(
+                api_retry=ModelAPIRetryConfig(max_retries=10, initial_sleep_duration_ms=1000),
+                model_output_retry=ModelOutputRetryConfig(max_retries=0),
+            ),
+            system_instructions=request.get("instructions"),
+        )
+        # 后台补位的 harness 已在启动中时直接等它，总比重新冷启动快。
+        await self._await_spare()
+        harness_reused = 0
+        if self.prewarmed is not None:
+            pre_save_dir, proc, ws, ws_url = self.prewarmed
+            if pre_save_dir == save_dir and proc.poll() is None:
+                self.prewarmed = None
+                harness_reused = 1
+                orig_create = config.create_strategy
+                reused_bundle = (proc, ws, ws_url)
 
-                    def _create_with_prewarmed(*args, **kwargs):
-                        strategy = orig_create(*args, **kwargs)
+                def _create_with_prewarmed(*args, **kwargs):
+                    strategy = orig_create(*args, **kwargs)
 
-                        async def _reuse_harness():
-                            return reused_bundle
+                    async def _reuse_harness():
+                        return reused_bundle
 
-                        strategy._spawn_harness_and_connect_ws = _reuse_harness
-                        return strategy
+                    strategy._spawn_harness_and_connect_ws = _reuse_harness
+                    return strategy
 
-                    object.__setattr__(config, "create_strategy", _create_with_prewarmed)
-                else:
-                    await self._discard_prewarmed()
-            agent = Agent(config)
-            await agent.__aenter__()
-            self.proxy = proxy
-            self.agent = agent
-            self.signature = signature
-            self.conversation_id = agent.conversation_id or conversation_id
-            return agent, self.conversation_id
-        except Exception:
-            proxy.__exit__(None, None, None)
-            raise
+                object.__setattr__(config, "create_strategy", _create_with_prewarmed)
+            else:
+                await self._discard_prewarmed()
+        enter_started = time.perf_counter()
+        agent = Agent(config)
+        await agent.__aenter__()
+        self.timings.update(agent_enter_ms=_elapsed_ms(enter_started), harness_reused=harness_reused)
+        self.agent = agent
+        self.signature = signature
+        self.conversation_id = agent.conversation_id or conversation_id
+        return agent, self.conversation_id
 
     async def run_turn(self, request):
+        turn_started = time.perf_counter()
+        prewarm_timings = {key: value for key, value in self.timings.items() if key.startswith("prewarm_")}
+        self.timings = {}
+        if self.proxy is not None:
+            self.proxy.take_stats()
         agent, conversation_id = await self._ensure_agent(request)
+        self.timings["local_setup_ms"] = _elapsed_ms(turn_started)
         parts = [request["prompt"]]
         for image in request.get("images", []):
             image_path = Path(image["path"])
@@ -358,11 +421,17 @@ class PersistentSession:
             if not image_bytes or len(image_bytes) > 20 * 1024 * 1024:
                 raise ValueError("图片为空或超过 20 MiB")
             parts.append(types.Image(data=image_bytes, mime_type=mime_type))
+        chat_started = time.perf_counter()
         response = await agent.chat(parts)
+        self.timings["chat_dispatch_ms"] = _elapsed_ms(chat_started)
         subagent_calls = {}
         async for chunk in response.chunks:
+            if "first_chunk_ms" not in self.timings:
+                self.timings["first_chunk_ms"] = _elapsed_ms(turn_started)
             if isinstance(chunk, types.Text):
                 token = chunk.text
+                if token and "first_token_ms" not in self.timings:
+                    self.timings["first_token_ms"] = _elapsed_ms(turn_started)
                 for offset in range(0, len(token), 4096):
                     emit("delta", text=token[offset:offset + 4096])
             elif isinstance(chunk, types.ToolCall) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
@@ -387,7 +456,25 @@ class PersistentSession:
                 "output_tokens": usage.candidates_token_count + usage.thoughts_token_count,
                 "cache_read_tokens": usage.cached_content_token_count,
             }
+        result["timings"] = self._turn_timings(turn_started, usage, prewarm_timings)
+        # 本轮消耗了 harness 时在后台补位，供后续 Agent 重建（上下文变化）直接复用。
+        self._schedule_spare(str(Path(request["home"]) / "sessions"))
         return result
+
+    def _turn_timings(self, turn_started, usage, prewarm_timings):
+        """本地初始化与模型推理分段：*_ms 为毫秒，model_* 来自 SSE 代理对每次上游调用的实测。"""
+        timings = {**prewarm_timings, **self.timings, "turn_total_ms": _elapsed_ms(turn_started)}
+        calls = self.proxy.take_stats() if self.proxy is not None else []
+        timings["model_calls"] = len(calls)
+        if calls:
+            first = calls[0]
+            timings["model_first_ttfb_ms"] = round(first["ttfb_ms"], 1)
+            timings["model_first_data_ms"] = round(first["first_data_ms"], 1)
+            timings["model_total_ms"] = round(sum(call["total_ms"] for call in calls), 1)
+            timings["model_reused_connections"] = sum(1 for call in calls if call["reused"])
+        if usage is not None and usage.thoughts_token_count:
+            timings["thoughts_tokens"] = usage.thoughts_token_count
+        return {key: float(value) for key, value in timings.items() if isinstance(value, (int, float)) and value >= 0}
 
 
 async def main():

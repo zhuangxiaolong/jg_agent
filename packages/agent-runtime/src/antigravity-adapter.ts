@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { z } from 'zod';
 import type { RuntimeHealth } from '../../domain/src';
 import { normalizeRuntimeUsage, type RuntimeUsage } from '../../domain/src/usage';
@@ -44,7 +45,7 @@ const sdkEventSchema = z.discriminatedUnion('event', [
   z.object({ event: z.literal('delta'), text: z.string() }),
   z.object({ event: z.literal('tool'), call: toolCallSchema }),
   z.object({ event: z.literal('subagent'), action: z.enum(['start', 'done']), name: z.string().max(120), detail: z.string().max(500).optional() }),
-  z.object({ event: z.literal('result'), conversation_id: nativeIdSchema.optional(), usage: usageSchema.optional() }),
+  z.object({ event: z.literal('result'), conversation_id: nativeIdSchema.optional(), usage: usageSchema.optional(), timings: z.record(z.string().regex(/^[a-z_]{1,64}$/), z.number().finite().nonnegative()).optional() }),
   z.object({ event: z.literal('error'), text: z.string() }),
 ]);
 
@@ -59,7 +60,16 @@ export interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model
   timeoutMs?: number;
   maxModelCalls?: number;
   persistent?: boolean;
+  /** 每轮完成时回传 Sidecar 分段耗时（毫秒）与计数，拆分本地初始化与模型推理耗时。 */
+  onTimings?: (threadId: string, timings: AntigravityTurnTimings) => void;
 }
+
+/**
+ * Sidecar 回传的分段耗时：proxy_init_ms / agent_enter_ms / local_setup_ms / chat_dispatch_ms 为本地开销；
+ * model_first_ttfb_ms / model_first_data_ms / model_total_ms 为上游模型（含思考）实测；first_token_ms / turn_total_ms 为 Sidecar 内端到端；
+ * ipc_first_delta_ms 为桌面端发出请求到收到首个文本的耗时；model_calls、thoughts_tokens、harness_reused、agent_reused 为计数/标记。
+ */
+export type AntigravityTurnTimings = Record<string, number>;
 
 type Binding = { cwd: string; nativeId?: string };
 type Turn = { abort: AbortController; finished: Promise<void> };
@@ -413,8 +423,11 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     let settled = false;
     const toolIds = new Set<string>();
     const usage = (value?: z.infer<typeof usageSchema>) => value && normalizeRuntimeUsage(value.input_tokens, value.output_tokens, value.cache_read_tokens);
+    let turnSentAt: number | undefined;
+    let firstDeltaMs: number | undefined;
     const delta = (value: string) => {
       if (!value) return;
+      if (firstDeltaMs === undefined && turnSentAt !== undefined) firstDeltaMs = Math.max(0, performance.now() - turnSentAt);
       this.emit({ threadId, type: 'delta', text: this.clean(value, MAX_LINE_BYTES) });
     };
     const finished = new Promise<void>((resolve, reject) => {
@@ -454,6 +467,9 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
               if (conversationId) {
                 binding.nativeId = conversationId;
                 this.options.onNativeSessionId?.(threadId, conversationId);
+              }
+              if (this.options.onTimings && (event.timings || firstDeltaMs !== undefined)) {
+                try { this.options.onTimings(threadId, { ...(event.timings ?? {}), ...(firstDeltaMs !== undefined ? { ipc_first_delta_ms: Math.round(firstDeltaMs * 10) / 10 } : {}) }); } catch { /* 遥测失败不影响本轮结果。 */ }
               }
               this.emit({ threadId, type: 'status', text: 'completed', usage: usage(event.usage) });
               resolve();
@@ -535,6 +551,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
       this.options.onTurnStarted?.(threadId, turnId);
       const enableSubagents = this.options.delegationMode === 'native';
       const instructions = [PROJECT_TOOL_INSTRUCTIONS, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
+      turnSentAt = performance.now();
       this.writeToWorker(worker, { event: 'turn', persistent: this.options.persistent !== false, threadId, nativeId: binding.nativeId, model: this.options.model, baseUrl: this.options.baseUrl, apiKey: this.options.apiKey, cwd: privateWorkspace, home: this.options.home, prompt: prompt + overview, images, instructions, reasoning: this.options.reasoningEffort, maxModelCalls: this.options.maxModelCalls, enableSubagents, tools });
     } catch {
       abort.abort();

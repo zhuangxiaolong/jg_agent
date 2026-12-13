@@ -141,7 +141,7 @@ async function validateWindowsX64ExecutableAsync(file: FileHandle, size: number)
   validateHeader({ length: size, readUInt16LE: (offset = 0) => read(offset, 2), readUInt32LE: (offset = 0) => read(offset, 4) });
 }
 
-/** 每轮仍完整读取并核验全部资源；以有界异步读取避免阻塞桌面主进程。 */
+/** 全量读取并核验全部资源（首次或元数据指纹变化时由 RuntimeIntegrityCache 触发）；以有界异步读取避免阻塞桌面主进程。 */
 export async function verifyRuntimeManifestAsync(root: string, kind: RuntimeKind, entrypoint: string): Promise<ReturnType<typeof verifyRuntimeManifest>> {
   const absoluteRoot = path.resolve(root);
   const rootMetadata = await lstat(absoluteRoot);
@@ -203,4 +203,64 @@ export async function verifyRuntimeManifestAsync(root: string, kind: RuntimeKind
   for (const [directory, metadata] of directories) await assertUnchanged(directory, metadata);
   await assertUnchanged(absoluteRoot, rootMetadata);
   return { runtimeVersion: manifest.runtimeVersion, upstreamCommit: manifest.upstreamCommit, buildNumber: manifest.buildNumber, capabilitiesVersion: manifest.capabilitiesVersion, sandbox: manifest.sandbox };
+}
+
+export type RuntimeManifestSummary = ReturnType<typeof verifyRuntimeManifest>;
+
+/** 安装目录中各 Runtime 的根目录与入口；后台预检 Worker 与主进程缓存共用同一口径。 */
+export function runtimeComponentPaths(resourcesRoot: string, kind: RuntimeKind): { root: string; executable: string; entrypoint: string } {
+  const root = path.join(resourcesRoot, 'runtime', kind);
+  const entrypoint = kind === 'antigravity_sdk' ? 'python/python.exe' : kind === 'claude_agent_sdk' ? 'bin/claude.exe' : 'bin/codex.exe';
+  return { root, executable: path.join(root, ...entrypoint.split('/')), entrypoint };
+}
+
+/**
+ * 元数据指纹：根目录、manifest、入口与必需资源（及其所在目录）的 mtimeMs + size。
+ * 只做少量 lstat，不读取文件内容；任一关键文件被替换、截断或增删同级文件都会改变指纹。
+ */
+export async function runtimeIntegrityFingerprint(root: string, kind: RuntimeKind, entrypoint: string): Promise<string> {
+  const absoluteRoot = path.resolve(root);
+  const files = [...new Set(['manifest.json', entrypoint, ...(requiredFiles[kind] ?? [])])].sort();
+  const directories = [...new Set(files.map(file => path.posix.dirname(file)).filter(directory => directory !== '.'))].sort();
+  const describe = async (relative: string, directory: boolean): Promise<string> => {
+    const metadata = await lstat(relative === '.' ? absoluteRoot : path.join(absoluteRoot, ...relative.split('/')));
+    if (metadata.isSymbolicLink() || (directory ? !metadata.isDirectory() : !metadata.isFile())) throw new Error(`运行时资源类型异常：${relative}`);
+    return `${directory ? 'd' : 'f'}:${relative}:${metadata.size}:${metadata.mtimeMs}`;
+  };
+  const parts = await Promise.all([describe('.', true), ...directories.map(item => describe(item, true)), ...files.map(item => describe(item, false))]);
+  return createHash('sha256').update(JSON.stringify([kind, absoluteRoot.toLowerCase(), entrypoint, ...parts])).digest('hex');
+}
+
+/**
+ * 进程内完整性校验缓存：首次或元数据指纹变化时才重算全量 SHA-256，之后每轮只比对指纹（毫秒级）。
+ * 只缓存“校验前后指纹一致且全量校验通过”的结果，校验期间文件变化不会被缓存。
+ */
+export class RuntimeIntegrityCache {
+  private readonly entries = new Map<string, { fingerprint: string; manifest: RuntimeManifestSummary }>();
+
+  private key(root: string, kind: RuntimeKind, entrypoint: string): string { return JSON.stringify([kind, path.resolve(root).toLowerCase(), entrypoint]); }
+
+  /** 后台预检已完成全量校验时登记结果，使首轮发送也能命中。 */
+  remember(root: string, kind: RuntimeKind, entrypoint: string, fingerprint: string, manifest: RuntimeManifestSummary): void {
+    if (!/^[a-f0-9]{64}$/.test(fingerprint)) return;
+    this.entries.set(this.key(root, kind, entrypoint), { fingerprint, manifest: { ...manifest } });
+  }
+
+  invalidate(kind?: RuntimeKind): void {
+    if (!kind) { this.entries.clear(); return; }
+    for (const key of [...this.entries.keys()]) if ((JSON.parse(key) as string[])[0] === kind) this.entries.delete(key);
+  }
+
+  async verify(root: string, kind: RuntimeKind, entrypoint: string, full: () => Promise<RuntimeManifestSummary> = () => verifyRuntimeManifestAsync(root, kind, entrypoint)): Promise<{ manifest: RuntimeManifestSummary; cached: boolean }> {
+    const key = this.key(root, kind, entrypoint);
+    let before: string | undefined;
+    try { before = await runtimeIntegrityFingerprint(root, kind, entrypoint); } catch { this.entries.delete(key); }
+    const saved = this.entries.get(key);
+    if (before && saved?.fingerprint === before) return { manifest: { ...saved.manifest }, cached: true };
+    this.entries.delete(key);
+    const manifest = await full();
+    const after = await runtimeIntegrityFingerprint(root, kind, entrypoint).catch(() => undefined);
+    if (before && after === before) this.entries.set(key, { fingerprint: after, manifest: { ...manifest } });
+    return { manifest, cached: false };
+  }
 }

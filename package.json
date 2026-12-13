@@ -1,6 +1,6 @@
 {
   "name": "jinggong-agent",
-  "version": "0.9.9-20261213.113154",
+  "version": "0.9.9-20261213.140825",
   "private": true,
   "description": "精工Agent Windows 桌面客户端",
   "author": "精工研发",
@@ -12,7 +12,7 @@
     "dev": "npm run build && npm start",
     "test": "tsx --test tests/*.test.ts",
     "test:runtime-contract": "tsx --test tests/runtime*.test.ts tests/task-governance.test.ts",
-    "test:runtime:antigravity": "tsx scripts/antigravity-sdk-smoke.mts",
+    "test:runtime:antigravity": "tsx --test tests/runtime-antigravity.test.ts tests/runtime-integrity.test.ts && tsx scripts/antigravity-sdk-smoke.mts",
     "test:runtime:antigravity-cli": "tsx scripts/antigravity-cli-relay-smoke.mts",
     "test:desktop:antigravity-cli": "node scripts/antigravity-cli-desktop-smoke.mjs",
     "test:desktop:antigravity": "node scripts/antigravity-desktop-smoke.mjs",

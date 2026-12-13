@@ -6,7 +6,7 @@ import { parentPort } from 'node:worker_threads';
 import { createClaudeAgentSdkRuntimeAdapter, createCodexRuntimeAdapter, RUNTIME_CAPABILITIES_VERSION, redactRuntimeText } from '../../../../packages/agent-runtime/src';
 import type { RuntimeAdapter } from '../../../../packages/agent-runtime/src/manager';
 import type { RuntimeHealth } from '../../../../packages/domain/src';
-import { verifyRuntimeManifestAsync } from './runtime-integrity';
+import { runtimeComponentPaths, runtimeIntegrityFingerprint, verifyRuntimeManifestAsync } from './runtime-integrity';
 import type { RuntimeManifest, RuntimePrewarmRequest, RuntimePrewarmResponse } from './runtime-prewarm-protocol';
 import { AntigravityRuntimeAdapter } from '../../../../packages/agent-runtime/src/antigravity-adapter';
 
@@ -68,16 +68,18 @@ syncBuiltinESMExports();
 function assertOpen(): void { if (closing) throw new Error('Runtime 后台预检已停止'); }
 
 function component(request: Extract<RuntimePrewarmRequest, { kind: unknown }>): { root: string; executable: string; entrypoint: string } {
-  const root = path.join(request.resourcesRoot, 'runtime', request.kind);
-  const entrypoint = request.kind === 'antigravity_sdk' ? 'python/python.exe' : request.kind === 'claude_agent_sdk' ? 'bin/claude.exe' : 'bin/codex.exe';
-  return { root, executable: path.join(root, ...entrypoint.split('/')), entrypoint };
+  return runtimeComponentPaths(request.resourcesRoot, request.kind);
 }
 
 async function verify(request: Extract<RuntimePrewarmRequest, { kind: unknown }>): Promise<RuntimeManifest> {
   assertOpen();
   const resource = component(request);
+  const before = await runtimeIntegrityFingerprint(resource.root, request.kind, resource.entrypoint).catch(() => undefined);
   const manifest = await verifyRuntimeManifestAsync(resource.root, request.kind, resource.entrypoint);
   assertOpen();
+  const after = await runtimeIntegrityFingerprint(resource.root, request.kind, resource.entrypoint).catch(() => undefined);
+  // 前后指纹一致才通知主进程登记缓存；后台预检通过后，首轮发送也能直接命中。
+  if (before && after === before) publish({ type: 'verified', kind: request.kind, fingerprint: after, manifest });
   return manifest;
 }
 

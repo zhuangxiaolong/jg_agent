@@ -7,6 +7,7 @@ import { taskContentHash } from '../../../../../packages/agent-orchestrator/src'
 import type { Session, VerificationRunSummary } from '../../../../../packages/domain/src';
 import { recommendTests, type RegisteredTestCommand } from '../../../../../packages/performance/src';
 import { idSchema, projectIdSchema, projectNameSchema } from '../security';
+import { resolveAntigravityPrewarmPolicy } from '../antigravity-prewarm';
 import { inspectVerificationHistory, verificationHistoryMarkdown, verificationHistorySummary } from '../verification-history';
 import { listVerificationHistory, readVerificationArtifact, verificationProfile, type VerificationProfileId, type VerificationRunRecord } from '../verification-service';
 import type { MainIpcContext } from './context';
@@ -54,7 +55,7 @@ export function registerVerificationPerformanceIpc(ctx: MainIpcContext): void {
     const result = performanceService!.telemetry.updateSettings(value as never);
     await runtimes.updateCodexPolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
     await codexAppServerPrewarm?.updatePolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
-    await antigravityPrewarm?.updatePolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
+    await antigravityPrewarm?.updatePolicy(resolveAntigravityPrewarmPolicy(result));
     performanceService!.stopIndexes();
     performanceService!.telemetry.flush();
     return result;
@@ -65,7 +66,7 @@ export function registerVerificationPerformanceIpc(ctx: MainIpcContext): void {
     const result = performanceService!.telemetry.resetSettings();
     await runtimes.updateCodexPolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
     await codexAppServerPrewarm?.updatePolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
-    await antigravityPrewarm?.updatePolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
+    await antigravityPrewarm?.updatePolicy(resolveAntigravityPrewarmPolicy(result));
     performanceService!.telemetry.flush();
     return result;
   });
