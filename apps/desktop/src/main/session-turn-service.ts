@@ -62,7 +62,6 @@ import type { SessionRuntimes } from './session-runtimes';
 import type { SettingsService } from './settings';
 import { sharedSessionContext } from './sharing';
 import { listVerificationHistory, verificationProfile, type VerificationRunResult, type VerificationRunService } from './verification-service';
-import { lookupWeatherForecast, parseWeatherQuery } from './weather-query';
 
 const CODE_CHANGE_FILE = /\.(?:cs|csproj|sln|props|targets|ts|tsx|js|jsx|mjs|c|cc|cpp|h|hpp|java|kt|py|go|rs|sql|xml|json|yaml|yml|vue|html|css|scss|less)$/i;
 const TEST_REPORT_FILE = /(?:^|[\\/])(?:test-results|测试结果)[\\/][^\\/]+\.md$/i;
@@ -1041,49 +1040,6 @@ export class SessionTurnService {
     }
   }
 
-  private async sendWeatherTurn(session: Session, userPrompt: string, query: NonNullable<ReturnType<typeof parseWeatherQuery>>, queuedTurnId?: string): Promise<{ queued: false }> {
-    const store = this.deps.getStore();
-    const settings = this.deps.getSettings();
-    const win = this.deps.getWindow();
-    const controller = new AbortController();
-    if (queuedTurnId) this.deps.followups.begin(session.id, queuedTurnId);
-    const previousTitleSource = session.titleSource;
-    session = store.nameSessionFromContent(session.id, settings.redactContent(userPrompt));
-    if (session.titleSource === 'content' && previousTitleSource !== session.titleSource && !win.isDestroyed()) {
-      win.webContents.send('session:title-changed', { id: session.id, title: session.title, titleSource: session.titleSource });
-    }
-    session.status = 'running';
-    session.unreadCompletionId = undefined;
-    store.saveSession(session);
-    if (!queuedTurnId) this.deps.emit(session.id, 'user', userPrompt);
-    this.deps.emit(session.id, 'status', 'running');
-    this.deps.quickChatControllers.set(session.id, controller);
-    try {
-      const profile = this.resolveSessionExpert(session, userPrompt)?.profile;
-      const speaker = profile ? { id: profile.id, name: profile.name } : undefined;
-      const output = await lookupWeatherForecast({ query, signal: controller.signal, fetcher: this.deps.fetchForSession });
-      this.deps.emit(session.id, 'message', settings.redact(output), undefined, undefined, undefined, undefined, undefined, speaker);
-      this.deps.emit(session.id, 'status', 'completed');
-      if (queuedTurnId) this.deps.followups.markDispatched(session.id, queuedTurnId);
-      return { queued: false };
-    } catch (error) {
-      const latest = store.getSession(session.id) ?? session;
-      if (controller.signal.aborted) {
-        store.saveSession({ ...latest, status: 'interrupted' });
-        this.deps.emit(session.id, 'status', 'interrupted', undefined, 'session.cancelled');
-      } else {
-        const message = settings.redact(error instanceof Error ? error.message : String(error));
-        store.saveSession({ ...latest, status: 'failed' });
-        this.deps.emit(session.id, 'error', message);
-        this.deps.emit(session.id, 'status', 'failed');
-      }
-      throw error;
-    } finally {
-      if (this.deps.quickChatControllers.get(session.id) === controller) this.deps.quickChatControllers.delete(session.id);
-      void this.deps.followups.drain(session.id);
-    }
-  }
-
   async sendSessionTurn(value: unknown, input: unknown, queuedTurnId?: string): Promise<void | { queued: boolean; steered?: boolean }> {
     const store = this.deps.getStore();
     const settings = this.deps.getSettings();
@@ -1107,11 +1063,7 @@ export class SessionTurnService {
     const prompt = attachmentPrompt(parsed.prompt, attachments, usesFullRuntime, inlineImagePaths);
     settings.assertCleanText(prompt);
 
-    const weatherQuery = attachments.length ? undefined : parseWeatherQuery(parsed.prompt);
     const sessionBusy = runs.get(session.id) || this.deps.quickChatControllers.has(session.id) || runtimes.hasActive(session.id) || this.deps.terminalSessions.has(session.id) || followups.isDispatching(session.id) || followups.pending(session.id).length > 0;
-    if (weatherQuery && (!session.projectId || weatherQuery.location) && (!sessionBusy || queuedTurnId)) {
-      return this.sendWeatherTurn(session, parsed.prompt, weatherQuery, queuedTurnId);
-    }
     if (!usesFullRuntime) {
       if (!queuedTurnId && sessionBusy) {
         if (runs.get(session.id)?.cancelled) throw new Error('当前任务正在停止，请等待停止完成后再发送');
