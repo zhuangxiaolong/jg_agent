@@ -8,6 +8,7 @@ import type { LocalStore } from '../../../../../packages/storage/src';
 import type { WeComDesktopNotificationService } from '../../../../../packages/wecom-notification/src/desktop-service';
 import type { WorkspaceService } from '../../../../../packages/workspace/src';
 import type { AgentTaskRunner } from '../agent-tasks';
+import type { AntigravityPrewarmPool } from '../antigravity-prewarm';
 import type { BrowserManager } from '../browser';
 import type { CodexAppServerPrewarm } from '../codex-app-server-prewarm';
 import type { ComputerManager } from '../computer';
@@ -61,6 +62,7 @@ export interface MainIpcContext {
   performanceService?: DesktopPerformanceService;
   agentTaskRunner?: AgentTaskRunner;
   codexAppServerPrewarm?: CodexAppServerPrewarm;
+  antigravityPrewarm?: AntigravityPrewarmPool;
   runtimePrewarm?: RuntimePrewarmService;
   verificationService: VerificationRunService;
   wecomNotifications: WeComDesktopNotificationService;

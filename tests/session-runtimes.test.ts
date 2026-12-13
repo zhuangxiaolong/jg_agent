@@ -352,3 +352,20 @@ test('Codex 显式配置匹配时复用，旧票据无法释放新轮，失败�
   assert.equal(a.closed, 1);
   assert.equal(runtimes.get(next.sessionId), undefined);
 });
+
+test('Antigravity SDK 支持会话级空闲复用并遵守复用策略关闭回收', async () => {
+  const runs = new RunLifecycle(), runtimes = new SessionRuntimes(), a = runtimeFixture('antigravity_sdk');
+  const first = runs.begin('ag-session');
+  runtimes.bind(first, a.adapter, 'ag-config');
+  await runtimes.markTerminal(first, a.adapter, true);
+  await runtimes.markSendSettled(first, a.adapter);
+  assert.equal(a.closed, 0);
+  runs.finish(first);
+  const second = runs.begin('ag-session');
+  assert.equal(runtimes.takeReusable(second, 'ag-config'), a.adapter);
+  runtimes.bind(second, a.adapter, 'ag-config');
+  await runtimes.markTerminal(second, a.adapter, true);
+  await runtimes.markSendSettled(second, a.adapter);
+  await runtimes.updateCodexPolicy({ enabled: false, idleTtlMs: 300000, maxIdleInstances: 3 });
+  assert.equal(a.closed, 1);
+});

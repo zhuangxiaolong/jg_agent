@@ -24,6 +24,7 @@ import { WeComDesktopNotificationService, type WeComDeliveryRepository } from '.
 import { WorkspaceService } from '../../../../packages/workspace/src';
 import { AgentTaskRunner } from './agent-tasks';
 import { verifyAntigravityCli } from './antigravity-cli';
+import { AntigravityPrewarmPool } from './antigravity-prewarm';
 import { BrowserManager } from './browser';
 import { ensureBuiltinDictionaries } from './bundled-dictionaries';
 import { ensureBundledOperationManuals } from './bundled-operation-manuals';
@@ -102,7 +103,7 @@ if (!primaryInstance) app.quit();
 let window: BrowserWindow, store: LocalStore, git: GitConnector, sessionGit: SessionGitService, settings: SettingsService;
 let wecomNotifications: WeComDesktopNotificationService, workspaceService: WorkspaceService, pluginManager: PluginManagerService;
 let images: JiraImageStore, contextEngine: DesktopContextEngine, turnService: SessionTurnService;
-let tray: Tray | undefined, runtimePrewarm: RuntimePrewarmService | undefined, codexAppServerPrewarm: CodexAppServerPrewarm | undefined;
+let tray: Tray | undefined, runtimePrewarm: RuntimePrewarmService | undefined, codexAppServerPrewarm: CodexAppServerPrewarm | undefined, antigravityPrewarm: AntigravityPrewarmPool | undefined;
 let agentTaskRunner: AgentTaskRunner | undefined, deliverySchedules: DeliverySchedules | undefined;
 let performanceService: DesktopPerformanceService | undefined, operationManualLibrary: OperationManualLibrary | undefined, knowledgeEngine: KnowledgeEngine | undefined;
 const runtimes = new SessionRuntimes();
@@ -437,7 +438,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     getBrowsers: () => browsers, getComputer: () => computer, getWorkspaceService: () => workspaceService, getPluginManager: () => pluginManager,
     getImages: () => images, getContextEngine: () => contextEngine, getOperationManualLibrary: () => operationManualLibrary,
     getPerformanceService: () => performanceService, getAgentTaskRunner: () => agentTaskRunner, getCodexAppServerPrewarm: () => codexAppServerPrewarm,
-    getRuntimePrewarm: () => runtimePrewarm, runs, runtimes, followups, attachments, verificationService, creating, activeVerifications,
+    getAntigravityPrewarm: () => antigravityPrewarm, getRuntimePrewarm: () => runtimePrewarm, runs, runtimes, followups, attachments, verificationService, creating, activeVerifications,
     verificationStarting, liveApprovals, runtimeEventBuffers, quickChatControllers, terminalSessions, terminalOutcomes,
     isQuitting: () => quitting, isShutdownStarted: () => shutdownStarted, agentStartBlocked, clean, assertSessionIdle, sessionById,
     sessionWithWorkspace, emit, publishVerification, jiraConnector, jiraCacheScope, assertJiraScope, checkedJiraIssue, saveSessionJiraIssue,
@@ -464,6 +465,13 @@ if (primaryInstance) app.whenReady().then(async () => {
   for (const session of store.listSessions()) if ((session.workMode ?? 'development') === 'development') void agentTaskRunner.startForSession(session.id);
   codexAppServerPrewarm = new CodexAppServerPrewarm();
   await codexAppServerPrewarm.updatePolicy({ enabled: performanceSettings.runtimeReuseEnabled, idleTtlMs: performanceSettings.runtimeReuseIdleTtlMs, maxIdleInstances: performanceSettings.runtimeReuseMaxIdleInstances });
+  antigravityPrewarm = new AntigravityPrewarmPool({
+    executable: path.join(antigravitySdkRoot, 'python', 'python.exe'),
+    sidecar: path.join(antigravitySdkRoot, 'sidecar.py'),
+    home: path.join(dataRoot, 'runtime', 'homes', 'antigravity_sdk'),
+    isEnabled: () => store.getAntigravitySettings().antigravity_sdk,
+  });
+  await antigravityPrewarm.updatePolicy({ enabled: performanceSettings.runtimeReuseEnabled, idleTtlMs: performanceSettings.runtimeReuseIdleTtlMs, maxIdleInstances: performanceSettings.runtimeReuseMaxIdleInstances });
   images = new JiraImageStore(dataRoot);
   const windowIcon = process.platform === 'win32' ? path.join(resourcesRoot, 'branding/app.ico') : path.join(__dirname, 'renderer/assets/app-icon.png');
   window = new BrowserWindow({
@@ -486,7 +494,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     handle, getWindow: () => window, dataRoot, resourcesRoot, executable, jinggongExecutable, claudeExecutable, antigravitySdkRoot,
     rendererAssetsDir: path.join(__dirname, 'renderer/assets'), store, settings, git, sessionGit, browsers, computer, workspaceService,
     pluginManager, images, runs, runtimes, followups, contextEngine, knowledgeEngine, operationManualLibrary, performanceService,
-    agentTaskRunner, codexAppServerPrewarm, runtimePrewarm, verificationService, wecomNotifications, jiraTestImages, creating,
+    agentTaskRunner, codexAppServerPrewarm, antigravityPrewarm, runtimePrewarm, verificationService, wecomNotifications, jiraTestImages, creating,
     activeVerifications, verificationStarting, liveApprovals, runtimeEventBuffers, quickChatControllers, terminalSessions, terminalOutcomes,
     isGitBusy: () => gitBusy, setGitBusy: busy => { gitBusy = busy; }, isJiraFlowBusy: () => jiraFlowBusy, setJiraFlowBusy: busy => { jiraFlowBusy = busy; },
     hasTray: () => !!tray && !tray.isDestroyed(), getUpdateStatus: () => updateStatus, isUpdaterEnabled: () => updaterEnabled,
@@ -569,6 +577,7 @@ app.on('before-quit', event => {
     void (async () => {
       try {
         await codexAppServerPrewarm?.close(); codexAppServerPrewarm = undefined;
+        await antigravityPrewarm?.close(); antigravityPrewarm = undefined;
         await runtimePrewarm?.close();
         performanceService?.close();
         for (const verification of activeVerifications.values()) verification.controller.abort();

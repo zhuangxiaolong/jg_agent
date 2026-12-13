@@ -14,7 +14,7 @@ import type { MainIpcContext } from './context';
 export function registerVerificationPerformanceIpc(ctx: MainIpcContext): void {
   const {
     handle, getWindow, dataRoot, store, settings, git, runs, runtimes,
-    performanceService, codexAppServerPrewarm, verificationService, creating,
+    performanceService, codexAppServerPrewarm, antigravityPrewarm, verificationService, creating,
     activeVerifications, verificationStarting, isGitBusy, isJiraFlowBusy,
     assertIdle, assertSessionIdle, clean, sessionById, sessionWithWorkspace,
     projectDevelopmentSession, emit, publishVerification, diagnosticsForSession,
@@ -54,6 +54,7 @@ export function registerVerificationPerformanceIpc(ctx: MainIpcContext): void {
     const result = performanceService!.telemetry.updateSettings(value as never);
     await runtimes.updateCodexPolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
     await codexAppServerPrewarm?.updatePolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
+    await antigravityPrewarm?.updatePolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
     performanceService!.stopIndexes();
     performanceService!.telemetry.flush();
     return result;
@@ -64,6 +65,7 @@ export function registerVerificationPerformanceIpc(ctx: MainIpcContext): void {
     const result = performanceService!.telemetry.resetSettings();
     await runtimes.updateCodexPolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
     await codexAppServerPrewarm?.updatePolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
+    await antigravityPrewarm?.updatePolicy({ enabled: result.runtimeReuseEnabled, idleTtlMs: result.runtimeReuseIdleTtlMs, maxIdleInstances: result.runtimeReuseMaxIdleInstances });
     performanceService!.telemetry.flush();
     return result;
   });

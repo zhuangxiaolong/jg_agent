@@ -24,7 +24,7 @@ interface RuntimeEntry {
 }
 
 function supportsIdleReuse(adapter: RuntimeAdapter): boolean {
-  return adapter.kind === 'codex';
+  return adapter.kind === 'codex' || adapter.kind === 'antigravity_sdk';
 }
 
 /** 运行实例同时绑定会话和本轮票据，旧实例不能覆盖或关闭后续轮次。 */
@@ -43,11 +43,11 @@ export class SessionRuntimes {
     const previous = this.codexPolicy;
     this.codexPolicy = { ...policy };
     if (!policy.enabled) {
-      await Promise.allSettled([...this.entries.values()].filter(entry => entry.adapter.kind === 'codex' && entry.idleExpiresAt !== undefined).map(entry => this.closeEntry(entry)));
+      await Promise.allSettled([...this.entries.values()].filter(entry => supportsIdleReuse(entry.adapter) && entry.idleExpiresAt !== undefined).map(entry => this.closeEntry(entry)));
     } else if (previous.idleTtlMs !== policy.idleTtlMs) {
       const now = performance.now();
-      const codexIdle = [...this.entries.values()].filter(entry => entry.adapter.kind === 'codex' && entry.idleExpiresAt !== undefined);
-      await Promise.allSettled(codexIdle.map(async entry => {
+      const reusableIdle = [...this.entries.values()].filter(entry => supportsIdleReuse(entry.adapter) && entry.idleExpiresAt !== undefined);
+      await Promise.allSettled(reusableIdle.map(async entry => {
         const idleStartedAt = entry.idleExpiresAt! - previous.idleTtlMs;
         const expiresAt = idleStartedAt + policy.idleTtlMs;
         if (expiresAt <= now) { await this.closeEntry(entry); return; }
@@ -85,7 +85,7 @@ export class SessionRuntimes {
 
   takeReusable(ticket: RunTicket, reuseKey: string): RuntimeAdapter | undefined {
     const entry = this.entries.get(ticket.sessionId);
-    if (entry?.adapter.kind === 'codex' && !this.codexPolicy.enabled) return;
+    if (entry && supportsIdleReuse(entry.adapter) && !this.codexPolicy.enabled) return;
     if (!entry || ticket.cancelled || entry.ticket === ticket || entry.ticket.cancelled || !supportsIdleReuse(entry.adapter) || !entry.reusable || !entry.terminal || !entry.sendSettled || entry.reuseKey !== reuseKey || entry.idleExpiresAt === undefined) return;
     if (performance.now() >= entry.idleExpiresAt) { void this.closeEntry(entry).catch(() => undefined); return; }
     this.entries.delete(ticket.sessionId);
@@ -109,7 +109,7 @@ export class SessionRuntimes {
     if (!this.owns(ticket, adapter)) return;
     const entry = this.entries.get(ticket.sessionId)!;
     entry.terminal = true;
-    entry.reusable = reusable && supportsIdleReuse(adapter) && !!entry.reuseKey && !ticket.cancelled && (adapter.kind !== 'codex' || this.codexPolicy.enabled);
+    entry.reusable = reusable && supportsIdleReuse(adapter) && !!entry.reuseKey && !ticket.cancelled && this.codexPolicy.enabled;
     await this.closeIfSettled(ticket, adapter);
   }
 
@@ -136,8 +136,8 @@ export class SessionRuntimes {
 
   private async trimIdleEntries(): Promise<void> {
     const idle = [...this.entries.values()].filter(item => item.idleExpiresAt !== undefined).sort((a, b) => a.idleOrder! - b.idleOrder!);
-    const codexIdle = idle.filter(item => item.adapter.kind === 'codex');
-    await Promise.allSettled(codexIdle.slice(0, Math.max(0, codexIdle.length - this.codexPolicy.maxIdleInstances)).map(item => this.closeEntry(item)));
+    const reusableIdle = idle.filter(item => supportsIdleReuse(item.adapter));
+    await Promise.allSettled(reusableIdle.slice(0, Math.max(0, reusableIdle.length - this.codexPolicy.maxIdleInstances)).map(item => this.closeEntry(item)));
   }
 
   private unsubscribe(unsubscribe?: () => void): void {

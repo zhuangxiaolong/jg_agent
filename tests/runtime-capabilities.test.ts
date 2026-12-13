@@ -14,6 +14,7 @@ test('RUNTIME_CAPABILITIES 完整覆盖全部 ACTIVE_RUNTIME_KINDS 且与 Runtim
   }
   assert.equal(RUNTIME_CAPABILITIES.codex.processReuse, true);
   assert.equal(RUNTIME_CAPABILITIES.codex.nativeMultiAgent, true);
+  assert.equal(RUNTIME_CAPABILITIES.antigravity_sdk.processReuse, true);
   assert.equal(RUNTIME_CAPABILITIES.antigravity_sdk.nativeMultiAgent, true);
   assert.equal(RUNTIME_CAPABILITIES.codex.steerTurn, true);
   assert.equal(RUNTIME_CAPABILITIES.claude_agent_sdk.pluginSupport, 'skill_tools');

@@ -20,7 +20,7 @@ export function registerAppIpc(ctx: MainIpcContext): void {
     const gitVersion = mode === 'development' ? await git.version().catch(() => '未检测到 Git，请安装官方 Git for Windows') : '';
     const sessions = store.listSessions().filter(session => (session.workMode ?? 'development') === mode);
     const recent = sessions[0];
-    if (recent && (recent.runtimeKind ?? 'codex') === 'codex') void prewarmCodexSession(recent.id).catch(() => undefined);
+    if (recent && ((recent.runtimeKind ?? 'codex') === 'codex' || recent.runtimeKind === 'antigravity_sdk')) void prewarmCodexSession(recent.id).catch(() => undefined);
     const antigravity_sdk = antigravityDisabledHealth('antigravity_sdk') ?? runtimePrewarm!.snapshot('antigravity_sdk');
     const antigravity_cli = antigravityDisabledHealth('antigravity_cli') ?? { kind: 'antigravity_cli' as const, available: false, compatible: false, warmingUp: true, version: '', detail: '首次发送时检查 CLI 组件' };
     return { mode, projects: mode === 'development' ? store.listProjects() : [], deliveryProjects: mode === 'delivery' ? store.listDeliveryTaskProjects() : [], sessions, activeSessionIds: runs.tickets.map(ticket => ticket.sessionId).filter(id => sessions.some(session => session.id === id)), provider: settings.defaultProvider(), settings: settings.snapshot(getUpdateStatus(), mode), layout: store.getLayout(), runtime: selected === 'claude_agent_sdk' || isRetiredRuntime(selected) ? claude_agent_sdk : codex, runtimes: { codex, claude_agent_sdk, antigravity_sdk, antigravity_cli }, dataDirectory: dataRoot, closeToTray: hasTray(), gitVersion };

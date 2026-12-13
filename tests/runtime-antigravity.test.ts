@@ -11,6 +11,7 @@ import { LocalStore } from '../packages/storage/src';
 import { AntigravityRuntimeAdapter } from '../packages/agent-runtime/src/antigravity-adapter';
 import { browserActionSchema } from '../packages/agent-runtime/src/browser-tool';
 import { antigravityCliArguments, antigravityCliEnvironment, configureAntigravityCliHome, withAntigravityCliRelayRetries } from '../packages/agent-runtime/src/antigravity-cli-adapter';
+import { AntigravityPrewarmPool } from '../apps/desktop/src/main/antigravity-prewarm';
 
 test('模型 ID 与已保存的别名共用 Gemini SDK 路由', () => {
   assert.equal(runtimeForModel('google/gemini-4-argon'), 'antigravity_sdk');
@@ -174,4 +175,41 @@ test('Antigravity CLI 中转临时失败重试十次后成功，第十次重试�
     throw new Error('HTTP 404 MODEL_NOT_FOUND');
   }, signal, () => {}, async () => {}), /HTTP 404/);
   assert.equal(requests, 1);
+});
+
+test('AntigravityPrewarmPool 启动预热、首次取用并后台补热，停用策略时立即回收', async () => {
+  let created = 0;
+  let closed = 0;
+  const pool = new AntigravityPrewarmPool({
+    executable: 'python.exe',
+    sidecar: 'sidecar.py',
+    home: 'home',
+    createAdapter: options => {
+      created += 1;
+      let alive = false;
+      return {
+        prewarm: async () => {
+          options.onLifecycle?.('app_server_spawn_start');
+          options.onLifecycle?.('app_server_spawned');
+          options.onLifecycle?.('app_server_initialize_start');
+          alive = true;
+          options.onLifecycle?.('app_server_initialized');
+        },
+        isWorkerAlive: () => alive,
+        close: async () => { alive = false; closed += 1; },
+      } as unknown as AntigravityRuntimeAdapter;
+    },
+  });
+  await pool.warm();
+  assert.equal(created, 1);
+  const first = await pool.take();
+  assert.ok(first?.adapter);
+  assert.equal(first?.spans.length, 2);
+  // 后台自动补热第二个待命实例
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(created, 2);
+  await pool.updatePolicy({ enabled: false, idleTtlMs: 300000, maxIdleInstances: 3 });
+  assert.equal(closed, 1);
+  assert.equal(await pool.take(), undefined);
+  await pool.close();
 });

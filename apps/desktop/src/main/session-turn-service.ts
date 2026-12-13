@@ -6,7 +6,7 @@ import { lstat, mkdir, realpath, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { automaticAgentTaskAvailability, classifyRetryFailure, CONTROLLED_ANALYSIS_TEST_SUITE_VERSION, createExpertCollaborationPlan, taskContentHash } from '../../../../packages/agent-orchestrator/src';
 import { classifyModelRouteTask, CLAUDE_AGENT_SDK_RUNTIME_VERSION, CODEX_MODEL_RETRY_OVERRIDES, CODEX_RUNTIME_VERSION, createClaudeAgentSdkRuntimeAdapter, createCodexRuntimeAdapter, createJinggongRuntimeAdapter, createRuntimeManager, JINGGONG_RUNTIME_VERSION, resolveModelRoute, RUNTIME_CAPABILITIES_VERSION, runtimeEnvironment, type AuthorizedDirectoryPolicy, type ClaudeRuntimeOptions, type ModelRouteResolution, type RuntimeEvent, type RuntimeLifecycleEvent, type RuntimeOptions } from '../../../../packages/agent-runtime/src';
-import { AntigravityRuntimeAdapter, ANTIGRAVITY_CAPABILITIES_VERSION, ANTIGRAVITY_SDK_VERSION } from '../../../../packages/agent-runtime/src/antigravity-adapter';
+import { AntigravityRuntimeAdapter, ANTIGRAVITY_CAPABILITIES_VERSION, ANTIGRAVITY_SDK_VERSION, type AntigravityOptions } from '../../../../packages/agent-runtime/src/antigravity-adapter';
 import { AntigravityCliRuntimeAdapter, ANTIGRAVITY_CLI_CAPABILITIES_VERSION } from '../../../../packages/agent-runtime/src/antigravity-cli-adapter';
 import { AuthorizedDirectoryBroker } from '../../../../packages/agent-runtime/src/authorized-directory-broker';
 import { RUNTIME_EXECUTION_RULES_VERSION } from '../../../../packages/agent-runtime/src/execution-instructions';
@@ -33,6 +33,7 @@ import type { WorkspaceService } from '../../../../packages/workspace/src';
 import { createAgentOrchestrationProvider } from './agent-orchestration';
 import { automaticAgentTaskSummary, type AgentTaskRunner } from './agent-tasks';
 import { verifyAntigravityCli } from './antigravity-cli';
+import type { AntigravityPrewarmPool } from './antigravity-prewarm';
 import type { BrowserManager } from './browser';
 import type { CodexAppServerPrewarm } from './codex-app-server-prewarm';
 import { buildCodexMemoryContext, readCodexMemorySummary } from './codex-memory';
@@ -52,7 +53,7 @@ import type { PluginManagerService } from './plugin-manager';
 import { quickChatHistory, streamQuickChat, type QuickChatBackend } from './quick-chat';
 import { RuntimeEventBatcher } from './runtime-event-batcher';
 import type { RuntimePrewarmService } from './runtime-prewarm';
-import { codexRuntimeReuseKey } from './runtime-reuse';
+import { antigravityRuntimeReuseKey, codexRuntimeReuseKey } from './runtime-reuse';
 import { jiraProjectScopeSchema, promptSchema, sessionCreateSchema, sessionSendSchema } from './security';
 import type { SessionFollowups } from './session-followups';
 import type { SessionGitService } from './session-git';
@@ -95,6 +96,7 @@ export interface SessionTurnServiceDeps {
   getPerformanceService: () => DesktopPerformanceService | undefined;
   getAgentTaskRunner: () => AgentTaskRunner | undefined;
   getCodexAppServerPrewarm: () => CodexAppServerPrewarm | undefined;
+  getAntigravityPrewarm?: () => AntigravityPrewarmPool | undefined;
   getRuntimePrewarm: () => RuntimePrewarmService | undefined;
   runs: RunLifecycle;
   runtimes: SessionRuntimes;
@@ -298,14 +300,20 @@ export class SessionTurnService {
   }
 
   async prewarmCodexSession(sessionId: string): Promise<void> {
-    const codexAppServerPrewarm = this.deps.getCodexAppServerPrewarm();
-    if (!codexAppServerPrewarm || this.deps.isQuitting() || this.deps.isShutdownStarted()) return;
-    await codexAppServerPrewarm.selectSession(sessionId);
+    if (this.deps.isQuitting() || this.deps.isShutdownStarted()) return;
     const performanceSettings = this.deps.getPerformanceService()?.telemetry.getSettings();
     if (performanceSettings && !performanceSettings.runtimeReuseEnabled) return;
     const store = this.deps.getStore();
     const session = store.getSession(sessionId);
-    if (!session || (session.runtimeKind ?? 'codex') !== 'codex' || store.getSessionPluginSnapshot(session.id)) return;
+    if (!session) return;
+    if (session.runtimeKind === 'antigravity_sdk') {
+      if (store.getAntigravitySettings().antigravity_sdk) await this.deps.getAntigravityPrewarm?.()?.warm();
+      return;
+    }
+    const codexAppServerPrewarm = this.deps.getCodexAppServerPrewarm();
+    if (!codexAppServerPrewarm) return;
+    await codexAppServerPrewarm.selectSession(sessionId);
+    if ((session.runtimeKind ?? 'codex') !== 'codex' || store.getSessionPluginSnapshot(session.id)) return;
     const settings = this.deps.getSettings();
     const provider = settings.profiles().find(item => item.id === session.providerId) ?? (!session.providerId ? settings.profiles()[0] : undefined);
     if (!provider || !provider.models.includes(session.model)) return;
@@ -791,7 +799,28 @@ export class SessionTurnService {
       ...((capabilities.computerUse || kind === 'jinggong') ? { computer: async (input, signal) => { runs.assertCurrent(ticket); const result = await this.deps.getComputer().action(input, signal); runs.assertCurrent(ticket); return result; } } : {}),
       beforeWrite: async () => { runs.assertCurrent(ticket); },
     };
-    const reuseKey = kind === 'codex' && !selectedPlugins ? await codexRuntimeReuseKey(runtimeOptions, session.workspacePath, readAccess) : undefined;
+    const antigravityOptions: AntigravityOptions | undefined = isAntigravityRuntime(kind) ? {
+      ...runtimeOptions,
+      projectName: store.listProjects().find(item => item.id === session.projectId)?.name,
+      isFullAccess: () => store.getRuntimeAccess() === 'full',
+      isToolAlwaysAllowed: toolName => store.isAntigravityToolAlwaysAllowed(session.workspacePath, toolName),
+      baseUrl: (provider?.baseUrl ?? '').replace(/\/v1(?:beta)?\/?$/i, '').replace(/\/$/, ''),
+      executable: path.join(this.deps.antigravitySdkRoot, 'python', 'python.exe'),
+      sidecar: path.join(this.deps.antigravitySdkRoot, 'sidecar.py'),
+      beforeWrite: developmentMode && session.projectId ? runtimeOptions.beforeWrite : undefined,
+      persistent: true,
+      sanitizeToolResult: data => { settings.assertCleanValue(data); return data; },
+      onNativeSessionId: (threadId, nativeId) => {
+        if (!runs.isCurrent(ticket) || ticket.cancelled) return;
+        const current = store.getSession(session.id);
+        if (current?.runtimeThreadId === threadId && current.runtimeKind === kind) store.saveSession({ ...current, runtimeNativeSessionId: nativeId });
+      },
+    } : undefined;
+    const reuseKey = kind === 'codex' && !selectedPlugins
+      ? await codexRuntimeReuseKey(runtimeOptions, session.workspacePath, readAccess)
+      : kind === 'antigravity_sdk' && antigravityOptions && !selectedPlugins
+        ? await antigravityRuntimeReuseKey(antigravityOptions, session.workspacePath, readAccess)
+        : undefined;
     runs.assertCurrent(ticket);
     let reusableAdapter = reuseKey ? runtimes.takeReusable(ticket, reuseKey) : undefined;
     if (canReuse && !reusableAdapter) await runtimes.closeSession(session.id);
@@ -803,15 +832,22 @@ export class SessionTurnService {
       prewarmedAdapter = !!prewarmed;
       if (prewarmed) for (const span of prewarmed.spans) performanceService?.recordCompletedSpan(session.id, span.stage, 'codex.app_server_prewarm_' + (span.stage === 'runtime.spawn' ? 'spawn' : 'initialize'), span.durationMs);
       runs.assertCurrent(ticket);
+    } else if (!reusableAdapter && kind === 'antigravity_sdk' && !selectedPlugins) {
+      const prewarmed = await this.deps.getAntigravityPrewarm?.()?.take();
+      reusableAdapter = prewarmed?.adapter;
+      prewarmedAdapter = !!prewarmed;
+      if (prewarmed) for (const span of prewarmed.spans) performanceService?.recordCompletedSpan(session.id, span.stage, 'antigravity.prewarm_' + (span.stage === 'runtime.spawn' ? 'spawn' : 'initialize'), span.durationMs);
+      runs.assertCurrent(ticket);
     }
     let reuseMissReason = reusableAdapter ? undefined : selectedPlugins ? 'plugins_enabled' : !reuseKey ? 'runtime_not_reusable' : 'idle_instance_unavailable';
     if (reusableAdapter) {
       try {
+        const turnContext = antigravityOptions ?? runtimeOptions;
         if (prewarmedAdapter) {
           if (!reusableAdapter.setTurnContext) throw new Error('预热 Runtime 不支持设置本轮上下文');
-          reusableAdapter.setTurnContext(runtimeOptions);
+          reusableAdapter.setTurnContext(turnContext as RuntimeOptions);
         }
-        reusableAdapter.rebindTurnContext?.(runtimeOptions);
+        reusableAdapter.rebindTurnContext?.(turnContext as RuntimeOptions);
       } catch {
         await reusableAdapter.close();
         reusableAdapter = undefined;
@@ -846,22 +882,7 @@ export class SessionTurnService {
         return createClaudeAgentSdkRuntimeAdapter(claudeOptions);
       }
       if (isAntigravityRuntime(kind)) {
-        return new AntigravityRuntimeAdapter({
-          ...runtimeOptions,
-          projectName: store.listProjects().find(item => item.id === session.projectId)?.name,
-          isFullAccess: () => store.getRuntimeAccess() === 'full',
-          isToolAlwaysAllowed: toolName => store.isAntigravityToolAlwaysAllowed(session.workspacePath, toolName),
-          baseUrl: (provider?.baseUrl ?? '').replace(/\/v1(?:beta)?\/?$/i, '').replace(/\/$/, ''),
-          executable: path.join(this.deps.antigravitySdkRoot, 'python', 'python.exe'),
-          sidecar: path.join(this.deps.antigravitySdkRoot, 'sidecar.py'),
-          beforeWrite: developmentMode && session.projectId ? runtimeOptions.beforeWrite : undefined,
-          sanitizeToolResult: data => { settings.assertCleanValue(data); return data; },
-          onNativeSessionId: (threadId, nativeId) => {
-            if (!runs.isCurrent(ticket) || ticket.cancelled) return;
-            const current = store.getSession(session.id);
-            if (current?.runtimeThreadId === threadId && current.runtimeKind === kind) store.saveSession({ ...current, runtimeNativeSessionId: nativeId });
-          },
-        });
+        return new AntigravityRuntimeAdapter(antigravityOptions!);
       }
       return kind === 'jinggong' ? createJinggongRuntimeAdapter(runtimeOptions) : createCodexRuntimeAdapter(runtimeOptions);
     } });

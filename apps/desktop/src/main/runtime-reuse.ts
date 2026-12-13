@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { CODEX_RUNTIME_VERSION, RUNTIME_CAPABILITIES_VERSION, type RuntimeOptions } from '../../../../packages/agent-runtime/src';
+import { ANTIGRAVITY_CAPABILITIES_VERSION, ANTIGRAVITY_SDK_VERSION, type AntigravityOptions } from '../../../../packages/agent-runtime/src/antigravity-adapter';
 
 const processFingerprintKey = randomBytes(32);
 const RELEVANT_ENVIRONMENT = ['PATH', 'CODEX_HOME', 'CODEX_HOME_OVERRIDE', 'OPENAI_BASE_URL', 'OPENAI_ORG_ID', 'OPENAI_PROJECT_ID', 'OPENAI_API_KEY', 'CODEX_API_KEY', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'SystemRoot', 'USERPROFILE', 'HOME'] as const;
@@ -45,4 +46,35 @@ export async function codexRuntimeProcessKey(options: RuntimeOptions, cwd: strin
 export async function codexRuntimeReuseKey(options: RuntimeOptions, cwd: string, readAccess: unknown): Promise<string> {
   const identity = await codexIdentity(options, cwd, true) as Record<string, unknown>;
   return createHmac('sha256', processFingerprintKey).update(JSON.stringify({ ...identity, readAccess: stableValue(readAccess) })).digest('hex');
+}
+
+export async function antigravityRuntimeReuseKey(options: Pick<AntigravityOptions, 'executable' | 'sidecar' | 'home' | 'baseUrl' | 'model' | 'apiKey' | 'reasoningEffort' | 'runtimeAccess' | 'delegationMode' | 'beforeWrite' | 'browser' | 'authorizedDirectories' | 'toolGateway' | 'modelRequestGateway' | 'platformToolProvider'>, cwd: string, readAccess: unknown): Promise<string> {
+  const [execInfo, sidecarInfo] = await Promise.all([lstat(options.executable), lstat(options.sidecar)]);
+  if (!execInfo.isFile() || execInfo.isSymbolicLink()) throw new Error('Antigravity Python 入口必须是普通文件');
+  if (!sidecarInfo.isFile() || sidecarInfo.isSymbolicLink()) throw new Error('Antigravity Sidecar 入口必须是普通文件');
+  const identity = stableValue({
+    runtimeKind: 'antigravity_sdk',
+    runtimeVersion: ANTIGRAVITY_SDK_VERSION,
+    capabilitiesVersion: ANTIGRAVITY_CAPABILITIES_VERSION,
+    binaryIdentity: { path: normalizedPath(options.executable), dev: execInfo.dev, ino: execInfo.ino, size: execInfo.size, mtimeMs: execInfo.mtimeMs, ctimeMs: execInfo.ctimeMs },
+    sidecarIdentity: { path: normalizedPath(options.sidecar), dev: sidecarInfo.dev, ino: sidecarInfo.ino, size: sidecarInfo.size, mtimeMs: sidecarInfo.mtimeMs, ctimeMs: sidecarInfo.ctimeMs },
+    home: normalizedPath(options.home),
+    cwd: normalizedPath(cwd),
+    baseUrl: options.baseUrl,
+    model: options.model,
+    apiKey: options.apiKey ?? null,
+    reasoningEffort: options.reasoningEffort ?? null,
+    runtimeAccess: options.runtimeAccess ?? 'full',
+    delegationMode: options.delegationMode ?? 'off',
+    toolset: {
+      beforeWrite: !!options.beforeWrite,
+      browser: !!options.browser,
+      authorizedDirectories: !!options.authorizedDirectories,
+      toolGateway: !!options.toolGateway,
+      modelRequestGateway: !!options.modelRequestGateway,
+      platformToolProvider: options.platformToolProvider?.listTools().map(tool => tool.name).sort() ?? [],
+    },
+    readAccess: stableValue(readAccess),
+  });
+  return createHmac('sha256', processFingerprintKey).update(JSON.stringify(identity)).digest('hex');
 }

@@ -40,6 +40,7 @@ const COMMAND_TOOL = {
 };
 const toolCallSchema = z.object({ id: z.string().uuid(), name: z.string().max(100), args: z.record(z.string(), z.unknown()) });
 const sdkEventSchema = z.discriminatedUnion('event', [
+  z.object({ event: z.literal('ready') }),
   z.object({ event: z.literal('delta'), text: z.string() }),
   z.object({ event: z.literal('tool'), call: toolCallSchema }),
   z.object({ event: z.literal('subagent'), action: z.enum(['start', 'done']), name: z.string().max(120), detail: z.string().max(500).optional() }),
@@ -47,7 +48,7 @@ const sdkEventSchema = z.discriminatedUnion('event', [
   z.object({ event: z.literal('error'), text: z.string() }),
 ]);
 
-interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model' | 'baseUrl' | 'apiKey' | 'reasoningEffort' | 'developerInstructions' | 'runtimeAccess' | 'delegationMode' | 'beforeWrite' | 'browser' | 'dictionaries' | 'authorizedDirectories' | 'toolGateway' | 'platformToolProvider' | 'onTurnStarted' | 'modelRequestGateway'> {
+export interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model' | 'baseUrl' | 'apiKey' | 'reasoningEffort' | 'developerInstructions' | 'runtimeAccess' | 'delegationMode' | 'beforeWrite' | 'browser' | 'dictionaries' | 'authorizedDirectories' | 'toolGateway' | 'platformToolProvider' | 'onTurnStarted' | 'modelRequestGateway' | 'onLifecycle'> {
   executable: string;
   sidecar: string;
   projectName?: string;
@@ -57,10 +58,21 @@ interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model' | 'ba
   sanitizeToolResult?: (data: Record<string, unknown>) => Record<string, unknown>;
   timeoutMs?: number;
   maxModelCalls?: number;
+  persistent?: boolean;
 }
 
 type Binding = { cwd: string; nativeId?: string };
-type Turn = { process: ChildProcessWithoutNullStreams; abort: AbortController; finished: Promise<void> };
+type Turn = { abort: AbortController; finished: Promise<void> };
+type SdkEvent = z.infer<typeof sdkEventSchema>;
+interface WorkerProcess {
+  child: ChildProcessWithoutNullStreams;
+  tail: string;
+  ready: boolean;
+  closed: boolean;
+  exited: Promise<void>;
+  readyWaiter?: { resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> };
+  turnHandler?: { onEvent: (event: SdkEvent) => void; onFatal: (error: Error) => void };
+}
 
 /** 隔离 SDK 数据目录和子进程环境。 */
 export function antigravityEnvironment(home: string): NodeJS.ProcessEnv {
@@ -94,9 +106,169 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
   private readonly reservations = new Map<string, AbortController>();
   private readonly listeners = new Set<(event: RuntimeEvent) => void>();
   private readonly approvals = new RuntimeApprovals(event => this.emit(event));
+  private options: AntigravityOptions;
+  private worker?: WorkerProcess;
   private closed = false;
 
-  constructor(private readonly options: AntigravityOptions) {}
+  constructor(options: AntigravityOptions) {
+    this.options = { ...options };
+  }
+
+  rebindTurnContext(options: RuntimeOptions | Partial<AntigravityOptions>): void {
+    if (this.closed) throw new Error('Antigravity Runtime 已关闭');
+    if (this.active.size > 0 || this.reservations.size > 0) throw new Error('Antigravity Runtime 尚未空闲，无法重绑上下文');
+    const next = options as Partial<AntigravityOptions>;
+    this.options = {
+      ...this.options,
+      ...next,
+      executable: this.options.executable,
+      sidecar: this.options.sidecar,
+      home: this.options.home,
+      baseUrl: next.baseUrl !== undefined ? next.baseUrl.replace(/\/v1(?:beta)?\/?$/i, '').replace(/\/$/, '') : this.options.baseUrl,
+    };
+  }
+
+  setTurnContext(options: RuntimeOptions | Partial<AntigravityOptions>): void {
+    this.rebindTurnContext(options);
+  }
+
+  isWorkerAlive(): boolean {
+    return Boolean(this.worker && !this.worker.closed && this.worker.child.exitCode === null && this.worker.child.signalCode === null);
+  }
+
+  private writeToWorker(worker: WorkerProcess, event: unknown): void {
+    const line = JSON.stringify(event) + '\n';
+    if (Buffer.byteLength(line) > MAX_LINE_BYTES) throw new Error('Antigravity 请求超过协议大小限制');
+    worker.child.stdin.write(line);
+  }
+
+  private async killWorker(worker?: WorkerProcess): Promise<void> {
+    const target = worker ?? this.worker;
+    if (!target) return;
+    if (this.worker === target) this.worker = undefined;
+    target.closed = true;
+    if (target.readyWaiter) {
+      clearTimeout(target.readyWaiter.timer);
+      const waiter = target.readyWaiter;
+      target.readyWaiter = undefined;
+      waiter.reject(new Error('Antigravity 预热已中止'));
+    }
+    await killAntigravityProcessTree(target.child);
+    await target.exited.catch(() => undefined);
+  }
+
+  private async ensureWorker(): Promise<WorkerProcess> {
+    if (this.worker && !this.worker.closed && this.worker.child.exitCode === null && this.worker.child.signalCode === null) {
+      return this.worker;
+    }
+    if (this.closed) throw new Error('Antigravity Runtime 已关闭');
+    // SDK 进程的工作目录独立，真实项目访问由精工工具转发。
+    const privateWorkspace = path.join(this.options.home, 'workspace');
+    await mkdir(privateWorkspace, { recursive: true });
+    if (this.closed) throw new Error('Antigravity Runtime 已关闭');
+    this.options.onLifecycle?.('app_server_spawn_start');
+    const args = ['-B', this.options.sidecar];
+    const child = spawn(this.options.executable, args, { cwd: privateWorkspace, env: antigravityEnvironment(this.options.home), windowsHide: true, detached: process.platform !== 'win32', stdio: 'pipe' });
+    this.options.onLifecycle?.('app_server_spawned');
+    let resolveExited!: () => void;
+    const exited = new Promise<void>(resolve => { resolveExited = resolve; });
+    const worker: WorkerProcess = { child, tail: '', ready: false, closed: false, exited };
+    const failWorker = (error: Error) => {
+      if (this.worker === worker) this.worker = undefined;
+      worker.closed = true;
+      if (worker.readyWaiter) {
+        clearTimeout(worker.readyWaiter.timer);
+        const waiter = worker.readyWaiter;
+        worker.readyWaiter = undefined;
+        waiter.reject(error);
+      }
+      const handler = worker.turnHandler;
+      worker.turnHandler = undefined;
+      handler?.onFatal(error);
+      void killAntigravityProcessTree(child);
+    };
+    child.once('error', () => { failWorker(new Error('无法启动 Antigravity 进程')); });
+    child.stdin.on('error', () => { if (!worker.closed) failWorker(new Error('Antigravity 输入已关闭')); });
+    child.stderr.resume();
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      if (worker.closed) return;
+      const lines = (worker.tail + chunk).split('\n');
+      worker.tail = lines.pop() ?? '';
+      try {
+        if (Buffer.byteLength(worker.tail) > MAX_LINE_BYTES) throw new Error('Antigravity 输出超过单行大小限制');
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          if (Buffer.byteLength(line) > MAX_LINE_BYTES) throw new Error('Antigravity 返回无效的事件大小');
+          const value: unknown = JSON.parse(line);
+          const event = sdkEventSchema.parse(value);
+          if (event.event === 'ready') {
+            worker.ready = true;
+            if (worker.readyWaiter) {
+              clearTimeout(worker.readyWaiter.timer);
+              const waiter = worker.readyWaiter;
+              worker.readyWaiter = undefined;
+              waiter.resolve();
+            }
+            continue;
+          }
+          if (worker.turnHandler) {
+            worker.turnHandler.onEvent(event);
+          } else if (event.event === 'error') {
+            throw new Error(this.clean(event.text, 4000));
+          }
+        }
+      } catch (error) {
+        failWorker(error instanceof SyntaxError || error instanceof z.ZodError ? new Error('Antigravity 返回无效的结构化事件') : error instanceof Error ? error : new Error('Antigravity 协议失败'));
+      }
+    });
+    child.once('close', code => {
+      worker.closed = true;
+      if (this.worker === worker) this.worker = undefined;
+      if (worker.readyWaiter) {
+        clearTimeout(worker.readyWaiter.timer);
+        const waiter = worker.readyWaiter;
+        worker.readyWaiter = undefined;
+        waiter.reject(new Error('Antigravity 预热进程异常退出'));
+      }
+      const handler = worker.turnHandler;
+      worker.turnHandler = undefined;
+      if (handler) {
+        handler.onFatal(new Error(code === 0 ? 'Antigravity SDK Sidecar 提前结束' : 'Antigravity SDK Sidecar 未正常结束'));
+      }
+      resolveExited();
+    });
+    this.worker = worker;
+    return worker;
+  }
+
+  async prewarm(timeoutMs = 30000): Promise<void> {
+    if (this.closed) throw new Error('Antigravity Runtime 已关闭');
+    await mkdir(this.options.home, { recursive: true });
+    const worker = await this.ensureWorker();
+    if (worker.ready) return;
+    this.options.onLifecycle?.('app_server_initialize_start');
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          worker.readyWaiter = undefined;
+          reject(new Error('Antigravity 预热超时'));
+        }, timeoutMs);
+        timer.unref?.();
+        worker.readyWaiter = { resolve, reject, timer };
+        try {
+          this.writeToWorker(worker, { event: 'prewarm', home: this.options.home });
+        } catch (error) {
+          clearTimeout(timer);
+          worker.readyWaiter = undefined;
+          reject(error instanceof Error ? error : new Error('Antigravity 预热请求无法发送'));
+        }
+      });
+      this.options.onLifecycle?.('app_server_initialized');
+    } catch (error) {
+      await this.killWorker(worker);
+      throw error;
+    }
+  }
 
   private emit(event: RuntimeEvent): void { for (const listener of this.listeners) listener(event); }
   onEvent(listener: (event: RuntimeEvent) => void): () => void {
@@ -232,59 +404,67 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     const turnId = randomUUID();
     await this.options.modelRequestGateway?.({ threadId, turnId, requestId: turnId });
     assertActive();
-    // SDK 进程的工作目录独立，真实项目访问由精工工具转发。
     const privateWorkspace = path.join(this.options.home, 'workspace');
     await mkdir(privateWorkspace, { recursive: true });
     assertActive();
-    const args = ['-B', this.options.sidecar];
-    const child = spawn(this.options.executable, args, { cwd: privateWorkspace, env: antigravityEnvironment(this.options.home), windowsHide: true, detached: process.platform !== 'win32', stdio: 'pipe' });
+    const worker = await this.ensureWorker();
+    assertActive();
     let failure: Error | undefined;
-    let result: { conversationId?: string; usage?: RuntimeUsage } | undefined;
-    let tail = '';
+    let settled = false;
     const toolIds = new Set<string>();
-    const stop = (error: Error) => {
-      failure ??= error;
-      abort.abort();
-      return killAntigravityProcessTree(child);
-    };
-    const write = (event: unknown) => {
-      const line = JSON.stringify(event) + '\n';
-      if (Buffer.byteLength(line) > MAX_LINE_BYTES) throw new Error('Antigravity 请求超过协议大小限制');
-      child.stdin.write(line);
-    };
     const usage = (value?: z.infer<typeof usageSchema>) => value && normalizeRuntimeUsage(value.input_tokens, value.output_tokens, value.cache_read_tokens);
     const delta = (value: string) => {
       if (!value) return;
       this.emit({ threadId, type: 'delta', text: this.clean(value, MAX_LINE_BYTES) });
     };
     const finished = new Promise<void>((resolve, reject) => {
-      child.once('error', () => { failure ??= new Error('无法启动 Antigravity 进程'); });
-      child.stdin.on('error', () => { if (!result) failure ??= new Error('Antigravity 输入已关闭'); });
-      child.stderr.resume();
-      child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-        if (abort.signal.aborted) return;
-        const lines = (tail + chunk).split('\n');
-        tail = lines.pop() ?? '';
-        try {
-          if (Buffer.byteLength(tail) > MAX_LINE_BYTES) throw new Error('Antigravity 输出超过单行大小限制');
-          for (const line of lines) {
-            if (!line.trim()) continue;
-            if (Buffer.byteLength(line) > MAX_LINE_BYTES || result) throw new Error('Antigravity 返回无效的事件顺序或大小');
-            const value: unknown = JSON.parse(line);
-            const event = sdkEventSchema.parse(value);
-            if (event.event === 'error') throw new Error(this.clean(event.text, 4000));
-            if (event.event === 'delta') delta(event.text);
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        if (timeout) clearTimeout(timeout);
+        timeout = undefined;
+        if (worker.turnHandler === handler) worker.turnHandler = undefined;
+        this.active.delete(threadId);
+      };
+      const fail = (error: Error, killProcess = true) => {
+        if (settled) return;
+        settled = true;
+        failure ??= error;
+        abort.abort();
+        cleanup();
+        const finishReject = () => reject(failure!);
+        if (killProcess) void this.killWorker(worker).finally(finishReject);
+        else finishReject();
+      };
+      const handler = {
+        onFatal: (error: Error) => { fail(error, false); },
+        onEvent: (event: SdkEvent) => {
+          if (settled || abort.signal.aborted) return;
+          try {
+            if (event.event === 'error') { fail(new Error(this.clean(event.text, 4000))); return; }
+            if (event.event === 'delta') { delta(event.text); return; }
             if (event.event === 'subagent') {
               const suffix = event.detail ? ` · ${this.clean(event.detail, 240)}` : '';
               this.emit({ threadId, type: 'tool', text: `Antigravity 子 Agent（${event.name}）${event.action === 'start' ? '已分派' : '已完成'}${suffix}` });
+              return;
             }
             if (event.event === 'result') {
-              result = { conversationId: event.conversation_id, usage: usage(event.usage) };
-              child.stdin.end();
+              settled = true;
+              cleanup();
+              const conversationId = event.conversation_id;
+              if (conversationId) {
+                binding.nativeId = conversationId;
+                this.options.onNativeSessionId?.(threadId, conversationId);
+              }
+              this.emit({ threadId, type: 'status', text: 'completed', usage: usage(event.usage) });
+              resolve();
+              return;
             }
             if (event.event === 'tool') {
               const call = event.call;
-              if (toolIds.has(call.id) || toolIds.size >= (this.options.delegationMode === 'native' ? 300 : 120) || !tools.some(tool => tool.name === call.name)) throw new Error('Antigravity 返回重复或未授权的工具调用');
+              if (toolIds.has(call.id) || toolIds.size >= (this.options.delegationMode === 'native' ? 300 : 120) || !tools.some(tool => tool.name === call.name)) {
+                fail(new Error('Antigravity 返回重复或未授权的工具调用'));
+                return;
+              }
               toolIds.add(call.id);
               const request = { toolName: call.name, arguments: call.args, turnId, threadId, requestId: call.id, toolCallId: call.id };
               const execute = async (): Promise<Record<string, unknown>> => {
@@ -313,14 +493,14 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
                   }
                   assertActive();
                   const executable = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-                  const output = await new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolve, reject) => {
+                  const output = await new Promise<{ exitCode: number; stdout: string; stderr: string }>((resolveOutput, rejectOutput) => {
                     execFile(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command.command], {
                       cwd: binding.cwd, env: process.env, windowsHide: true, encoding: 'utf8',
                       timeout: command.timeoutMs ?? 10 * 60 * 1000, maxBuffer: 1024 * 1024, signal: abort.signal,
                     }, (error, stdout, stderr) => {
-                      if (abort.signal.aborted) { reject(new Error('命令执行已取消')); return; }
+                      if (abort.signal.aborted) { rejectOutput(new Error('命令执行已取消')); return; }
                       const exitCode = error && 'code' in error && typeof error.code === 'number' ? error.code : error ? 1 : 0;
-                      resolve({ exitCode, stdout: this.clean(stdout, 24000), stderr: this.clean(stderr, 12000) });
+                      resolveOutput({ exitCode, stdout: this.clean(stdout, 24000), stderr: this.clean(stderr, 12000) });
                     });
                   });
                   return output;
@@ -335,41 +515,30 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
               };
               this.emit({ threadId, type: 'tool', text: `Antigravity 工具 · ${call.name}` });
               void Promise.resolve().then(() => this.options.toolGateway ? this.options.toolGateway(request, execute) : execute())
-                .then(data => { if (!abort.signal.aborted) write({ event: 'tool_result', id: call.id, data: this.options.sanitizeToolResult?.(data) ?? data }); },
-                  error => { if (!abort.signal.aborted) write({ event: 'tool_result', id: call.id, data: { error: this.clean(error instanceof Error ? error.message : String(error), 2000) } }); })
-                .catch(() => { void stop(new Error('Antigravity 工具结果无法发送')); });
+                .then(data => { if (!settled && !abort.signal.aborted && worker.turnHandler === handler) this.writeToWorker(worker, { event: 'tool_result', id: call.id, data: this.options.sanitizeToolResult?.(data) ?? data }); },
+                  error => { if (!settled && !abort.signal.aborted && worker.turnHandler === handler) this.writeToWorker(worker, { event: 'tool_result', id: call.id, data: { error: this.clean(error instanceof Error ? error.message : String(error), 2000) } }); })
+                .catch(() => { fail(new Error('Antigravity 工具结果无法发送')); });
             }
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error('Antigravity 协议失败'));
           }
-        } catch (error) {
-          void stop(error instanceof SyntaxError || error instanceof z.ZodError ? new Error('Antigravity 返回无效的结构化事件') : error instanceof Error ? error : new Error('Antigravity 协议失败'));
-        }
-      });
-      const timeout = setTimeout(() => { void stop(new Error('Antigravity 执行超时')); }, this.options.timeoutMs ?? TURN_TIMEOUT);
-      child.once('close', code => {
-        clearTimeout(timeout);
-        const wasCancelled = abort.signal.aborted;
-        abort.abort();
-        this.active.delete(threadId);
-        if (failure || wasCancelled || code !== 0 || !result || tail.trim()) {
-          reject(failure ?? new Error(wasCancelled ? 'Antigravity 会话已取消' : 'Antigravity SDK Sidecar 未正常结束'));
-          return;
-        }
-        if (result.conversationId) {
-          binding.nativeId = result.conversationId;
-          this.options.onNativeSessionId?.(threadId, result.conversationId);
-        }
-        this.emit({ threadId, type: 'status', text: 'completed', usage: result.usage });
-        resolve();
-      });
+        },
+      };
+      worker.turnHandler = handler;
+      timeout = setTimeout(() => { fail(new Error('Antigravity 执行超时')); }, this.options.timeoutMs ?? TURN_TIMEOUT);
+      abort.signal.addEventListener('abort', () => {
+        if (!settled) fail(new Error('Antigravity 会话已取消'));
+      }, { once: true });
     });
-    this.active.set(threadId, { process: child, abort, finished });
+    this.active.set(threadId, { abort, finished });
     try {
       this.options.onTurnStarted?.(threadId, turnId);
       const enableSubagents = this.options.delegationMode === 'native';
       const instructions = [PROJECT_TOOL_INSTRUCTIONS, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
-      write({ event: 'turn', threadId, nativeId: binding.nativeId, model: this.options.model, baseUrl: this.options.baseUrl, apiKey: this.options.apiKey, cwd: privateWorkspace, home: this.options.home, prompt: prompt + overview, images, instructions, reasoning: this.options.reasoningEffort, maxModelCalls: this.options.maxModelCalls, enableSubagents, tools });
+      this.writeToWorker(worker, { event: 'turn', persistent: this.options.persistent !== false, threadId, nativeId: binding.nativeId, model: this.options.model, baseUrl: this.options.baseUrl, apiKey: this.options.apiKey, cwd: privateWorkspace, home: this.options.home, prompt: prompt + overview, images, instructions, reasoning: this.options.reasoningEffort, maxModelCalls: this.options.maxModelCalls, enableSubagents, tools });
     } catch {
-      await stop(new Error('Antigravity 请求无法发送'));
+      abort.abort();
+      await this.killWorker(worker);
     }
     await finished;
   }
@@ -381,7 +550,6 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     const turn = this.active.get(threadId);
     if (!turn) return;
     turn.abort.abort();
-    await killAntigravityProcessTree(turn.process);
     await turn.finished.catch(() => undefined);
   }
 
@@ -389,6 +557,15 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     this.closed = true;
     for (const reservation of this.reservations.values()) reservation.abort();
     await Promise.all([...this.active.keys()].map(id => this.cancelRun(id)));
+    const worker = this.worker;
+    if (worker && !worker.closed) {
+      try {
+        this.writeToWorker(worker, { event: 'shutdown' });
+        worker.child.stdin.end();
+      } catch {}
+      await Promise.race([worker.exited, new Promise<void>(resolve => { const timer = setTimeout(resolve, 800); timer.unref?.(); })]);
+      if (!worker.closed) await this.killWorker(worker);
+    }
     this.sessions.clear();
   }
 }
