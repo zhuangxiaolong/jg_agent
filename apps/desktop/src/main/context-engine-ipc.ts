@@ -46,7 +46,14 @@ export class DesktopContextEngine {
       return true;
     });
     const query = text.slice(0, 12000);
-    const result = await this.query({ text: query, projectId, sessionId: session.id, system: session.system, kinds, workMode: session.workMode });
+    const isDelivery = session.workMode === 'delivery';
+    // 控制注入到模型首轮提示词中的来源数量与单条摘录长度，避免宽泛词触发十余条长手册切片导致输入 Token 膨胀。
+    const result = await this.query({
+      text: query, projectId, sessionId: session.id, system: session.system, kinds, workMode: session.workMode,
+      maxItems: isDelivery ? 5 : 8,
+      maxChars: isDelivery ? 2400 : 6000,
+      maxItemChars: isDelivery ? 600 : 1000,
+    });
     if (this.latest.size >= 50 && !this.latest.has(session.id)) this.latest.delete(this.latest.keys().next().value!);
     this.latest.set(session.id, { text: this.scan(query) || this.credentialScanner()(query) ? '查询含敏感内容' : query, result });
     return contextInstructions(result);

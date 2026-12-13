@@ -16,7 +16,7 @@ export type ContextCandidate = Omit<ContextHit, 'id' | 'ref' | 'score' | 'scoreR
   fileKey?: string;
   bm25Score?: number;
 };
-export type ContextSearchQuery = ContextQuery & { workMode?: WorkMode };
+export type ContextSearchQuery = ContextQuery & { workMode?: WorkMode; maxItemChars?: number };
 export interface ContextAdapter {
   kinds: SourceKind[];
   search(query: ContextSearchQuery, terms: string[], signal: AbortSignal): Promise<ContextCandidate[]>;
@@ -132,6 +132,7 @@ export class ContextEngine {
     const { hits, chars } = allocateContextBudget(ranked.hits, {
       maxItems: input.maxItems ?? 24,
       maxChars: input.maxChars ?? 24000,
+      maxItemChars: input.maxItemChars,
       workMode: input.workMode,
     });
     const result = { hits, excluded: ranked.excluded, stats: { elapsedMs: performance.now() - started, scanned: raw.length, returned: hits.length, chars } };

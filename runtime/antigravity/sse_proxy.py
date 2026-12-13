@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 _IDLE_LIMIT = 8
 # 中转站常见 keep-alive 超时为 60 秒，提前淘汰空闲连接以减少命中已被对端关闭的连接。
-_IDLE_MAX_SECONDS = 45
+_IDLE_MAX_SECONDS = 55
 _STATS_LIMIT = 200
 _STALE_ERRORS = (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
 

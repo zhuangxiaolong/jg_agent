@@ -19,10 +19,11 @@ const DELIVERY_QUOTAS: Partial<Record<SourceKind, number>> = {
 /** 按 SourceKind 保底配额 + 全局 score 降序填充，避免单一来源占满上下文预算。 */
 export function allocateContextBudget(
   rankedHits: ContextHit[],
-  options: { maxItems: number; maxChars: number; workMode?: WorkMode },
+  options: { maxItems: number; maxChars: number; maxItemChars?: number; workMode?: WorkMode },
 ): { hits: ContextHit[]; chars: number } {
   const maxItems = Math.min(100, Math.max(0, options.maxItems));
   const maxChars = Math.min(100000, Math.max(0, options.maxChars));
+  const maxItemChars = options.maxItemChars !== undefined ? Math.max(1, options.maxItemChars) : maxChars;
   if (!maxItems || !maxChars || !rankedHits.length) return { hits: [], chars: 0 };
 
   // 预算极小（如单元测试 maxItems <= 3 或 maxChars < 400）时直接按全局分数截断
@@ -31,7 +32,7 @@ export function allocateContextBudget(
     let chars = 0;
     for (const hit of rankedHits) {
       if (hits.length >= maxItems || chars >= maxChars) break;
-      const snippet = hit.snippet.slice(0, maxChars - chars);
+      const snippet = hit.snippet.slice(0, Math.min(maxItemChars, maxChars - chars));
       if (!snippet.length) continue;
       chars += snippet.length;
       hits.push({ ...hit, snippet });
@@ -53,7 +54,7 @@ export function allocateContextBudget(
     for (const hit of rankedHits) {
       if (hit.kind !== kind || selectedIds.has(hit.id)) continue;
       if (picked.length >= maxItems || usedChars >= maxChars || kindUsed >= kindBudget) break;
-      const remaining = Math.min(maxChars - usedChars, kindBudget - kindUsed);
+      const remaining = Math.min(maxItemChars, maxChars - usedChars, kindBudget - kindUsed);
       if (remaining <= 0) break;
       const snippet = hit.snippet.slice(0, remaining);
       if (!snippet.length) continue;
@@ -68,7 +69,7 @@ export function allocateContextBudget(
   for (const hit of rankedHits) {
     if (picked.length >= maxItems || usedChars >= maxChars) break;
     if (selectedIds.has(hit.id)) continue;
-    const snippet = hit.snippet.slice(0, maxChars - usedChars);
+    const snippet = hit.snippet.slice(0, Math.min(maxItemChars, maxChars - usedChars));
     if (!snippet.length) continue;
     selectedIds.add(hit.id);
     picked.push({ ...hit, snippet });

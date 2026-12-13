@@ -7,7 +7,7 @@ import type { LocalStore } from '../../../../packages/storage/src';
 const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 const stopWords = new Set('知道 多少 什么 哪些 怎么 能否 可以 是否 告诉 帮忙 请问 今年 去年 本月 上月 今天 昨天 之前 刚才 已经 一下 the and what how'.split(' '));
 const MAX_SESSIONS = 80;
-const MAX_HITS = 3;
+const MAX_HITS = 2;
 
 function queryTerms(query: string): string[] {
   return [...new Set(Array.from(segmenter.segment(query.slice(0, 1000).normalize('NFKC').toLowerCase()))
@@ -73,8 +73,8 @@ export function sessionHistoryCandidates(store: LocalStore, session: Session, qu
       const text = JSON.stringify({
         完成时间: turn.createdAt,
         ...(topic && topic !== question ? { 原始问题: topic.slice(0, 220) } : {}),
-        用户消息: question.slice(0, 220),
-        历史回答: turn.answer.slice(0, 900),
+        用户消息: question.slice(0, 180),
+        历史回答: turn.answer.slice(0, 450),
       });
       hits.push({
         id: `session-history:${turn.id}`, sourceType: 'session_history', sourceId: `${previous.id}/${turn.id}`,

@@ -127,3 +127,16 @@ test('单源超时明确排除且查询仍可返回，并提示空检索', async
   assert.ok(result.stats.elapsedMs < 800);
   assert.match(contextInstructions(result), /未检索到相关来源/);
 });
+
+test('上下文预算支持单条摘录上限，避免交付会话宽泛词召回过多长切片', async () => {
+  const items = Array.from({ length: 10 }, (_, index) => ({
+    key: `m-${index}`, kind: 'operation_manual' as const, sourceId: 'manual', title: '操作手册',
+    snippet: `连接测试说明_${index}_` + '甲'.repeat(1200), locator: `第 ${index + 1} 页`,
+    contentHash: String(index).repeat(64).slice(0, 64), trust: 'system' as const,
+  }));
+  const engine = new ContextEngine([{ kinds: ['operation_manual'], search: async () => items }], () => '1');
+  const result = await engine.query({ text: '测试连接', workMode: 'delivery', maxItems: 5, maxChars: 2400, maxItemChars: 600 });
+  assert.equal(result.hits.length, 4);
+  assert.ok(result.hits.every(hit => hit.snippet.length <= 600));
+  assert.equal(result.stats.chars, 2400);
+});
