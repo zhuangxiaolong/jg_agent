@@ -353,3 +353,26 @@ test('Sidecar 分段耗时映射到性能遥测，区分本地初始化与模型
   assert.deepEqual(byOperation.get('antigravity.model_total.calls_2.keepalive_1.thoughts_812'), { stage: 'model.response', value: 9000 });
   assert.equal(byOperation.get('antigravity.proxy_init')?.value, 0);
 });
+
+test('AntigravityPrewarmPool 预热时透传并规范化中转站 baseUrl 以预建上游 TLS 连接', async () => {
+  const receivedBaseUrls: string[] = [];
+  const pool = new AntigravityPrewarmPool({
+    executable: 'python.exe',
+    sidecar: 'sidecar.py',
+    home: 'home',
+    getBaseUrl: () => 'https://relay.example.com/v1beta/',
+    createAdapter: opts => {
+      receivedBaseUrls.push(opts.baseUrl);
+      let alive = true;
+      return {
+        prewarm: async () => {},
+        isWorkerAlive: () => alive,
+        close: async () => { alive = false; },
+      } as unknown as AntigravityRuntimeAdapter;
+    },
+  });
+  await pool.updatePolicy({ enabled: true, idleTtlMs: 60_000, maxIdleInstances: 1 });
+  await pool.warm();
+  assert.deepEqual(receivedBaseUrls, ['https://relay.example.com']);
+  await pool.close();
+});

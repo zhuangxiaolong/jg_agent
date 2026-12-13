@@ -60,6 +60,8 @@ export interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model
   timeoutMs?: number;
   maxModelCalls?: number;
   persistent?: boolean;
+  /** 是否注入项目文件工具与项目工作区指令（默认 true；未关联项目的独立交付会话可关闭以减少输入 Token）。 */
+  includeProjectTools?: boolean;
   /** 每轮完成时回传 Sidecar 分段耗时（毫秒）与计数，拆分本地初始化与模型推理耗时。 */
   onTimings?: (threadId: string, timings: AntigravityTurnTimings) => void;
 }
@@ -266,7 +268,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
         timer.unref?.();
         worker.readyWaiter = { resolve, reject, timer };
         try {
-          this.writeToWorker(worker, { event: 'prewarm', home: this.options.home });
+          this.writeToWorker(worker, { event: 'prewarm', home: this.options.home, baseUrl: this.options.baseUrl });
         } catch (error) {
           clearTimeout(timer);
           worker.readyWaiter = undefined;
@@ -399,13 +401,14 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     };
     if (await realpath(cwd) !== binding.cwd) throw new Error('Antigravity 会话或工作区绑定无效');
     assertActive();
+    const includeProjectTools = this.options.includeProjectTools !== false;
     const broker = await ProjectReadBroker.create(binding.cwd, { beforeWrite: this.options.beforeWrite });
-    const overview = await this.projectOverview(prompt, broker);
+    const overview = includeProjectTools ? await this.projectOverview(prompt, broker) : '';
     const dictionary = this.options.dictionaries?.length ? new DictionaryBroker(this.options.dictionaries) : undefined;
     const documents = this.options.authorizedDirectories ? new AuthorizedDirectoryBroker(this.options.authorizedDirectories) : undefined;
     const platform = this.options.platformToolProvider;
     const tools = [
-      ...PROJECT_READ_TOOLS, ...(this.options.beforeWrite ? PROJECT_WRITE_TOOLS : []),
+      ...(includeProjectTools ? PROJECT_READ_TOOLS : []), ...(includeProjectTools && this.options.beforeWrite ? PROJECT_WRITE_TOOLS : []),
       ...(this.options.browser ? [BROWSER_TOOL] : []), ...(dictionary ? DICTIONARY_TOOLS : []),
       ...(documents ? AUTHORIZED_DIRECTORY_TOOLS.filter(tool => tool.name !== 'request_authorized_directory') : []),
       ...(process.platform === 'win32' ? [COMMAND_TOOL] : []),
@@ -550,7 +553,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     try {
       this.options.onTurnStarted?.(threadId, turnId);
       const enableSubagents = this.options.delegationMode === 'native';
-      const instructions = [PROJECT_TOOL_INSTRUCTIONS, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
+      const instructions = [includeProjectTools && PROJECT_TOOL_INSTRUCTIONS, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
       turnSentAt = performance.now();
       this.writeToWorker(worker, { event: 'turn', persistent: this.options.persistent !== false, threadId, nativeId: binding.nativeId, model: this.options.model, baseUrl: this.options.baseUrl, apiKey: this.options.apiKey, cwd: privateWorkspace, home: this.options.home, prompt: prompt + overview, images, instructions, reasoning: this.options.reasoningEffort, maxModelCalls: this.options.maxModelCalls, enableSubagents, tools });
     } catch {

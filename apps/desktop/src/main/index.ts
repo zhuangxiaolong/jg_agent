@@ -470,6 +470,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     sidecar: path.join(antigravitySdkRoot, 'sidecar.py'),
     home: path.join(dataRoot, 'runtime', 'homes', 'antigravity_sdk'),
     isEnabled: () => store.getAntigravitySettings().antigravity_sdk,
+    getBaseUrl: () => settings.profiles().find(profile => profile.models.some(model => /gemini|antigravity/i.test(model)))?.baseUrl ?? '',
   });
   // Antigravity 预热池走速度优先默认值（15 分钟 / 5 个），共享设置只沿用开关且只能调高，避免被 Codex 默认值覆盖。
   await antigravityPrewarm.updatePolicy(resolveAntigravityPrewarmPolicy(performanceSettings));

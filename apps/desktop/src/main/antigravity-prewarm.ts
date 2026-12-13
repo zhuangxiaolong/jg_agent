@@ -36,6 +36,7 @@ export interface AntigravityPrewarmOptions {
   sidecar: string;
   home: string;
   isEnabled?: () => boolean;
+  getBaseUrl?: () => string;
   createAdapter?: (options: AntigravityOptions) => AntigravityRuntimeAdapter;
 }
 
@@ -111,11 +112,12 @@ export class AntigravityPrewarmPool {
       else if (event === 'app_server_initialize_start') initStart = now;
       else if (event === 'app_server_initialized' && initStart !== undefined) { spans.push({ stage: 'runtime.initialize', durationMs: Math.max(0, now - initStart) }); initStart = undefined; }
     };
+    const baseUrl = (this.options.getBaseUrl?.() ?? '').replace(/\/v1(?:beta)?\/?$/i, '').replace(/\/$/, '');
     const adapter = this.createAdapter({
       executable: this.options.executable,
       sidecar: this.options.sidecar,
       home: this.options.home,
-      baseUrl: '',
+      baseUrl,
       model: '',
       apiKey: '',
       persistent: true,

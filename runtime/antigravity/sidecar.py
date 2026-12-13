@@ -260,13 +260,18 @@ class PersistentSession:
         except Exception:
             pass
 
-    async def prewarm(self, home):
+    async def prewarm(self, home, base_url=None):
         started = time.perf_counter()
-        proxy_ms = self._ensure_proxy()
+        proxy_ms = self._ensure_proxy(base_url or None)
         save_dir = str(Path(home) / "sessions")
         await self._await_spare()
+        tasks = []
         if self.prewarmed is None and self.agent is None:
-            await self._spawn_harness(save_dir)
+            tasks.append(self._spawn_harness(save_dir))
+        if base_url and self.proxy is not None:
+            tasks.append(asyncio.to_thread(self.proxy.prewarm_connection))
+        if tasks:
+            await asyncio.gather(*tasks)
         self.timings = {"prewarm_proxy_init_ms": proxy_ms, "prewarm_total_ms": _elapsed_ms(started)}
         emit("ready")
 
@@ -369,7 +374,7 @@ class PersistentSession:
                 api_retry=ModelAPIRetryConfig(max_retries=10, initial_sleep_duration_ms=1000),
                 model_output_retry=ModelOutputRetryConfig(max_retries=0),
             ),
-            system_instructions=request.get("instructions"),
+            system_instructions=types.CustomSystemInstructions(text=request["instructions"]) if request.get("instructions") else None,
         )
         # 后台补位的 harness 已在启动中时直接等它，总比重新冷启动快。
         await self._await_spare()
@@ -494,7 +499,7 @@ async def main():
             if event == "shutdown":
                 break
             if event == "prewarm":
-                await session.prewarm(request["home"])
+                await session.prewarm(request["home"], request.get("baseUrl"))
                 continue
             if event != "turn":
                 raise ValueError("需要 Antigravity turn 请求")

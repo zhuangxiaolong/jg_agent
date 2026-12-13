@@ -811,6 +811,7 @@ export class SessionTurnService {
       executable: path.join(this.deps.antigravitySdkRoot, 'python', 'python.exe'),
       sidecar: path.join(this.deps.antigravitySdkRoot, 'sidecar.py'),
       beforeWrite: developmentMode && session.projectId ? runtimeOptions.beforeWrite : undefined,
+      includeProjectTools: developmentMode || Boolean(session.projectId),
       persistent: true,
       sanitizeToolResult: data => { settings.assertCleanValue(data); return data; },
       onNativeSessionId: (threadId, nativeId) => {

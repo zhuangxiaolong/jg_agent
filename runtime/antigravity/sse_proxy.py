@@ -91,6 +91,29 @@ class GeminiSseProxy:
             return http.client.HTTPSConnection(host, port, timeout=1800, context=self._ssl_context), False
         return http.client.HTTPConnection(host, port, timeout=1800), False
 
+    def prewarm_connection(self):
+        """预热阶段提前建立上游 TCP/TLS keep-alive 连接，减少首轮 TTFB。"""
+        with self._lock:
+            base = self.base_url
+            has_idle = bool(self._idle)
+        if not base or has_idle:
+            return
+        conn = None
+        try:
+            key, _ = self._target("/")
+            conn, reused = self._acquire(key)
+            if reused:
+                self._release(key, conn)
+                return
+            conn.connect()
+            self._release(key, conn)
+        except Exception:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
     def _release(self, key, conn):
         with self._lock:
             current = self.base_url
@@ -127,8 +150,9 @@ class GeminiSseProxy:
                 body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
                 headers = {
                     name: value for name, value in self.headers.items()
-                    if name.lower() not in {"host", "content-length", "connection", "transfer-encoding", "keep-alive"}
+                    if name.lower() not in {"host", "content-length", "connection", "transfer-encoding", "keep-alive", "accept-encoding"}
                 }
+                headers["Accept-Encoding"] = "identity"
                 key, conn, response, reused = proxy._open("POST", self.path, body, headers)
                 headers_at = time.perf_counter()
                 first_data_at = None
