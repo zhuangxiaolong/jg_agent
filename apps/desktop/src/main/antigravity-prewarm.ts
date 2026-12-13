@@ -13,6 +13,7 @@ interface StandbyEntry {
   spans: AntigravityPrewarmSpan[];
   ready: boolean;
   disposed: boolean;
+  idleTimer?: ReturnType<typeof setTimeout>;
 }
 
 export interface AntigravityPrewarmOptions {
@@ -25,7 +26,7 @@ export interface AntigravityPrewarmOptions {
 
 /** 应用启动即预热一个常驻 Antigravity SDK Sidecar + localharness，供首次会话直接接管。 */
 export class AntigravityPrewarmPool {
-  private policy: AntigravityPrewarmPolicy = { enabled: true, idleTtlMs: 5 * 60 * 1000, maxIdleInstances: 3 };
+  private policy: AntigravityPrewarmPolicy = { enabled: true, idleTtlMs: 15 * 60 * 1000, maxIdleInstances: 5 };
   private standby?: StandbyEntry;
   private closed = false;
   private readonly createAdapter: (options: AntigravityOptions) => AntigravityRuntimeAdapter;
@@ -39,6 +40,7 @@ export class AntigravityPrewarmPool {
       throw new Error('Antigravity Runtime 预热策略无效');
     }
     this.policy = { ...policy };
+    if (this.standby?.ready) this.scheduleExpiry(this.standby);
     if (!policy.enabled || this.options.isEnabled?.() === false) {
       await this.clear();
       return;
@@ -82,6 +84,7 @@ export class AntigravityPrewarmPool {
     entry.promise = adapter.prewarm().then(() => {
       if (entry.disposed || this.closed || !this.policy.enabled || this.standby !== entry) return this.dispose(entry);
       entry.ready = true;
+      this.scheduleExpiry(entry);
     }, async () => {
       await this.dispose(entry);
     });
@@ -118,6 +121,13 @@ export class AntigravityPrewarmPool {
     if (this.standby === entry) this.standby = undefined;
     if (entry.disposed) return;
     entry.disposed = true;
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
     await entry.adapter.close().catch(() => undefined);
+  }
+
+  private scheduleExpiry(entry: StandbyEntry): void {
+    if (entry.idleTimer) clearTimeout(entry.idleTimer);
+    entry.idleTimer = setTimeout(() => { void this.dispose(entry); }, this.policy.idleTtlMs);
+    entry.idleTimer.unref?.();
   }
 }

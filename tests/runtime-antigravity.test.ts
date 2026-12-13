@@ -213,3 +213,17 @@ test('AntigravityPrewarmPool 启动预热、首次取用并后台补热，停用
   assert.equal(await pool.take(), undefined);
   await pool.close();
 });
+
+test('AntigravityPrewarmPool 按空闲保留策略回收待命实例', async () => {
+  let closed = 0;
+  const pool = new AntigravityPrewarmPool({
+    executable: 'python.exe', sidecar: 'sidecar.py', home: 'home',
+    createAdapter: () => ({ prewarm: async () => {}, isWorkerAlive: () => true, close: async () => { closed += 1; } } as unknown as AntigravityRuntimeAdapter),
+  });
+  await pool.updatePolicy({ enabled: true, idleTtlMs: 1000, maxIdleInstances: 5 });
+  await pool.warm();
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  assert.equal(closed, 1);
+  assert.equal(await pool.take(), undefined);
+  await pool.close();
+});
