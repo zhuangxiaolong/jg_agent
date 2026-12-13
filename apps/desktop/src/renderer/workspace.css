@@ -37,6 +37,7 @@ html, body { color: var(--text); background: var(--surface-1); }
 .workspace-header, .sidebar, .statusbar, .inspector, .inspector-tabs, .sessions-heading,
 .sidebar-footer, .inspector-footnote, .file-list, .diff-file-heading { border-color: var(--line); }
 .brand-mark { object-fit: contain; border-radius: 5px; }
+.dock-layout .header-actions > .brand-mark { width: 24px; height: 24px; }
 .brand strong, .breadcrumbs strong, .welcome-content h1, .session-welcome h1, .message-meta strong { color: var(--text); }
 .top-nav { flex-direction: column; align-items: stretch; gap: 3px; padding-bottom: 16px; }
 .top-nav .nav-item { text-align: left; color: var(--muted); }

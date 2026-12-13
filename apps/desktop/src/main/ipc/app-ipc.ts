@@ -82,6 +82,7 @@ export function registerAppIpc(ctx: MainIpcContext): void {
     if (prepared.skippedSensitive) await dialog.showMessageBox(getWindow(), { type: 'warning', message: `已跳过 ${prepared.skippedSensitive} 条包含敏感内容的记忆，安全记忆已导入并标记为待复核。` });
     return { sessions: imported ? 1 : 0, memories: prepared.memories.length, skippedSensitive: prepared.skippedSensitive, ...(imported ? { sessionId: imported.id } : {}) };
   });
+  const notificationIcon = path.join(rendererAssetsDir, 'app-icon-32.png');
   handle('notification:complete', (value: unknown) => {
     if (typeof value !== 'string' || !value.trim() || value.length > 120) throw new Error('会话提醒标题无效');
     const win = getWindow();
@@ -91,7 +92,7 @@ export function registerAppIpc(ctx: MainIpcContext): void {
       win.setOverlayIcon(nativeImage.createFromDataURL(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`), '会话已完成');
       win.flashFrame(true);
     }
-    if (Notification.isSupported()) new Notification({ title: '精工Agent', body: `会话「${clean(value.trim())}」已完成。`, silent: true }).show();
+    if (Notification.isSupported()) new Notification({ title: '精工Agent', icon: notificationIcon, body: `会话「${clean(value.trim())}」已完成。`, silent: true }).show();
   });
   handle('notification:attention', (value: unknown) => {
     if (typeof value !== 'string' || !value.trim() || value.length > 120) throw new Error('会话提醒标题无效');
@@ -102,7 +103,7 @@ export function registerAppIpc(ctx: MainIpcContext): void {
       win.setOverlayIcon(badge, '会话等待您选择或输入');
       win.flashFrame(true);
     }
-    if (Notification.isSupported()) new Notification({ title: '精工Agent需要您的操作', body: '会话「' + clean(value.trim()) + '」等待您选择或输入。', silent: true }).show();
+    if (Notification.isSupported()) new Notification({ title: '精工Agent需要您的操作', icon: notificationIcon, body: '会话「' + clean(value.trim()) + '」等待您选择或输入。', silent: true }).show();
   });
   handle('notification:wecom-test', async (value: unknown) => {
     const result = await wecomNotifications.sendTest(idSchema.parse(value));

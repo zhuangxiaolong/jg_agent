@@ -193,6 +193,12 @@ async function runDesktopSmoke() {
   assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
   assert.equal(await page.evaluate(() => typeof window.process), 'undefined');
   await expect(page.getByRole('heading', { name: '研发任务工作台', exact: true })).toBeVisible();
+  const headerLogo = page.locator('.workspace-header .header-actions .brand-mark');
+  await expect(headerLogo).toBeVisible();
+  await expect(headerLogo).toHaveAttribute('src', 'assets/app-icon.png');
+  await expect.poll(() => headerLogo.evaluate(logo => logo.naturalWidth)).toBe(1024);
+  await expect(page.locator('#project-sidebar .brand .brand-mark')).toHaveAttribute('src', 'assets/app-icon.png');
+  checks.push('主界面右上角和侧栏显示同一精工Agent品牌图标');
   const prefs = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences());
   assert.equal(prefs.contextIsolation, true); assert.equal(prefs.nodeIntegration, false); assert.equal(prefs.sandbox, true);
   checks.push('实际 Electron 本地窗口、安全渲染配置与 preload 桥接');
