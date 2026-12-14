@@ -779,7 +779,7 @@ export class SessionTurnService {
       },
       toolGateway: async (request, execute) => {
         runs.assertCurrent(ticket);
-        const stage = request.toolName === 'read_project_file' ? 'file.read' : request.toolName === 'search_dictionary' || request.toolName === 'list_project_files' ? 'search' : 'tool.execute';
+        const stage = request.toolName === 'read_project_file' ? 'file.read' : request.toolName === 'search_dictionary' || request.toolName === 'list_project_files' || request.toolName === 'search_project_files' ? 'search' : 'tool.execute';
         const span = performanceService?.telemetry.startSpan(performanceService.traceId(session.id), { stage, operation: request.toolName });
         try {
           const result = await execute();

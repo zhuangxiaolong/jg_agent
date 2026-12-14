@@ -12,6 +12,7 @@ const SAFE_EXTENSIONLESS = new Set(['dockerfile', 'makefile', 'license', 'notice
 
 export const PROJECT_READ_TOOLS = [
   { type: 'function', name: 'list_project_files', description: '列出本次项目中的代码文件（相对路径）。recursive=false 时列出当前层的文件和子目录，可逐层定位模块。', inputSchema: { type: 'object', properties: { path: { type: 'string', description: '项目内相对目录，根目录用 .' }, recursive: { type: 'boolean' }, limit: { type: 'integer', minimum: 1, maximum: 500 } }, required: ['path'], additionalProperties: false } },
+  { type: 'function', name: 'search_project_files', description: '在当前已挂载项目中按关键词搜索文件名和 UTF-8 代码内容（不区分大小写），快速定位 Controller、Service、Repository、实体或业务关键词所在文件与行号。自动跳过凭据与二进制文件。', inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 200, description: '要搜索的关键词（类名、方法名、表名、字段名或业务中文词）' }, path: { type: 'string', description: '项目内相对目录，默认根目录 .' }, filePattern: { type: 'string', maxLength: 100, description: '可选文件名/后缀过滤关键词（如 .cs、Controller、Maintenance）' }, limit: { type: 'integer', minimum: 1, maximum: 100 } }, required: ['query'], additionalProperties: false } },
   { type: 'function', name: 'read_project_file', description: '分页读取本次项目的 UTF-8 代码文件，支持最多 16 MiB 的大文件。offset 为从 0 开始的 UTF-16 字符偏移，默认 0；length 默认 8000。返回完整文件 hash、行号、totalCharacters 和 nextOffset。truncated=true 时须用 nextOffset 与本页 hash 作为 expectedHash 继续读取，直到 nextOffset=null；不能把片段当全文。禁止越界、链接、凭据文件和二进制。', inputSchema: { type: 'object', properties: { path: { type: 'string', description: '项目内相对文件路径' }, offset: { type: 'integer', minimum: 0 }, length: { type: 'integer', minimum: 1, maximum: MAX_OUTPUT_CHARS }, expectedHash: { type: 'string', pattern: '^[a-f0-9]{64}$', description: '续读时传入首段返回的完整文件 hash，防止混用不同版本代码' } }, required: ['path'], additionalProperties: false } },
 ] as const;
 export const PROJECT_WRITE_TOOLS = [
@@ -66,8 +67,9 @@ export class ProjectReadBroker {
   async call(tool: string, input: unknown): Promise<Record<string, unknown>> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('项目文件工具参数必须为对象');
     const args = input as Record<string, unknown>;
-    const allowedKeys = tool === 'list_project_files' ? ['path', 'limit', 'recursive'] : tool === 'read_project_file' ? ['path', 'offset', 'length', 'expectedHash'] : tool === 'write_project_file' ? ['path', 'content', 'expectedHash'] : tool === 'delete_project_file' ? ['path', 'expectedHash'] : ['path'];
+    const allowedKeys = tool === 'list_project_files' ? ['path', 'limit', 'recursive'] : tool === 'search_project_files' ? ['query', 'path', 'filePattern', 'limit'] : tool === 'read_project_file' ? ['path', 'offset', 'length', 'expectedHash'] : tool === 'write_project_file' ? ['path', 'content', 'expectedHash'] : tool === 'delete_project_file' ? ['path', 'expectedHash'] : ['path'];
     if (Object.keys(args).some((key) => !allowedKeys.includes(key))) throw new Error('项目文件工具包含未知参数');
+    if (tool === 'search_project_files') return this.searchFiles(args);
     if (typeof args.path !== 'string') throw new Error('项目文件工具需要相对路径');
     if (tool === 'list_project_files') return this.listFiles(args.path, args.limit, args.recursive);
     if (tool === 'read_project_file') return this.readFile(args.path, args);
@@ -140,6 +142,72 @@ export class ProjectReadBroker {
     const result = { files, ...(recursive ? {} : { directories }), truncated, scannedEntries: scanned, limits: { maxFiles: limit, maxEntries: 5000, maxDepth: recursive ? 12 : 0, maxFileBytes: MAX_READ_FILE_BYTES, maxSerializedChars: MAX_SERIALIZED_CHARS } };
     while (JSON.stringify(result).length > MAX_SERIALIZED_CHARS && directories.length) { directories.pop(); result.truncated = true; }
     while (JSON.stringify(result).length > MAX_SERIALIZED_CHARS && result.files.length > 0) { result.files.pop(); result.truncated = true; }
+    return result;
+  }
+
+  private async searchFiles(args: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const rawQuery = typeof args.query === 'string' ? args.query.trim() : '';
+    if (!rawQuery || rawQuery.length > 200) throw new Error('搜索关键词必须为 1–200 个字符');
+    const relative = args.path === undefined ? '.' : args.path;
+    if (typeof relative !== 'string') throw new Error('搜索目录路径必须为字符串');
+    const filePattern = args.filePattern === undefined ? '' : typeof args.filePattern === 'string' ? args.filePattern.trim().toLowerCase() : (() => { throw new Error('filePattern 必须为字符串'); })();
+    const limit = args.limit === undefined ? 50 : args.limit;
+    if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('搜索结果上限必须为 1–100');
+    const target = await this.checkedPath(relative);
+    if (!(await lstat(target)).isDirectory()) throw new Error('搜索路径必须是项目内目录');
+    const needle = rawQuery.toLowerCase();
+    const matches: Array<{ path: string; line: number; text: string }> = [];
+    const fileMatches: string[] = [];
+    let scannedFiles = 0;
+    let truncated = false;
+    const MAX_SEARCH_FILES = 3000;
+    const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
+    const walk = async (directory: string, depth: number): Promise<void> => {
+      if (depth > 14 || scannedFiles >= MAX_SEARCH_FILES || matches.length >= limit) { truncated = true; return; }
+      const entries = (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (scannedFiles >= MAX_SEARCH_FILES || matches.length >= limit) { truncated = true; return; }
+        if (entry.isSymbolicLink() || forbiddenName(entry.name)) continue;
+        const full = path.join(directory, entry.name);
+        try {
+          const safePath = await this.checkedPath(path.relative(this.root, full));
+          const stats = await lstat(safePath);
+          if (stats.isDirectory()) {
+            await walk(safePath, depth + 1);
+            continue;
+          }
+          if (!stats.isFile() || stats.nlink > 1 || !readableName(entry.name) || stats.size > MAX_SEARCH_FILE_BYTES) continue;
+          const relPath = path.relative(this.root, safePath).replaceAll('\\', '/');
+          if (filePattern && !relPath.toLowerCase().includes(filePattern)) continue;
+          scannedFiles += 1;
+          if (relPath.toLowerCase().includes(needle) && fileMatches.length < limit) fileMatches.push(relPath);
+          const handle = await open(safePath, 'r');
+          try {
+            const buffer = Buffer.alloc(stats.size);
+            let bytesRead = 0;
+            while (bytesRead < stats.size) {
+              const chunk = await handle.read(buffer, bytesRead, stats.size - bytesRead, bytesRead);
+              if (chunk.bytesRead === 0) break;
+              bytesRead += chunk.bytesRead;
+            }
+            if (buffer.subarray(0, bytesRead).includes(0)) continue;
+            const content = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(buffer.subarray(0, bytesRead));
+            if (!content.toLowerCase().includes(needle)) continue;
+            const lines = content.split(/\r?\n/);
+            for (let i = 0; i < lines.length; i += 1) {
+              if (lines[i].toLowerCase().includes(needle)) {
+                matches.push({ path: relPath, line: i + 1, text: lines[i].trim().slice(0, 240) });
+                if (matches.length >= limit) { truncated = true; break; }
+              }
+            }
+          } finally { await handle.close(); }
+        } catch { /* 忽略扫描过程中无权访问或变化中的条目。 */ }
+      }
+    };
+    await walk(target, 0);
+    const result = { query: rawQuery, matches, fileMatches, scannedFiles, truncated };
+    while (JSON.stringify(result).length > MAX_SERIALIZED_CHARS && result.matches.length > 0) { result.matches.pop(); result.truncated = true; }
+    while (JSON.stringify(result).length > MAX_SERIALIZED_CHARS && result.fileMatches.length > 0) { result.fileMatches.pop(); result.truncated = true; }
     return result;
   }
 

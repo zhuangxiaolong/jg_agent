@@ -34,6 +34,7 @@ MAX_LINE = 1024 * 1024
 PROTOCOL = sys.stdout
 SUBAGENT_READONLY_TOOLS = {
     "list_project_files",
+    "search_project_files",
     "read_project_file",
     "search_dictionary",
     "read_dictionary",

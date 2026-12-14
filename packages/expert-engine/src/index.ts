@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ExpertProfile, ExpertRole, ExpertSelection } from '../../domain/src/expert';
 import { defaultExpertProfile } from '../../domain/src/expert';
 import type { Session } from '../../domain/src';
+import { isDevelopmentIssueType } from '../../domain/src/jira-requirements';
 import { manualProductScope } from '../../operation-manuals/src';
 
 export const engineering = 'mes-wms-engineering';
@@ -24,7 +25,7 @@ export const builtinProfiles = [
   define(delivery, '项目交付总专家', delivery, undefined, 'delivery-review',
     ['区分项目群、单项目和现场操作', '核实资料日期和责任范围'], ['项目资料', '产品手册'], [], '现状、差距、下一步', '说明缺失数据，不推测经营结果'),
   define('mes-wms-requirements','需求分析专家',engineering,'requirements_analyst','mes-wms-requirements',
-    ['明确角色、业务目标和现状证据','拆分流程、状态、字段、接口和权限','梳理异常、依赖、范围外和待确认项'], ['项目资料','产品手册','数据字典'], ['需求分析','验收标准'], '范围、业务规则、验收标准和测试用例', '仅要求方案时止于分析；区分资料事实与推断'),
+    ['明确角色、业务目标和现状证据','拆分流程、状态、字段、接口和权限','梳理异常、依赖、范围外和待确认项'], ['项目源码','项目资料','产品手册','数据字典'], ['需求分析','验收标准'], '范围、业务规则、验收标准和测试用例', '仅要求方案时止于分析；区分资料事实与推断'),
   define('mes-wms-backend','后端开发专家',engineering,'backend_developer','mes-wms-backend-development',
     ['读取根级 AGENTS.md、入口和同类服务','确认 ORM、数据库方言、事务、接口与影响面','按授权实施，检查查询次数并执行构建和测试'], ['项目规范','项目源码','数据字典'], ['后端','数据库','性能'], '技术依据、改动、事务影响和验证结果', '不得从 MES 名称推断技术栈或虚报构建'),
   define('mes-wms-frontend','前端开发专家',engineering,'frontend_developer','mes-wms-frontend-development',
@@ -52,6 +53,16 @@ const intents: [ExpertRole, RegExp][] = [
   ['backend_developer', /后端|服务端|数据库|事务|索引|接口|性能|查询|\.cs\b|\bSQL\b/i],
   ['requirements_analyst', /需求|业务流程|业务规则/],
 ];
+const JIRA_BOILERPLATE_LINE = /^(?:结合当前项目代码、自动识别的系统类型|【Jira (?:开发|需求)?流程】|无法确认的业务事实明确说明|附件中的 imageWarning|需求描述：$|需求背景：|原始任务：)/;
+const ANALYSIS_ONLY_INTENT = /不要直接修改代码|先不改代码|只出方案|仅(?:要求)?分析|先.{0,12}(?:需求分析|出方案)/;
+
+function taskTextForRouting(prompt: string, jiraIssue?: Session['jiraIssue']): string {
+  const cleanedPrompt = jiraIssue
+    ? prompt.split(/\r?\n/).filter(line => !JIRA_BOILERPLATE_LINE.test(line.trim())).join('\n')
+    : prompt;
+  return [cleanedPrompt, jiraIssue?.summary].filter(Boolean).join('\n');
+}
+
 export function resolveExpert(profiles: ExpertProfile[], session: Pick<Session,'system'|'manualKnowledgeScope'|'jiraIssue'|'projectId'|'workMode'>, selected: ExpertSelection, prompt: string) {
   const scope = selected.scope === 'auto' ? session.manualKnowledgeScope : selected.scope;
   const product = scope && !['auto','off'].includes(scope) ? scope : session.system;
@@ -62,8 +73,9 @@ export function resolveExpert(profiles: ExpertProfile[], session: Pick<Session,'
   const pinned = explicit?.id ?? (selected.profileId === 'auto' ? undefined : selected.profileId);
   const start = pinned ? profiles.find(p => p.id === pinned) : defaultExpertProfile(profiles, session.workMode);
   if (!start?.enabled || !start.steps?.length || stamp(start).contentHash !== start.contentHash) return plain('专家未启用或档案无效，本轮使用普通 Agent');
-  const task = [prompt,session.jiraIssue?.summary].filter(Boolean).join('\n');
-  const match = intents.find(([, test]) => test.test(task));
+  const devJira = isDevelopmentIssueType(session.jiraIssue?.issueType) && !ANALYSIS_ONLY_INTENT.test(prompt);
+  const task = taskTextForRouting(prompt, session.jiraIssue);
+  const match = intents.find(([role, test]) => !(devJira && role === 'requirements_analyst') && test.test(task));
   let target = match && builtinProfiles.find(p => p.role === match[0]);
   if (!target && session.jiraIssue?.issueType && /需求|故事|story/i.test(session.jiraIssue.issueType)) target = builtinProfiles.find(p => p.role === 'requirements_analyst');
   if (!target && session.system === '前端') target = builtinProfiles.find(p => p.role === 'frontend_developer');
