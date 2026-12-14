@@ -35,7 +35,7 @@ export class DeliveryRepository {
 
   createDeliveryTaskProject(name: string): DeliveryTaskProject {
     if (typeof name !== 'string' || !name.trim() || name.trim().length > 100 || /[\x00-\x1f\x7f]/.test(name)) throw new Error('交付项目名称必须为1至100字，且不能包含控制字符');
-    const project: DeliveryTaskProject = { id: randomUUID(), name: name.trim(), collapsed: false };
+    const project: DeliveryTaskProject = { id: randomUUID(), name: name.trim(), collapsed: true };
     try {
       this.db.transaction(() => this.db.run('INSERT INTO work_delivery_projects(id, name, value) VALUES (?, ?, ?)', [project.id, project.name, JSON.stringify(project)]));
     } catch (error) {

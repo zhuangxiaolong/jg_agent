@@ -14,12 +14,12 @@
 .startup-splash span { letter-spacing: .08em; }
 
 /* 品牌区保持单行标题，同时为侧栏内容留出稳定空间。 */
-.dock-layout .brand { gap: 7px; min-width: 0; }
-.dock-layout .brand-mark { width: 56px; height: 56px; flex: 0 0 auto; }
+.dock-layout .brand { gap: 4px 7px; min-width: 0; }
+.dock-layout .brand-mark { width: 42px; height: 42px; flex: 0 0 auto; }
 .dock-layout .brand > div { min-width: 0; flex: 1 1 auto; }
 .dock-layout .brand strong { display: block; min-width: 0; overflow: hidden; color: var(--text); font-size: 14px; line-height: 1.1; white-space: nowrap; text-overflow: ellipsis; }
 .dock-layout .brand span:not(.version) { display: block; margin-top: 2px; overflow: hidden; color: var(--muted); font-size: 10px; line-height: 1.1; white-space: nowrap; text-overflow: ellipsis; }
-.dock-layout .brand .version { flex: 0 0 auto; padding: 3px 4px; font-size: 9px; }
+.dock-layout .brand .version { flex: 0 0 auto; padding: 2px 5px; font-size: 9px; }
 
 .conversation .message-text, .conversation .composer textarea, .conversation-typography-preview {
   font-family: var(--conversation-font-family, inherit);

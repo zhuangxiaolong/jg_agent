@@ -135,7 +135,7 @@ export function useBootstrap(options: {
   const toggleDeliveryProject = useCallback(async (id: string) => {
     const item = data?.deliveryProjects?.find(candidate => candidate.id === id);
     if (!item) return;
-    const collapsed = item.collapsed !== true;
+    const collapsed = item.collapsed === false;
     setData(current => current ? { ...current, deliveryProjects: current.deliveryProjects?.map(candidate => candidate.id === id ? { ...candidate, collapsed } : candidate) } : current);
     try { await api.setDeliveryProjectCollapsed(id, collapsed); }
     catch (reason) { await refresh(); setError(message(reason)); }

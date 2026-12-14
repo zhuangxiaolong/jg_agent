@@ -16,8 +16,8 @@ export function DeliveryProjectRow({ project, selected, disabled, onSelect, onCr
     catch (reason) { setError(readableError(reason)); }
   }
   return <div className="delivery-sidebar-project-row" onContextMenu={actions.onContextMenu} onKeyDown={actions.onKeyDown}>
-    <button type="button" className={`delivery-sidebar-project ${selected ? 'selected' : ''}`} aria-haspopup="menu" aria-expanded={!project.collapsed} onClick={onSelect}>
-      <Icon name="chevron" className={project.collapsed ? '' : 'expanded'} /><Icon name="folder" /><span>{project.name}</span>
+    <button type="button" className={`delivery-sidebar-project ${selected ? 'selected' : ''}`} aria-haspopup="menu" aria-expanded={project.collapsed === false} aria-controls={`delivery-project-sessions-${project.id}`} onClick={onSelect}>
+      <Icon name="chevron" className={project.collapsed === false ? 'expanded' : ''} /><Icon name="folder" /><span>{project.name}</span>
     </button>
     <button type="button" className="icon-button" title={`在${project.name}中新建会话`} aria-label={`在${project.name}中新建会话`} onClick={onCreateSession} disabled={disabled}><Icon name="plus" /></button>
     {error && <span className="row-error" role="alert">{error}</span>}{actions.menu}

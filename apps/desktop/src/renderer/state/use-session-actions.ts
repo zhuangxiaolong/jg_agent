@@ -390,8 +390,6 @@ export function useSessionActions(options: {
         ? { workMode: mode, ...(selectedProjectId ? { deliveryProjectId: selectedProjectId } : {}), runtimeKind: activeRuntime(matchedRuntime ?? data?.sessions.filter(s => s.workMode === 'delivery').slice(-1)[0]?.runtimeKind) }
         : { workMode: mode, ...(selectedProjectId ? { projectId: selectedProjectId, baseBranch: await resolveBaseBranch(selectedProjectId) } : {}), runtimeKind: activeRuntime(matchedRuntime ?? session?.runtimeKind ?? data?.settings.runtimeKind ?? 'codex') };
       const created = await api.createSession(input);
-      if (selectedProjectId && mode === 'development') await api.setProjectCollapsed(selectedProjectId, false);
-      if (selectedProjectId && mode === 'delivery') await api.setDeliveryProjectCollapsed(selectedProjectId, false);
       await refresh(); setProjectId(created.projectId || created.deliveryProjectId || ''); setSessionId(created.id);
     } catch (reason) { setError(message(reason)); }
     finally { setBusy(''); }

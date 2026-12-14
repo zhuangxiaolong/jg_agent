@@ -37,7 +37,7 @@ html, body { color: var(--text); background: var(--surface-1); }
 .workspace-header, .sidebar, .statusbar, .inspector, .inspector-tabs, .sessions-heading,
 .sidebar-footer, .inspector-footnote, .file-list, .diff-file-heading { border-color: var(--line); }
 .brand-mark { object-fit: contain; border-radius: 5px; }
-.dock-layout .header-actions > .brand-mark { width: 24px; height: 24px; }
+.dock-layout .header-actions > .brand-mark { width: 20px; height: 20px; }
 .brand strong, .breadcrumbs strong, .welcome-content h1, .session-welcome h1, .message-meta strong { color: var(--text); }
 .top-nav { flex-direction: column; align-items: stretch; gap: 3px; padding-bottom: 16px; }
 .top-nav .nav-item { text-align: left; color: var(--muted); }
@@ -52,14 +52,15 @@ html, body { color: var(--text); background: var(--surface-1); }
 .project-item, .session-item { color: var(--text-secondary); }
 .project-row { display: flex; align-items: center; gap: 2px; }
 .delivery-sidebar-project-row { display: flex; align-items: center; gap: 2px; min-width: 0; }
-.delivery-sidebar-project { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; text-align: left; color: var(--text-secondary); }
+.delivery-sidebar-project { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; text-align: left; color: var(--text-secondary); }
 .delivery-sidebar-project.selected { background: var(--surface-2); color: var(--text); }
-.delivery-sidebar-project>.icon { flex: 0 0 auto; }
+.delivery-sidebar-project>.icon { flex: 0 0 auto; transition: transform .15s; }
+.delivery-sidebar-project>.icon.expanded { transform: rotate(90deg); }
 .delivery-sidebar-project>span:not(.icon) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.delivery-sidebar-project>small { flex: 0 0 auto; margin-left: auto; padding-left: 8px; color: var(--muted); }
+.delivery-sidebar-project>small { flex: 0 0 auto; margin-left: auto; padding-left: 6px; color: var(--muted); }
 .delivery-sidebar-project-row>.icon-button { flex: 0 0 auto; }
-.project-list { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 12px; }
-.project-group + .project-group { margin-top: 10px; }
+.project-list { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 6px; }
+.project-group + .project-group { margin-top: 2px; }
 .project-row>.project-item { flex: 1; min-width: 0; }
 .row-actions-menu { position: fixed; z-index: 30; min-width: 156px; max-width: calc(100vw - 12px); padding: 4px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-1); box-shadow: 0 8px 24px var(--shadow); outline: none; }
 .row-actions-menu>button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 10px; border-radius: 4px; color: var(--text-secondary); font-size: 12px; text-align: left; }
@@ -332,27 +333,27 @@ html[data-theme="light"] .diff-line.deletion { background: #f6e6e0; color: #9e4f
 html[data-theme="light"] .diff-line.hunk { background: #e8f0f7; color: #526d87; }
 html[data-theme="light"] .diff-note { background: #f2f1df; color: #817c42; }
 html[data-theme="light"] .modal-backdrop { background: #26382d66; }
-.standalone-sessions { margin: 12px 12px 0; padding-top: 10px; border-top: 1px solid var(--line); }
-.dock-layout .standalone-sessions { flex: 0 0 var(--standalone-height, 30%); height: var(--standalone-height, 30%); min-height: 72px; overflow-y: auto; margin: 0 12px 8px; padding-top: 8px; }
+.standalone-sessions { margin: 6px 8px 0; padding-top: 6px; border-top: 1px solid var(--line); }
+.dock-layout .standalone-sessions { flex: 0 0 var(--standalone-height, 30%); height: var(--standalone-height, 30%); min-height: 64px; overflow-y: auto; margin: 0 8px 6px; padding-top: 4px; }
 .dock-layout .standalone-resize-handle {
   position: relative;
   z-index: 6;
-  flex: 0 0 12px;
+  flex: 0 0 8px;
   align-self: stretch;
   width: auto;
-  min-height: 12px;
-  margin: 0 12px -4px;
+  min-height: 8px;
+  margin: 0 8px -2px;
   cursor: row-resize;
 }
 .dock-layout .standalone-resize-handle::after {
-  top: 4px;
+  top: 3px;
   left: 50%;
-  width: 52px;
-  height: 3px;
+  width: 44px;
+  height: 2px;
   transform: translateX(-50%);
   background: var(--muted);
 }
-.standalone-sessions-heading { padding: 0 12px 5px; color: var(--muted); font-size: 10px; }
+.standalone-sessions-heading { padding: 0 6px 3px; color: var(--muted); font-size: 10px; }
 html[data-style="minimal"] .brand span:not(.version), html[data-style="minimal"] .welcome-eyebrow { letter-spacing: .5px; }
 html[data-style="minimal"] .brand strong { font-weight: 500; }
 html[data-style="minimal"] .welcome-content h1 { letter-spacing: 0; font-weight: 400; }

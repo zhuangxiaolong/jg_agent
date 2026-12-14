@@ -64,6 +64,7 @@ html[data-style="jinggong"] .dock-layout .top-nav .nav-item.active::before {
 }
 
 html[data-style="jinggong"] .dock-layout .project-item.selected,
+html[data-style="jinggong"] .dock-layout .delivery-sidebar-project.selected,
 html[data-style="jinggong"] .dock-layout .session-item.selected {
   border: 1px solid color-mix(in srgb, var(--line) 68%, var(--accent) 32%);
   background: linear-gradient(100deg, color-mix(in srgb, var(--accent-bg) 80%, var(--accent) 20%), color-mix(in srgb, var(--surface-2) 72%, var(--accent-bg) 28%));

@@ -84,7 +84,7 @@ export function SidebarNav(props: SidebarNavProps) {
     const visibleSessions = expanded ? projectSessions : projectSessions.slice(0, 3);
     return <section className="project-group delivery-project-group" key={item.id} aria-label={`交付项目 ${item.name}`}>
       <DeliveryProjectRow project={item} selected={item.id === projectId} disabled={!!busy || running} onSelect={() => { onSelectProject(item.id); onToggleDeliveryProject(item.id); }} onCreateSession={() => onOpenCreateSession(item.id)} onDeleted={async () => { const next = await onRefresh(); onDeliveryProjectDeleted(item.id, next); }} />
-      <div id={`delivery-project-sessions-${item.id}`} hidden={item.collapsed === true}>
+      <div id={`delivery-project-sessions-${item.id}`} hidden={item.collapsed !== false}>
         {visibleSessions.map(sessionItem => <SessionRow key={sessionItem.id} session={sessionItem} status={statuses[sessionItem.id] || sessionItem.status} running={isSessionRunActive(sessionItem.id, runningSessions, sendingSessions)} selected={sessionItem.id === sessionId} disabled={!!busy || running} unread={!!unread[sessionItem.id]} onSelect={() => onSelectSession(sessionItem, item.id)} onRenamed={async () => { await onRefresh(); }} onDeleted={async () => { const next = await onRefresh(); onSessionDeleted(sessionItem.id, item.id, next, true); }} />)}
         {projectSessions.length > 3 && <button type="button" className="project-more-sessions text-button" onClick={() => setExpandedProjectSessions(current => ({ ...current, [item.id]: !expanded }))}>{expanded ? '收起会话' : `… 还有 ${projectSessions.length - 3} 个会话`}</button>}
       </div>

@@ -11,7 +11,13 @@ test('交付项目与会话按模式持久化隔离并禁止跨模式绑定', as
   try {
     const project = store.createDeliveryTaskProject('佛山工厂交付');
     assert.equal(project.name, '佛山工厂交付');
+    assert.equal(project.collapsed, true);
     assert.equal('path' in project, false);
+    assert.equal(store.listDeliveryTaskProjects()[0].collapsed, true);
+    store.setDeliveryTaskProjectCollapsed(project.id, false);
+    assert.equal(store.listDeliveryTaskProjects()[0].collapsed, false);
+    store.setDeliveryTaskProjectCollapsed(project.id, true);
+    assert.equal(store.listDeliveryTaskProjects()[0].collapsed, true);
 
     store.saveSession({ id: 'development-session', workMode: 'development', title: '研发会话', workspacePath: root, createdAt: '2026-11-26T00:00:00Z', status: 'idle', model: 'test' });
     store.saveSession({ id: 'delivery-session', workMode: 'delivery', deliveryProjectId: project.id, title: '交付会话', workspacePath: root, createdAt: '2026-11-26T00:00:01Z', status: 'idle', model: 'test' });

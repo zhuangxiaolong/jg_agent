@@ -103,7 +103,7 @@ body[data-resizing="row"], body[data-resizing="row"] * { cursor: row-resize !imp
 /* 压缩界面留白，把固定工具栏占用的空间还给会话内容。 */
 .dock-layout .brand { height: 62px; }
 .dock-layout .top-nav { gap: 2px; padding-bottom: 8px; }
-.dock-layout .sidebar .work-mode-switch { display: flex; margin: 6px 8px 4px; }
+.dock-layout .sidebar .work-mode-switch { display: flex; margin: 5px 8px 2px; }
 .dock-layout .sidebar .work-mode-switch button { flex: 1; min-width: 0; }
 .dock-layout .nav-item { padding: 7px 10px; }
 .dock-layout .project-item, .dock-layout .session-item { min-height: 30px; padding-top: 5px; padding-bottom: 5px; }
@@ -213,15 +213,15 @@ html[data-theme="light"] .markdown-warning-title>.icon, html[data-theme="light"]
   flex: 0 0 auto;
   align-items: center;
   gap: 2px;
-  padding: 3px;
+  padding: 2px;
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--accent-bg);
 }
 .work-mode-switch button {
-  min-width: 76px;
-  height: 28px;
-  padding: 0 10px;
+  min-width: 68px;
+  height: 24px;
+  padding: 0 8px;
   border-radius: 4px;
   color: var(--muted);
   font-size: 11px;
