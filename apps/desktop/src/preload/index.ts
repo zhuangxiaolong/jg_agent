@@ -8,7 +8,14 @@ async function invoke(channel: string, ...args: unknown[]): Promise<any> {
   return result.value;
 }
 const api: DesktopApi = {
-  usage: { overview: () => invoke('usage:overview'), saveSettings: value => invoke('usage:settings', value) },
+  usage: {
+    overview: () => invoke('usage:overview'),
+    dashboard: query => invoke('usage:dashboard', query),
+    events: query => invoke('usage:events', query),
+    saveSettings: value => invoke('usage:settings', value),
+    prune: retainDays => invoke('usage:prune', retainDays),
+    exportData: input => invoke('usage:export', input),
+  },
   context: { query: input => invoke('context:query', input), latest: sessionId => invoke('context:latest', sessionId) },
   knowledge: {
     packCatalog: () => invoke('knowledge:pack-catalog'),

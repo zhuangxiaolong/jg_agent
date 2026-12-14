@@ -62,6 +62,7 @@ import { SESSION_HISTORY_GUIDANCE, sessionHistoryCandidates, sessionHistoryConte
 import { sessionMemories } from './session-memory';
 import type { SessionRuntimes } from './session-runtimes';
 import type { SettingsService } from './settings';
+import type { UsageTracker } from './usage-tracker';
 import { sharedSessionContext } from './sharing';
 import { listVerificationHistory, verificationProfile, type VerificationRunResult, type VerificationRunService } from './verification-service';
 
@@ -95,6 +96,7 @@ export interface SessionTurnServiceDeps {
   getContextEngine: () => DesktopContextEngine;
   getOperationManualLibrary: () => OperationManualLibrary | undefined;
   getPerformanceService: () => DesktopPerformanceService | undefined;
+  getUsageTracker?: () => UsageTracker | undefined;
   getAgentTaskRunner: () => AgentTaskRunner | undefined;
   getCodexAppServerPrewarm: () => CodexAppServerPrewarm | undefined;
   getAntigravityPrewarm?: () => AntigravityPrewarmPool | undefined;
@@ -895,11 +897,24 @@ export class SessionTurnService {
     runtimes.bind(ticket, candidateAdapter, reuseKey);
     const pendingApprovals = new Map<string, NonNullable<AgentEvent['approval']>>();
     this.deps.liveApprovals.set(session.id, pendingApprovals);
+    const turnStartedAt = Date.now();
+    let firstTokenAt: number | undefined;
+    let retryCount = 0;
+    let lastErrorText: string | undefined;
     const publishRuntimeEvent = async (event: RuntimeEvent) => {
       if (!runtimes.owns(ticket, candidateAdapter) || !runs.isCurrent(ticket) || ticket.cancelled) return;
       const current = store.getSession(ticket.sessionId);
       if (!current || (event.threadId && current.runtimeThreadId !== event.threadId)) return;
       performanceService?.record(current.id, event);
+      if ((event.type === 'delta' || event.type === 'message') && event.text.trim() && firstTokenAt === undefined) {
+        firstTokenAt = Date.now();
+      }
+      if (event.type === 'error') {
+        lastErrorText = event.text;
+        if (/retry|重试/i.test(event.text)) retryCount += 1;
+      } else if (event.type === 'status' && /retry|重试/i.test(event.text)) {
+        retryCount += 1;
+      }
       if (event.type === 'approval' && event.approval) {
         if (event.approval.state === 'pending') pendingApprovals.set(event.approval.requestId, event.approval);
         else pendingApprovals.delete(event.approval.requestId);
@@ -908,7 +923,27 @@ export class SessionTurnService {
       }
       const terminal = event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text);
       if (terminal) {
-        if (event.usage) store.saveUsage({ id: ticket.runId, sessionId: current.id, projectId: current.projectId, runId: ticket.runId, runtimeKind: current.runtimeKind ?? kind, model: current.model, ...event.usage, createdAt: new Date().toISOString() });
+        const finishedAt = Date.now();
+        const usageRecord = {
+          id: ticket.runId,
+          sessionId: current.id,
+          projectId: current.projectId,
+          runId: ticket.runId,
+          runtimeKind: current.runtimeKind ?? kind,
+          model: current.model,
+          ...(event.usage ?? {}),
+          createdAt: new Date(finishedAt).toISOString(),
+          sourceKind: 'turn' as const,
+          status: event.text as 'completed' | 'failed' | 'interrupted',
+          retryCount,
+          durationMs: Math.max(0, finishedAt - turnStartedAt),
+          ...(firstTokenAt !== undefined ? { ttftMs: Math.max(0, firstTokenAt - turnStartedAt) } : {}),
+          ...(event.text !== 'completed' && lastErrorText ? { errorSummary: lastErrorText } : {}),
+          hasUsage: Boolean(event.usage),
+        };
+        const tracker = this.deps.getUsageTracker?.();
+        if (tracker) tracker.enqueue(usageRecord);
+        else if (event.usage) store.saveUsage(usageRecord);
         this.deps.terminalSessions.add(current.id);
         this.deps.terminalOutcomes.set(current.id, event.text as 'completed' | 'failed' | 'interrupted');
         await this.waitForSessionSteers(current.id);
@@ -1037,8 +1072,32 @@ export class SessionTurnService {
       const indexedContext = await this.deps.getContextEngine().forSession(session, userPrompt);
       const referenceContext = indexedContext + professional + (memories.length ? '\n' + buildDeveloperContext([], memories) : '') + historyContext;
       let quickChatUsage: RuntimeUsage | undefined;
-      const output = await streamQuickChat({ baseUrl, apiKey, model: session.model, backend, messages, signal: controller.signal, onDelta: publishDelta, fetcher: this.deps.fetchForSession, referenceContext, onUsage: usage => { quickChatUsage = usage; } });
-      if (quickChatUsage) store.saveUsage({ id: randomUUID(), sessionId: session.id, projectId: session.projectId, runtimeKind, model: session.model, ...quickChatUsage, createdAt: new Date().toISOString() });
+      const quickStartedAt = Date.now();
+      let quickFirstTokenAt: number | undefined;
+      const recordQuickChatUsage = (status: 'completed' | 'failed' | 'interrupted', errorSummary?: string) => {
+        const finishedAt = Date.now();
+        const record = {
+          id: randomUUID(),
+          sessionId: session.id,
+          projectId: session.projectId,
+          runtimeKind,
+          model: session.model,
+          ...(quickChatUsage ?? {}),
+          createdAt: new Date(finishedAt).toISOString(),
+          sourceKind: 'quick_chat' as const,
+          status,
+          retryCount: 0,
+          durationMs: Math.max(0, finishedAt - quickStartedAt),
+          ...(quickFirstTokenAt !== undefined ? { ttftMs: Math.max(0, quickFirstTokenAt - quickStartedAt) } : {}),
+          ...(errorSummary ? { errorSummary } : {}),
+          hasUsage: Boolean(quickChatUsage),
+        };
+        const tracker = this.deps.getUsageTracker?.();
+        if (tracker) tracker.enqueue(record);
+        else if (quickChatUsage) store.saveUsage(record);
+      };
+      const output = await streamQuickChat({ baseUrl, apiKey, model: session.model, backend, messages, signal: controller.signal, onDelta: delta => { if (quickFirstTokenAt === undefined && delta.trim()) quickFirstTokenAt = Date.now(); publishDelta(delta); }, fetcher: this.deps.fetchForSession, referenceContext, onUsage: usage => { quickChatUsage = usage; } });
+      recordQuickChatUsage('completed');
       if (bufferedDelta) { const safe = settings.redact(bufferedDelta); if (safe) publishReply('delta', safe); bufferedDelta = ''; }
       publishReply('message', settings.redact(output));
       if (speaker) finishExpertRun(store, expertRunId, 'completed');
@@ -1049,11 +1108,15 @@ export class SessionTurnService {
     } catch (error) {
       const latest = store.getSession(session.id) ?? session;
       if (controller.signal.aborted) {
+        const tracker = this.deps.getUsageTracker?.();
+        tracker?.enqueue({ id: randomUUID(), sessionId: session.id, projectId: session.projectId, runtimeKind, model: session.model, createdAt: new Date().toISOString(), sourceKind: 'quick_chat', status: 'interrupted', retryCount: 0, errorSummary: '用户取消了快聊请求', hasUsage: false });
         if (speaker) finishExpertRun(store, expertRunId, 'interrupted');
         store.saveSession({ ...latest, status: 'interrupted' });
         this.deps.emit(session.id, 'status', 'interrupted', undefined, 'session.cancelled');
       } else {
         const message = settings.redact(error instanceof Error ? error.message : String(error));
+        const tracker = this.deps.getUsageTracker?.();
+        tracker?.enqueue({ id: randomUUID(), sessionId: session.id, projectId: session.projectId, runtimeKind, model: session.model, createdAt: new Date().toISOString(), sourceKind: 'quick_chat', status: 'failed', retryCount: 0, errorSummary: message, hasUsage: false });
         if (speaker) finishExpertRun(store, expertRunId, 'failed', message.slice(0, 300));
         store.saveSession({ ...latest, status: 'failed' });
         this.deps.emit(session.id, 'error', message);

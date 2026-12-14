@@ -9,7 +9,7 @@ import { backfillContextFts, ensureContextFtsTable } from './context-fts';
 import type { EngineeringRepository } from './repositories/engineering-repo';
 import { LEGACY_PROVIDER_ID, normalizeSession } from './validators';
 
-export const SCHEMA_VERSION = 32;
+export const SCHEMA_VERSION = 33;
 
 /** 执行从历史版本（v0~v30）到当前 Schema 版本的增量原地迁移。 */
 export function runMigrations(db: StorageDb, version: number): void {
@@ -471,6 +471,23 @@ export function runMigrations(db: StorageDb, version: number): void {
     ensureContextFtsTable(db);
     backfillContextFts(db);
     db.exec('PRAGMA user_version = 32');
+  });
+  if (version < 33) db.transaction(() => {
+    const columns = new Set(db.records<{ name: string }>('PRAGMA table_info(usage_records)').map(row => row.name));
+    if (!columns.has('source_kind')) db.exec("ALTER TABLE usage_records ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'turn'");
+    if (!columns.has('status')) db.exec("ALTER TABLE usage_records ADD COLUMN status TEXT NOT NULL DEFAULT 'completed'");
+    if (!columns.has('retry_count')) db.exec('ALTER TABLE usage_records ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0');
+    if (!columns.has('duration_ms')) db.exec('ALTER TABLE usage_records ADD COLUMN duration_ms INTEGER');
+    if (!columns.has('ttft_ms')) db.exec('ALTER TABLE usage_records ADD COLUMN ttft_ms INTEGER');
+    if (!columns.has('error_code')) db.exec('ALTER TABLE usage_records ADD COLUMN error_code TEXT');
+    if (!columns.has('error_summary')) db.exec('ALTER TABLE usage_records ADD COLUMN error_summary TEXT');
+    if (!columns.has('has_usage')) db.exec('ALTER TABLE usage_records ADD COLUMN has_usage INTEGER NOT NULL DEFAULT 1');
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS usage_by_created_status ON usage_records(created_at DESC, status);
+      CREATE INDEX IF NOT EXISTS usage_by_model_created ON usage_records(model, created_at DESC);
+      CREATE INDEX IF NOT EXISTS usage_by_error_created ON usage_records(status, retry_count, created_at DESC);
+      PRAGMA user_version = 33;
+    `);
   });
   // 每次启动补齐新增的内置专家，保留用户对已有档案的修改。
   db.transaction(() => {

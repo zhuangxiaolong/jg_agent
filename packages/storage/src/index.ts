@@ -9,7 +9,7 @@ import type { ExpertCase, ExpertComparison, ExpertProfile, ExpertRun, ExpertSele
 import type { ExpertCollaborationPlan } from '../../domain/src/expert-collaboration';
 import type { KnowledgePackPayload } from '../../domain/src/knowledge-pack';
 import type { LearningCandidate, LearningFeedback } from '../../domain/src/learning';
-import type { UsageRecord, UsageSettings } from '../../domain/src/usage';
+import type { UsageDashboardQuery, UsageDashboardSummary, UsageEventPage, UsageEventsQuery, UsageRecord, UsageSettings } from '../../domain/src/usage';
 import type { AntigravitySettings } from '../../domain/src';
 import type { AgentEvent, AgentRunCheckpoint, AgentRunEvent, AgentRunRecord, AgentTask, AgentTaskEvent, ClaudeRuntimeSettings, CodeIndexSymbol, DeliveryPackageRecord, DeliveryTaskProject, DiagnosticCase, DiagnosticEvent, DiagnosticEvidence, DiagnosticHypothesis, DiagnosticKnowledgeCase, DiagnosticLegacyIssue, DiagnosticLegacyProject, DiagnosticListInput, DiagnosticResolution, DiagnosticRun, DiagnosticStep, ImpactReport, JiraIssue, JiraSavedQuery, JiraSearchInput, JiraSearchPage, JiraSettings, JiraWritebackRecord, KnowledgeChunk, KnowledgeDocument, KnowledgeIndexJob, KnowledgeRelation, KnowledgeSource, LayoutPreferences, ManagedDocument, MappingJob, MappingRuleSet, MappingRun, MappingValidationIssue, Memory, MemorySettings, ModelRoutingPolicy, PluginAuditRecord, PluginMcpServerRecord, PluginRecord, PluginSkillRecord, PluginVersionRecord, Preferences, Project, ProjectContextSnapshot, ProjectDecision, ProjectFact, ProjectKnowledgeItem, ProjectResourceLink, ProjectWorkspaceContext, ProviderProfile, ProviderSettings, RequirementsSync, ReviewFinding, ReviewRun, RuntimeAccess, RuntimeCapabilityCertification, RuntimeKind, RuntimePluginBindingRecord, Session, SessionPluginSnapshot, SkillScopeRecord, SkillUsageEvent, TaskCheckpoint, TaskPlan, TaskPlanStep } from '../../domain/src/index';
 import type { ManualChunk, ManualImportJob, ManualProductType, OperationManual } from '../../operation-manuals/src';
@@ -120,9 +120,13 @@ export class LocalStore {
 
   // 专家、学习、用量与性能
   saveUsage(value: UsageRecord): void { this.intelligence.saveUsage(value); }
+  saveUsageBatch(values: UsageRecord[]): void { this.intelligence.saveUsageBatch(values); }
   listUsage(): UsageRecord[] { return this.intelligence.listUsage(); }
   getUsageSettings(): UsageSettings { return this.intelligence.getUsageSettings(); }
   saveUsageSettings(value: UsageSettings): void { this.intelligence.saveUsageSettings(value); }
+  getUsageDashboard(query: UsageDashboardQuery, now?: Date): UsageDashboardSummary { return this.intelligence.getUsageDashboard(query, now); }
+  queryUsageEvents(query: UsageEventsQuery, now?: Date): UsageEventPage { return this.intelligence.queryUsageEvents(query, now); }
+  pruneUsage(retainDays?: number, now?: Date): { deleted: number; remaining: number } { return this.intelligence.pruneUsage(retainDays, now); }
   readPerformanceState(): unknown { return this.intelligence.readPerformanceState(); }
   savePerformanceState(value: unknown, finished?: PerformanceTrace): void { this.intelligence.savePerformanceState(value, finished); }
   expertProfiles(): ExpertProfile[] { return this.intelligence.expertProfiles(); }

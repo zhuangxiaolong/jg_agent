@@ -18,6 +18,7 @@ export interface SidebarNavProps {
   session?: Session;
   showSchedules: boolean;
   diagnosticsOpen: boolean;
+  usageOpen: boolean;
   busy: string;
   running: boolean;
   statuses: Record<string, SessionStatus>;
@@ -34,6 +35,7 @@ export interface SidebarNavProps {
   onOpenWorkbench: () => void;
   onOpenSchedules: () => void;
   onOpenDiagnostics: () => void;
+  onOpenUsage: () => void;
   onAddProject: () => void;
   onOpenDeliveryProjectDialog: () => void;
   onToggleProject: (id: string) => void;
@@ -52,10 +54,10 @@ export interface SidebarNavProps {
 
 export function SidebarNav(props: SidebarNavProps) {
   const {
-    api, mode, data, layout, showSettings, projectId, sessionId, session, showSchedules, diagnosticsOpen,
+    api, mode, data, layout, showSettings, projectId, sessionId, session, showSchedules, diagnosticsOpen, usageOpen,
     busy, running, statuses, unread, runningSessions, sendingSessions, newSessionButtonRef, newSessionMenuRef,
     newSessionMenu, setNewSessionMenu, onSwitchWorkMode, onOpenCreateSession, onOpenIndependentSession,
-    onOpenWorkbench, onOpenSchedules, onOpenDiagnostics, onAddProject, onOpenDeliveryProjectDialog,
+    onOpenWorkbench, onOpenSchedules, onOpenDiagnostics, onOpenUsage, onAddProject, onOpenDeliveryProjectDialog,
     onToggleProject, onToggleDeliveryProject, onSelectProject, onSelectSession, onRefresh,
     onProjectDeleted, onDeliveryProjectDeleted, onSessionDeleted, onOpenSettings,
     onBeginResize, onAdjustResize, onChangeLayout,
@@ -94,9 +96,10 @@ export function SidebarNav(props: SidebarNavProps) {
     <div className="work-mode-switch" role="group" aria-label="工作模式"><button type="button" className={mode === 'delivery' ? 'active' : ''} aria-pressed={mode === 'delivery'} onClick={() => onSwitchWorkMode('delivery')}>交付模式</button><button type="button" className={mode === 'development' ? 'active' : ''} aria-pressed={mode === 'development'} onClick={() => onSwitchWorkMode('development')}>开发模式</button></div>
     <div className="sidebar-section top-nav">
       <button ref={newSessionButtonRef} className="nav-item" disabled={!data || !!busy} onContextMenu={(event: ReactMouseEvent<HTMLButtonElement>) => { event.preventDefault(); event.stopPropagation(); setNewSessionMenu({ x: event.clientX, y: event.clientY }); }} onClick={() => onOpenCreateSession()} title="新建会话 (Ctrl+N)" aria-keyshortcuts="Control+N"><Icon name="plus" />新建会话</button>
-      <button type="button" className={`nav-item ${!session && !showSchedules && !diagnosticsOpen ? 'active' : ''}`} disabled={!data || !!busy} onClick={onOpenWorkbench}><Icon name="layers" />{mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</button>
+      <button type="button" className={`nav-item ${!session && !showSchedules && !diagnosticsOpen && !usageOpen ? 'active' : ''}`} disabled={!data || !!busy} onClick={onOpenWorkbench}><Icon name="layers" />{mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</button>
       {mode === 'delivery' && <button type="button" className={`nav-item ${showSchedules ? 'active' : ''}`} aria-current={showSchedules ? 'page' : undefined} disabled={!data || !!busy} onClick={onOpenSchedules}><Icon name="clock" />定时任务</button>}
       {api.diagnostics && <button type="button" className={`nav-item ${diagnosticsOpen ? 'active' : ''}`} aria-current={diagnosticsOpen ? 'page' : undefined} disabled={!data || !!busy} onClick={onOpenDiagnostics}><Icon name="shield" />现场问题诊断</button>}
+      {api.usage && <button type="button" className={`nav-item ${usageOpen ? 'active' : ''}`} aria-current={usageOpen ? 'page' : undefined} disabled={!data || !!busy} onClick={onOpenUsage}><Icon name="chart" />用量看板</button>}
     </div>
     {newSessionMenu && <div ref={newSessionMenuRef} className="new-session-menu" role="menu" aria-label="新建会话方式" style={{ left: newSessionMenu.x, top: newSessionMenu.y } as CSSProperties} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}><button type="button" role="menuitem" disabled={!data || !!busy} onClick={onOpenIndependentSession}><Icon name="chat" />新建独立会话</button>{projectId && <button type="button" role="menuitem" disabled={!data || !!busy} onClick={() => { setNewSessionMenu(null); onOpenCreateSession(projectId); }}><Icon name="folder" />新建项目会话</button>}</div>}
     <div className="project-list">

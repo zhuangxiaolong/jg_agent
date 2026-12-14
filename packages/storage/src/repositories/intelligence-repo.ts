@@ -1,7 +1,8 @@
 import type { ExpertCase, ExpertComparison, ExpertProfile, ExpertRun, ExpertSelection, ExpertUsage } from '../../../domain/src/expert';
 import type { ExpertCollaborationPlan } from '../../../domain/src/expert-collaboration';
 import type { LearningCandidate, LearningFeedback } from '../../../domain/src/learning';
-import type { UsageRecord, UsageSettings } from '../../../domain/src/usage';
+import { normalizeUsageSettings, type UsageDashboardQuery, type UsageDashboardSummary, type UsageEventPage, type UsageEventsQuery, type UsageRecord, type UsageSettings } from '../../../domain/src/usage';
+import { buildUsageDashboard, insertUsageRecords, pruneUsageRecords, queryUsageEventPage } from '../usage-analytics';
 import type { PluginSkillRecord, Project, Session, SkillScopeRecord, SkillUsageEvent } from '../../../domain/src/index';
 import type { PerformanceTrace } from '../../../performance/src/types';
 import type { StorageDb } from '../db';
@@ -12,9 +13,11 @@ export class IntelligenceRepository {
   constructor(private readonly db: StorageDb) {}
 
   saveUsage(value: UsageRecord): void {
-    this.db.transaction(() => this.db.run('INSERT OR IGNORE INTO usage_records VALUES (?,?,?,?,?,?,?,?,?,?,?)',
-      [value.id, value.sessionId ?? null, value.projectId ?? null, value.runId ?? null, value.runtimeKind, value.model,
-        value.inputTokens ?? null, value.outputTokens ?? null, value.cachedTokens ?? null, value.createdAt, JSON.stringify(value)]));
+    insertUsageRecords(this.db, [value]);
+  }
+
+  saveUsageBatch(values: UsageRecord[]): void {
+    insertUsageRecords(this.db, values);
   }
 
   listUsage(): UsageRecord[] {
@@ -22,12 +25,25 @@ export class IntelligenceRepository {
   }
 
   getUsageSettings(): UsageSettings {
-    return this.db.rows<UsageSettings>('SELECT value FROM settings WHERE key = ?', ['pricing'])[0] ?? { prices: {} };
+    return normalizeUsageSettings(this.db.rows<UsageSettings>('SELECT value FROM settings WHERE key = ?', ['pricing'])[0]);
   }
 
   saveUsageSettings(value: UsageSettings): void {
     this.db.transaction(() => this.db.run('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-      ['pricing', JSON.stringify(value)]));
+      ['pricing', JSON.stringify(normalizeUsageSettings(value))]));
+  }
+
+  getUsageDashboard(query: UsageDashboardQuery, now?: Date): UsageDashboardSummary {
+    return buildUsageDashboard(this.db, this.getUsageSettings(), query, now);
+  }
+
+  queryUsageEvents(query: UsageEventsQuery, now?: Date): UsageEventPage {
+    return queryUsageEventPage(this.db, this.getUsageSettings(), query, now);
+  }
+
+  pruneUsage(retainDays?: number, now?: Date): { deleted: number; remaining: number } {
+    const days = retainDays ?? this.getUsageSettings().retainDays ?? 90;
+    return pruneUsageRecords(this.db, days, now);
   }
 
   /** 性能资料只存脱敏阶段元数据，沿用现有 SQLite 的原子提交和备份路径。 */

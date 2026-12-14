@@ -32,8 +32,8 @@ function validateUrl(value: string) {
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('请输入不含认证信息、查询参数的 HTTPS 地址。');
   return value.trim().replace(/\/$/, '');
 }
-export function SettingsPanel({ settings, sessions, projects, currentProjectId, onImportCompleted, onRuntimeChecked, onChanged, onClose, initialTab = 'providers', mode }: {
-  settings: SettingsSnapshot; sessions: Session[]; projects: Project[]; currentProjectId?: string; onImportCompleted?: (sessionId?: string) => Promise<void>; onRuntimeChecked?: (kind: RuntimeKind, health: RuntimeHealth) => void; onChanged: (settings: SettingsSnapshot) => void; onClose: () => void; initialTab?: Tab;
+export function SettingsPanel({ settings, sessions, projects, currentProjectId, onImportCompleted, onRuntimeChecked, onOpenUsageDashboard, onChanged, onClose, initialTab = 'providers', mode }: {
+  settings: SettingsSnapshot; sessions: Session[]; projects: Project[]; currentProjectId?: string; onImportCompleted?: (sessionId?: string) => Promise<void>; onRuntimeChecked?: (kind: RuntimeKind, health: RuntimeHealth) => void; onOpenUsageDashboard?: () => void; onChanged: (settings: SettingsSnapshot) => void; onClose: () => void; initialTab?: Tab;
   mode: WorkMode;
 }) {
   const api = window.jinggong;
@@ -75,7 +75,7 @@ export function SettingsPanel({ settings, sessions, projects, currentProjectId, 
       <div className="settings-content">
         {feedback && <div className={`settings-feedback ${feedback.kind === 'error' ? 'form-error' : 'settings-notice'}`} role={feedback.kind === 'error' ? 'alert' : 'status'}><Icon name={feedback.kind === 'error' ? 'alert' : 'check'} /><span>{feedback.text}</span><button type="button" className="icon-button" aria-label="关闭设置提示" title="关闭提示" onClick={() => setFeedback(null)}><Icon name="close" /></button></div>}
         {tab === 'providers' && <Providers profiles={snapshot.providers} pending={pending} act={act} api={api} onSaved={onClose} />}
-        {tab === 'usage' && <UsagePanel />}
+        {tab === 'usage' && <UsagePanel onOpenDashboard={onOpenUsageDashboard ? () => { onClose(); onOpenUsageDashboard(); } : undefined} />}
         {tab === 'appearance' && <Appearance preferences={snapshot.preferences} pending={pending} act={act} api={api} />}
         {tab === 'profile' && <ProfileSettings preferences={snapshot.preferences} pending={pending} act={act} api={api} />}
         {tab === 'about' && <About version={snapshot.appVersion} />}

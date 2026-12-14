@@ -45,7 +45,7 @@ test('SQLite v31 -> v32 原地迁移自动建立 context_fts 并回填历史数�
     // 重新打开应自动从 v31 迁移至 v32 并回填 context_fts
     const upgraded = await LocalStore.open(dbPath);
     try {
-      assert.equal(SCHEMA_VERSION, 32);
+      assert.ok(SCHEMA_VERSION >= 32);
       const hits = upgraded.searchContextFts({ query: '过站 SqlSugarUnitOfWorkFilter', kinds: ['memory'] });
       assert.ok(hits.some(hit => hit.itemKey === 'mem-legacy-1'));
     } finally {
