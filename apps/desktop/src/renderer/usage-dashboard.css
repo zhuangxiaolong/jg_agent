@@ -494,6 +494,7 @@
 
 .usage-event-row {
   cursor: pointer;
+  background: transparent;
 }
 
 .usage-event-row:hover {
@@ -529,12 +530,12 @@
   color: var(--text-secondary, #b2bcb5);
 }
 
-.usage-status-pill.status-completed,
+.usage-status-pill.usage-status-completed,
 .usage-status-pill.quota-ok { background: #1e3b2c; color: #7ad8a4; }
-.usage-status-pill.status-failed,
+.usage-status-pill.usage-status-failed,
 .usage-status-pill.quota-exceeded { background: #422424; color: #f09595; }
-.usage-status-pill.status-interrupted,
-.usage-status-pill.status-cancelled,
+.usage-status-pill.usage-status-interrupted,
+.usage-status-pill.usage-status-cancelled,
 .usage-status-pill.quota-warning { background: #3f331c; color: #f0c978; }
 .usage-status-pill.quota-unconfigured { background: var(--surface-2, #252b28); color: var(--muted, #88918c); }
 

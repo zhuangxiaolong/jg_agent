@@ -148,7 +148,7 @@ export function UsageEventsTab({
               const itemStatus = item.status ?? 'completed';
               return (
                 <Fragment key={item.id}>
-                  <tr className={`usage-event-row status-${itemStatus}`} onClick={() => setExpandedId(expanded ? null : item.id)}>
+                  <tr className={`usage-event-row usage-row-${itemStatus}`} onClick={() => setExpandedId(expanded ? null : item.id)}>
                     <td>{new Date(item.createdAt).toLocaleString()}</td>
                     <td><span className="usage-tag">{SOURCE_LABELS[item.sourceKind ?? 'turn']}</span></td>
                     <td>
@@ -157,7 +157,7 @@ export function UsageEventsTab({
                         <span>{item.runtimeKind}</span>
                       </div>
                     </td>
-                    <td><span className={`usage-status-pill status-${itemStatus}`}>{STATUS_LABELS[itemStatus]}</span></td>
+                    <td><span className={`usage-status-pill usage-status-${itemStatus}`}>{STATUS_LABELS[itemStatus]}</span></td>
                     <td>
                       {item.hasUsage !== false
                         ? `${formatCompactTokens(item.inputTokens ?? 0)} / ${formatCompactTokens(item.outputTokens ?? 0)} / ${formatCompactTokens(item.cachedTokens ?? 0)}`
