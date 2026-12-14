@@ -197,7 +197,10 @@ async function runDesktopSmoke() {
   await expect(headerLogo).toBeVisible();
   await expect(headerLogo).toHaveAttribute('src', 'assets/app-icon.png');
   await expect.poll(() => headerLogo.evaluate(logo => logo.naturalWidth)).toBe(1024);
-  await expect(page.locator('#project-sidebar .brand .brand-mark')).toHaveAttribute('src', 'assets/app-icon.png');
+  const sidebarLogo = page.locator('#project-sidebar .brand .brand-mark');
+  await expect(sidebarLogo).toHaveAttribute('src', 'assets/app-icon.png');
+  assert.deepEqual(await sidebarLogo.evaluate(logo => ({ width: logo.getBoundingClientRect().width, height: logo.getBoundingClientRect().height })), { width: 56, height: 56 });
+  await expect(page.locator('#project-sidebar .brand strong')).toBeVisible();
   checks.push('主界面右上角和侧栏显示同一精工Agent品牌图标');
   const prefs = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences());
   assert.equal(prefs.contextIsolation, true); assert.equal(prefs.nodeIntegration, false); assert.equal(prefs.sandbox, true);

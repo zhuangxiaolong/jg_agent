@@ -48,8 +48,19 @@ html[data-style="jinggong"][data-theme="dark"] body { background: #0b1220; }
 .dock-layout .panel-toggles .panel-visible { background: var(--accent-bg); color: var(--accent-hover, #60a5fa); }
 .dock-layout .mode-badge { min-height: 28px; padding: 0 9px; border-color: var(--line); border-radius: 6px; background: var(--accent-bg); color: var(--text-secondary); font-size: 12px; }
 
-.dock-layout .brand { height: 74px; padding: 0 16px; gap: 10px; border-bottom: 1px solid var(--line); }
-.dock-layout .brand-mark { width: 38px; height: 38px; }
+.dock-layout .brand {
+  display: grid;
+  height: 80px;
+  padding: 8px 12px;
+  gap: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  grid-template-columns: 56px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: center;
+}
+.dock-layout .brand-mark { grid-column: 1; grid-row: 1 / span 2; width: 56px; height: 56px; }
+.dock-layout .brand > div { grid-column: 2; grid-row: 1; }
+.dock-layout .brand .version { grid-column: 2; grid-row: 2; justify-self: start; margin-left: 0; }
 .dock-layout .brand strong { color: var(--text); font-size: 16px; line-height: 1.25; }
 .dock-layout .brand span:not(.version) { color: var(--muted); font-size: 11px; margin-top: 4px; }
 .dock-layout .version { padding: 4px 6px; border-color: var(--line); background: var(--surface-2); color: var(--muted); font-size: 10px; }
@@ -224,7 +235,8 @@ html[data-style="jinggong"][data-theme="dark"] body { background: #0b1220; }
 }
 @media (max-width: 959px) {
   .dock-layout .sidebar { width: 72px; }
-  .dock-layout .brand { justify-content: center; padding: 0; }
+  .dock-layout .brand { display: flex; height: 62px; justify-content: center; padding: 0; }
+  .dock-layout .brand-mark { width: 56px; height: 56px; }
   .dock-layout .brand>div, .dock-layout .brand .version, .dock-layout .top-nav .nav-item:not(.active) { display: none; }
   .dock-layout .top-nav, .dock-layout .sidebar-section { padding-left: 8px; padding-right: 8px; }
   .dock-layout .nav-item { justify-content: center; padding: 0; }
