@@ -217,3 +217,74 @@ test('价格前缀匹配、多币种换算与错误分类辅助函数', () => {
   assert.equal(classifyUsageError('socket ECONNRESET', 'failed'), 'network');
   assert.equal(classifyUsageError('anything', 'interrupted'), 'aborted');
 });
+
+test('用量看板排除 antigravity_cli 并固定返回三大 Runtime 汇总', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'jg-usage-rt-'));
+  const store = await LocalStore.open(path.join(dir, 'rt.db'));
+  try {
+    const now = new Date('2026-12-14T12:00:00+08:00');
+    store.saveUsageBatch([
+      {
+        id: 'rt-ag-cli',
+        runtimeKind: 'antigravity_cli',
+        model: 'gemini-cli-test',
+        inputTokens: 999_000,
+        outputTokens: 1_000,
+        createdAt: '2026-12-14T02:00:00.000Z',
+        status: 'completed',
+        hasUsage: true,
+      },
+      {
+        id: 'rt-ag-sdk',
+        runtimeKind: 'antigravity_sdk',
+        model: 'gemini-4-neon',
+        inputTokens: 600_000,
+        outputTokens: 100_000,
+        createdAt: '2026-12-14T02:10:00.000Z',
+        status: 'completed',
+        hasUsage: true,
+      },
+      {
+        id: 'rt-claude',
+        runtimeKind: 'claude_agent_sdk',
+        model: 'claude-sonnet-4-6',
+        inputTokens: 200_000,
+        outputTokens: 100_000,
+        createdAt: '2026-12-14T02:20:00.000Z',
+        status: 'failed',
+        hasUsage: true,
+      },
+    ]);
+
+    const summary = store.getUsageDashboard({ range: '7d' }, now);
+    assert.deepEqual(summary.availableRuntimes, ['antigravity_sdk', 'claude_agent_sdk', 'codex']);
+    assert.equal(summary.availableModels.includes('gemini-cli-test'), false);
+    assert.equal(summary.kpi.totalRequests, 2);
+    assert.equal(summary.kpi.totalTokens, 1_000_000);
+
+    assert.equal(summary.runtimeSummaries.length, 3);
+    assert.deepEqual(summary.runtimeSummaries.map(r => r.label), ['Antigravity', 'Claude', 'Codex']);
+    assert.equal(summary.runtimeSummaries[0].requests, 1);
+    assert.equal(summary.runtimeSummaries[0].totalTokens, 700_000);
+    assert.equal(summary.runtimeSummaries[0].tokenShare, 70);
+    assert.equal(summary.runtimeSummaries[1].requests, 1);
+    assert.equal(summary.runtimeSummaries[1].failedRequests, 1);
+    assert.equal(summary.runtimeSummaries[1].tokenShare, 30);
+    assert.equal(summary.runtimeSummaries[2].requests, 0);
+    assert.equal(summary.runtimeSummaries[2].totalTokens, 0);
+
+    // 单选某个 Runtime 时，KPI 按选中过滤，但三大 Runtime 汇总卡仍完整保留便于对比
+    const filtered = store.getUsageDashboard({ range: '7d', runtimeKind: 'claude_agent_sdk' }, now);
+    assert.equal(filtered.kpi.totalRequests, 1);
+    assert.equal(filtered.runtimeSummaries.length, 3);
+    assert.equal(filtered.runtimeSummaries[0].requests, 1);
+
+    // 事件列表同样排除 antigravity_cli
+    const events = store.queryUsageEvents({ range: '7d' }, now);
+    assert.equal(events.total, 2);
+    assert.equal(events.items.some(item => item.runtimeKind === 'antigravity_cli'), false);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

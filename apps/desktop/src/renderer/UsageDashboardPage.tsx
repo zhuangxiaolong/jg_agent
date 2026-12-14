@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { RuntimeKind } from '../../../../packages/domain/src';
-import type { UsageApi, UsageDashboardSummary, UsageSettings, UsageTimeRange } from '../../../../packages/domain/src/usage';
+import type { UsageApi, UsageDashboardRuntimeKind, UsageDashboardSummary, UsageSettings, UsageTimeRange } from '../../../../packages/domain/src/usage';
 import { Icon } from './ui';
 import {
   DonutDistributionChart,
@@ -36,6 +35,12 @@ const RANGES: Array<{ id: UsageTimeRange; label: string }> = [
   { id: 'all', label: '全部历史' },
 ];
 
+const RUNTIME_ACCENTS: Record<UsageDashboardRuntimeKind, string> = {
+  antigravity_sdk: '#4e8cf7',
+  claude_agent_sdk: '#e5a93c',
+  codex: '#45b97c',
+};
+
 export function UsageDashboardPage({
   api,
   onOpenSession,
@@ -45,7 +50,7 @@ export function UsageDashboardPage({
 }) {
   const [tab, setTab] = useState<DashboardTab>('overview');
   const [range, setRange] = useState<UsageTimeRange>('7d');
-  const [runtimeKind, setRuntimeKind] = useState<RuntimeKind | 'all'>('all');
+  const [runtimeKind, setRuntimeKind] = useState<UsageDashboardRuntimeKind | 'all'>('all');
   const [model, setModel] = useState<string>('all');
   const [heatmapMetric, setHeatmapMetric] = useState<'tokens' | 'requests' | 'cost'>('tokens');
   const [summary, setSummary] = useState<UsageDashboardSummary | null>(null);
@@ -138,10 +143,9 @@ export function UsageDashboardPage({
         </div>
         {tab === 'overview' && summary && (
           <div className="usage-toolbar-right">
-            <select aria-label="按 Runtime 过滤" value={runtimeKind} onChange={e => setRuntimeKind(e.target.value as RuntimeKind | 'all')}>
-              <option value="all">全部 Runtime</option>
-              {summary.availableRuntimes.map(item => <option key={item} value={item}>{item}</option>)}
-            </select>
+            {runtimeKind !== 'all' && (
+              <button type="button" className="usage-link-btn" onClick={() => setRuntimeKind('all')}>显示全部 Runtime</button>
+            )}
             <select aria-label="按模型过滤" value={model} onChange={e => setModel(e.target.value)}>
               <option value="all">全部模型</option>
               {summary.availableModels.map(item => <option key={item} value={item}>{item}</option>)}
@@ -153,6 +157,59 @@ export function UsageDashboardPage({
       <div className="usage-dash-body">
         {tab === 'overview' && summary && kpi && (
           <>
+            <section className="usage-runtime-section" aria-label="Runtime 使用概览">
+              <div className="usage-runtime-grid">
+                {summary.runtimeSummaries.map(item => {
+                  const active = runtimeKind === item.runtimeKind;
+                  const accent = RUNTIME_ACCENTS[item.runtimeKind];
+                  return (
+                    <button
+                      key={item.runtimeKind}
+                      type="button"
+                      className={`usage-runtime-card ${active ? 'active' : ''}`}
+                      aria-pressed={active}
+                      onClick={() => setRuntimeKind(prev => (prev === item.runtimeKind ? 'all' : item.runtimeKind))}
+                    >
+                      <div className="usage-runtime-card-head">
+                        <span className="usage-runtime-name">
+                          <span className="usage-runtime-dot" style={{ background: accent }} />
+                          <strong>{item.label}</strong>
+                        </span>
+                        <span className="usage-runtime-share">
+                          {item.tokenShare > 0 ? `${item.tokenShare.toFixed(1)}% Token` : '暂无用量'}
+                        </span>
+                      </div>
+                      <div className="usage-runtime-metrics">
+                        <div>
+                          <span className="usage-runtime-metric-label">请求</span>
+                          <strong>{item.requests.toLocaleString()}</strong>
+                        </div>
+                        <div>
+                          <span className="usage-runtime-metric-label">Token</span>
+                          <strong>{formatCompactTokens(item.totalTokens)}</strong>
+                        </div>
+                        <div>
+                          <span className="usage-runtime-metric-label">估算费用</span>
+                          <strong>{item.pricedRequests > 0 ? formatCurrency(item.cost, currency) : '-'}</strong>
+                        </div>
+                      </div>
+                      <div className="usage-runtime-bar-track" aria-hidden="true">
+                        <div className="usage-runtime-bar-fill" style={{ width: `${Math.min(100, item.tokenShare)}%`, background: accent }} />
+                      </div>
+                      <div className="usage-runtime-foot">
+                        <span>
+                          <span className="dot-success">{item.successRequests} 成功</span>
+                          {' · '}
+                          <span className={item.failedRequests > 0 ? 'dot-error' : 'dot-muted'}>{item.failedRequests} 错误</span>
+                        </span>
+                        <span>{formatCompactTokens(item.inputTokens)} 入 / {formatCompactTokens(item.outputTokens)} 出</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
             <div className="usage-kpi-grid">
               <section className="usage-kpi-card">
                 <div className="usage-kpi-head">

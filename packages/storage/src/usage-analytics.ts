@@ -1,8 +1,10 @@
 import type { RuntimeKind } from '../../domain/src/index';
 import {
+  USAGE_DASHBOARD_RUNTIMES,
   calculateUsageCost,
   normalizeUsageSettings,
   type UsageDashboardQuery,
+  type UsageDashboardRuntimeKind,
   type UsageDashboardSummary,
   type UsageErrorCode,
   type UsageEventItem,
@@ -14,6 +16,7 @@ import {
   type UsageModelHealthRow,
   type UsageQuotaPeriodStatus,
   type UsageRecord,
+  type UsageRuntimeSummary,
   type UsageSettings,
   type UsageSourceKind,
   type UsageStatus,
@@ -135,7 +138,7 @@ export function insertUsageRecords(db: StorageDb, records: UsageRecord[]): void 
 }
 
 function buildCommonFilters(input: { startIso?: string; runtimeKind?: RuntimeKind | 'all'; model?: string }): { whereSql: string; params: SqlValue[] } {
-  const clauses: string[] = [];
+  const clauses: string[] = ["runtime_kind != 'antigravity_cli'"];
   const params: SqlValue[] = [];
   if (input.startIso) {
     clauses.push('created_at >= ?');
@@ -149,7 +152,7 @@ function buildCommonFilters(input: { startIso?: string; runtimeKind?: RuntimeKin
     clauses.push('model = ?');
     params.push(input.model.trim());
   }
-  return { whereSql: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', params };
+  return { whereSql: `WHERE ${clauses.join(' AND ')}`, params };
 }
 
 interface ModelGroupRow extends Record<string, unknown> {
@@ -205,7 +208,7 @@ function buildQuotaPeriod(
   tokenLimit?: number,
 ): UsageQuotaPeriodStatus {
   const rows = db.records<{ model: string; requests: number; input_tokens: number; output_tokens: number; cached_tokens: number; has_usage_count: number }>(
-    `SELECT model, COUNT(*) AS requests, SUM(COALESCE(input_tokens, 0)) AS input_tokens, SUM(COALESCE(output_tokens, 0)) AS output_tokens, SUM(COALESCE(cached_tokens, 0)) AS cached_tokens, SUM(CASE WHEN has_usage = 1 THEN 1 ELSE 0 END) AS has_usage_count FROM usage_records WHERE created_at >= ? GROUP BY model`,
+    `SELECT model, COUNT(*) AS requests, SUM(COALESCE(input_tokens, 0)) AS input_tokens, SUM(COALESCE(output_tokens, 0)) AS output_tokens, SUM(COALESCE(cached_tokens, 0)) AS cached_tokens, SUM(CASE WHEN has_usage = 1 THEN 1 ELSE 0 END) AS has_usage_count FROM usage_records WHERE runtime_kind != 'antigravity_cli' AND created_at >= ? GROUP BY model`,
     [start.toISOString()],
   );
   let usedCost = 0;
@@ -265,8 +268,109 @@ export function buildUsageDashboard(db: StorageDb, rawSettings: UsageSettings, q
   const windowInfo = resolveRangeWindow(query.range, settings, now);
   const { whereSql, params } = buildCommonFilters({ startIso: windowInfo.startIso, runtimeKind: query.runtimeKind, model: query.model });
 
-  const availableModels = db.records<{ model: string }>("SELECT DISTINCT model FROM usage_records WHERE model != '' ORDER BY model ASC").map(row => row.model);
-  const availableRuntimes = db.records<{ runtime_kind: RuntimeKind }>('SELECT DISTINCT runtime_kind FROM usage_records ORDER BY runtime_kind ASC').map(row => row.runtime_kind);
+  const availableModels = db.records<{ model: string }>("SELECT DISTINCT model FROM usage_records WHERE runtime_kind != 'antigravity_cli' AND model != '' ORDER BY model ASC").map(row => row.model);
+  const availableRuntimes: UsageDashboardRuntimeKind[] = USAGE_DASHBOARD_RUNTIMES.map(item => item.kind);
+
+  // 0. 三大 Runtime（Antigravity / Claude / Codex）概览汇总（不受单选 runtimeKind 过滤影响，便于一眼对比）
+  const runtimeSummaryFilter = buildCommonFilters({ startIso: windowInfo.startIso, model: query.model });
+  const runtimeGroupRows = db.records<ModelGroupRow>(`
+    SELECT
+      model,
+      runtime_kind,
+      COUNT(*) AS requests,
+      SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS success_requests,
+      SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed_requests,
+      SUM(CASE WHEN status IN ('interrupted', 'cancelled') THEN 1 ELSE 0 END) AS interrupted_requests,
+      SUM(CASE WHEN has_usage = 1 THEN 1 ELSE 0 END) AS recorded_usage_requests,
+      SUM(COALESCE(retry_count, 0)) AS total_retries,
+      SUM(COALESCE(input_tokens, 0)) AS input_tokens,
+      SUM(COALESCE(output_tokens, 0)) AS output_tokens,
+      SUM(COALESCE(cached_tokens, 0)) AS cached_tokens,
+      SUM(COALESCE(duration_ms, 0)) AS sum_duration_ms,
+      COUNT(duration_ms) AS count_duration_ms,
+      SUM(COALESCE(ttft_ms, 0)) AS sum_ttft_ms,
+      COUNT(ttft_ms) AS count_ttft_ms
+    FROM usage_records
+    ${runtimeSummaryFilter.whereSql}
+    GROUP BY model, runtime_kind
+  `, runtimeSummaryFilter.params);
+
+  const runtimeAccMap = new Map<UsageDashboardRuntimeKind, {
+    requests: number;
+    successRequests: number;
+    failedRequests: number;
+    interruptedRequests: number;
+    recordedUsageRequests: number;
+    inputTokens: number;
+    outputTokens: number;
+    cachedTokens: number;
+    cost: number;
+    pricedRequests: number;
+    sumDurationMs: number;
+    countDurationMs: number;
+  }>();
+  for (const item of USAGE_DASHBOARD_RUNTIMES) {
+    runtimeAccMap.set(item.kind, {
+      requests: 0,
+      successRequests: 0,
+      failedRequests: 0,
+      interruptedRequests: 0,
+      recordedUsageRequests: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedTokens: 0,
+      cost: 0,
+      pricedRequests: 0,
+      sumDurationMs: 0,
+      countDurationMs: 0,
+    });
+  }
+  for (const row of runtimeGroupRows) {
+    const acc = runtimeAccMap.get(row.runtime_kind as UsageDashboardRuntimeKind);
+    if (!acc) continue;
+    const reqs = Number(row.requests) || 0;
+    const recUsage = Number(row.recorded_usage_requests) || 0;
+    const inp = Number(row.input_tokens) || 0;
+    const out = Number(row.output_tokens) || 0;
+    const cached = Number(row.cached_tokens) || 0;
+    const calc = recUsage > 0 ? calculateUsageCost({ model: row.model, inputTokens: inp, outputTokens: out, cachedTokens: cached }, settings) : { priced: false, cost: 0, currency };
+    acc.requests += reqs;
+    acc.successRequests += Number(row.success_requests) || 0;
+    acc.failedRequests += Number(row.failed_requests) || 0;
+    acc.interruptedRequests += Number(row.interrupted_requests) || 0;
+    acc.recordedUsageRequests += recUsage;
+    acc.inputTokens += inp;
+    acc.outputTokens += out;
+    acc.cachedTokens += cached;
+    if (calc.priced && calc.cost !== undefined) {
+      acc.cost += calc.cost;
+      acc.pricedRequests += recUsage;
+    }
+    acc.sumDurationMs += Number(row.sum_duration_ms) || 0;
+    acc.countDurationMs += Number(row.count_duration_ms) || 0;
+  }
+  const allRuntimeTokens = [...runtimeAccMap.values()].reduce((sum, item) => sum + item.inputTokens + item.outputTokens, 0);
+  const runtimeSummaries: UsageRuntimeSummary[] = USAGE_DASHBOARD_RUNTIMES.map(({ kind, label }) => {
+    const acc = runtimeAccMap.get(kind)!;
+    const rtTotalTokens = acc.inputTokens + acc.outputTokens;
+    return {
+      runtimeKind: kind,
+      label,
+      requests: acc.requests,
+      successRequests: acc.successRequests,
+      failedRequests: acc.failedRequests,
+      interruptedRequests: acc.interruptedRequests,
+      recordedUsageRequests: acc.recordedUsageRequests,
+      inputTokens: acc.inputTokens,
+      outputTokens: acc.outputTokens,
+      cachedTokens: acc.cachedTokens,
+      totalTokens: rtTotalTokens,
+      tokenShare: allRuntimeTokens > 0 ? Number(((rtTotalTokens / allRuntimeTokens) * 100).toFixed(1)) : 0,
+      cost: acc.cost,
+      pricedRequests: acc.pricedRequests,
+      ...(acc.countDurationMs > 0 ? { avgDurationMs: Math.round(acc.sumDurationMs / acc.countDurationMs) } : {}),
+    };
+  });
 
   // 1. KPI 与模型分布（按 model + runtime_kind 一次 SQL 聚合）
   const groupRows = db.records<ModelGroupRow>(`
@@ -573,6 +677,7 @@ export function buildUsageDashboard(db: StorageDb, rawSettings: UsageSettings, q
     generatedAt: now.toISOString(),
     availableModels,
     availableRuntimes,
+    runtimeSummaries,
     kpi: {
       totalRequests,
       successRequests,
@@ -609,7 +714,7 @@ export function queryUsageEventPage(db: StorageDb, rawSettings: UsageSettings, q
   const settings = normalizeUsageSettings(rawSettings);
   const page = Math.max(1, Math.floor(query.page ?? 1));
   const pageSize = Math.min(200, Math.max(10, Math.floor(query.pageSize ?? 50)));
-  const clauses: string[] = [];
+  const clauses: string[] = ["runtime_kind != 'antigravity_cli'"];
   const params: SqlValue[] = [];
 
   if (query.range && query.range !== 'all') {

@@ -1,6 +1,14 @@
 import { Fragment, useEffect, useState } from 'react';
-import type { RuntimeKind } from '../../../../../../packages/domain/src';
-import type { UsageApi, UsageErrorCode, UsageEventPage, UsageStatus, UsageTimeRange } from '../../../../../../packages/domain/src/usage';
+import {
+  USAGE_DASHBOARD_RUNTIMES,
+  formatUsageRuntimeLabel,
+  type UsageApi,
+  type UsageDashboardRuntimeKind,
+  type UsageErrorCode,
+  type UsageEventPage,
+  type UsageStatus,
+  type UsageTimeRange,
+} from '../../../../../../packages/domain/src/usage';
 import { formatCompactTokens, formatCurrency, formatDurationMs } from './UsageCharts';
 
 const ERROR_LABELS: Record<UsageErrorCode, string> = {
@@ -39,13 +47,13 @@ export function UsageEventsTab({
   onlyErrors: boolean;
   range: UsageTimeRange;
   availableModels: string[];
-  availableRuntimes: RuntimeKind[];
+  availableRuntimes: UsageDashboardRuntimeKind[];
   refreshTick: number;
   onOpenSession?: (sessionId: string) => void;
 }) {
   const [status, setStatus] = useState<UsageStatus | 'all'>('all');
   const [errorCode, setErrorCode] = useState<UsageErrorCode | 'all'>('all');
-  const [runtimeKind, setRuntimeKind] = useState<RuntimeKind | 'all'>('all');
+  const [runtimeKind, setRuntimeKind] = useState<UsageDashboardRuntimeKind | 'all'>('all');
   const [model, setModel] = useState<string>('all');
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -110,10 +118,14 @@ export function UsageEventsTab({
             <option value="cancelled">已取消</option>
           </select>
         )}
-        <select aria-label="按 Runtime 筛选" value={runtimeKind} onChange={e => setRuntimeKind(e.target.value as RuntimeKind | 'all')}>
-          <option value="all">全部 Runtime</option>
-          {availableRuntimes.map(item => <option key={item} value={item}>{item}</option>)}
-        </select>
+        <div className="usage-segmented" role="group" aria-label="按 Runtime 筛选">
+          <button type="button" className={runtimeKind === 'all' ? 'active' : ''} onClick={() => setRuntimeKind('all')}>全部</button>
+          {USAGE_DASHBOARD_RUNTIMES.filter(item => !availableRuntimes.length || availableRuntimes.includes(item.kind)).map(item => (
+            <button key={item.kind} type="button" className={runtimeKind === item.kind ? 'active' : ''} onClick={() => setRuntimeKind(item.kind)}>
+              {item.label}
+            </button>
+          ))}
+        </div>
         <select aria-label="按模型筛选" value={model} onChange={e => setModel(e.target.value)}>
           <option value="all">全部模型</option>
           {availableModels.map(item => <option key={item} value={item}>{item}</option>)}
@@ -154,7 +166,7 @@ export function UsageEventsTab({
                     <td>
                       <div className="usage-model-cell">
                         <strong>{item.model || '未命名'}</strong>
-                        <span>{item.runtimeKind}</span>
+                        <span>{formatUsageRuntimeLabel(item.runtimeKind)}</span>
                       </div>
                     </td>
                     <td><span className={`usage-status-pill usage-status-${itemStatus}`}>{STATUS_LABELS[itemStatus]}</span></td>

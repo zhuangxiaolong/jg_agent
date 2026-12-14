@@ -5,6 +5,18 @@ export type UsageStatus = 'completed' | 'failed' | 'interrupted' | 'cancelled';
 export type UsageErrorCode = 'rate_limit' | 'timeout' | 'auth' | 'network' | 'aborted' | 'runtime_error' | 'unknown';
 export type UsageCurrency = 'CNY' | 'USD';
 export type UsageTimeRange = 'cycle' | 'today' | '7d' | '30d' | 'all';
+export type UsageDashboardRuntimeKind = 'antigravity_sdk' | 'claude_agent_sdk' | 'codex';
+
+export const USAGE_DASHBOARD_RUNTIMES: ReadonlyArray<{ kind: UsageDashboardRuntimeKind; label: string }> = [
+  { kind: 'antigravity_sdk', label: 'Antigravity' },
+  { kind: 'claude_agent_sdk', label: 'Claude' },
+  { kind: 'codex', label: 'Codex' },
+];
+
+export function formatUsageRuntimeLabel(runtimeKind: RuntimeKind): string {
+  const matched = USAGE_DASHBOARD_RUNTIMES.find(item => item.kind === runtimeKind);
+  return matched ? matched.label : runtimeKind;
+}
 
 export interface RuntimeUsage {
   inputTokens?: number;
@@ -130,13 +142,32 @@ export interface UsageQuotaPeriodStatus {
   estimatedDaysRemaining?: number;
 }
 
+export interface UsageRuntimeSummary {
+  runtimeKind: UsageDashboardRuntimeKind;
+  label: string;
+  requests: number;
+  successRequests: number;
+  failedRequests: number;
+  interruptedRequests: number;
+  recordedUsageRequests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  tokenShare: number;
+  cost: number;
+  pricedRequests: number;
+  avgDurationMs?: number;
+}
+
 export interface UsageDashboardSummary {
   range: UsageTimeRange;
   periodLabel: string;
   currency: UsageCurrency;
   generatedAt: string;
   availableModels: string[];
-  availableRuntimes: RuntimeKind[];
+  availableRuntimes: UsageDashboardRuntimeKind[];
+  runtimeSummaries: UsageRuntimeSummary[];
   kpi: {
     totalRequests: number;
     successRequests: number;
