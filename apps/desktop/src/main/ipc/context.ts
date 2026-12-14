@@ -26,6 +26,7 @@ import type { SessionFollowups } from '../session-followups';
 import type { SessionGitService } from '../session-git';
 import type { SessionRuntimes } from '../session-runtimes';
 import type { SettingsService } from '../settings';
+import type { UsageTracker } from '../usage-tracker';
 import type { VerificationRunResult, VerificationRunService } from '../verification-service';
 
 export type IpcHandlerFn = (...args: any[]) => unknown | Promise<unknown>;
@@ -60,6 +61,7 @@ export interface MainIpcContext {
   knowledgeEngine?: KnowledgeEngine;
   operationManualLibrary?: OperationManualLibrary;
   performanceService?: DesktopPerformanceService;
+  usageTracker?: UsageTracker;
   agentTaskRunner?: AgentTaskRunner;
   codexAppServerPrewarm?: CodexAppServerPrewarm;
   antigravityPrewarm?: AntigravityPrewarmPool;

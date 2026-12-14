@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from 'react';
-import type { RuntimeKind } from '../../../../../packages/domain/src';
-import type { UsageApi, UsageErrorCode, UsageEventPage, UsageStatus, UsageTimeRange } from '../../../../../packages/domain/src/usage';
+import type { RuntimeKind } from '../../../../../../packages/domain/src';
+import type { UsageApi, UsageErrorCode, UsageEventPage, UsageStatus, UsageTimeRange } from '../../../../../../packages/domain/src/usage';
 import { formatCompactTokens, formatCurrency, formatDurationMs } from './UsageCharts';
 
 const ERROR_LABELS: Record<UsageErrorCode, string> = {

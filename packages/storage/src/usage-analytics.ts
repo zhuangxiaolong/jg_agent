@@ -265,7 +265,7 @@ export function buildUsageDashboard(db: StorageDb, rawSettings: UsageSettings, q
   const windowInfo = resolveRangeWindow(query.range, settings, now);
   const { whereSql, params } = buildCommonFilters({ startIso: windowInfo.startIso, runtimeKind: query.runtimeKind, model: query.model });
 
-  const availableModels = db.records<{ model: string }>('SELECT DISTINCT model FROM usage_records WHERE model != "" ORDER BY model ASC').map(row => row.model);
+  const availableModels = db.records<{ model: string }>("SELECT DISTINCT model FROM usage_records WHERE model != '' ORDER BY model ASC").map(row => row.model);
   const availableRuntimes = db.records<{ runtime_kind: RuntimeKind }>('SELECT DISTINCT runtime_kind FROM usage_records ORDER BY runtime_kind ASC').map(row => row.runtime_kind);
 
   // 1. KPI 与模型分布（按 model + runtime_kind 一次 SQL 聚合）

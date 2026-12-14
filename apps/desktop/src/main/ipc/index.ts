@@ -192,7 +192,7 @@ export function registerAllIpc(ctx: MainIpcContext): void {
     },
   });
   contextEngine.register(handle);
-  registerUsageIpc(store, handle, { tracker: ctx.getUsageTracker?.(), getWindow: ctx.getWindow });
+  registerUsageIpc(store, handle, { tracker: ctx.usageTracker, getWindow });
   registerKnowledgePackIpc({ handle, store, window: getWindow(), dataRoot, credentialScanner: () => settings.credentialScanner() });
   ctx.registerDeliverySchedules(handle);
 }

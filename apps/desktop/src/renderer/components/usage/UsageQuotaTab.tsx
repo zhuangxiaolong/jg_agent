@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { UsageCurrency, UsageQuotaPeriodStatus, UsageSettings } from '../../../../../packages/domain/src/usage';
+import type { UsageCurrency, UsageQuotaPeriodStatus, UsageSettings } from '../../../../../../packages/domain/src/usage';
 import { formatCompactTokens, formatCurrency } from './UsageCharts';
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];

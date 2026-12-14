@@ -43,6 +43,7 @@ import { KnowledgeEngine } from './knowledge-engine';
 import { RunLifecycle } from './lifecycle';
 import { OperationManualLibrary } from './operation-manual-library';
 import { DesktopPerformanceService } from './performance-service';
+import { UsageTracker } from './usage-tracker';
 import { PluginManagerService } from './plugin-manager';
 import type { RuntimeEventBatcher } from './runtime-event-batcher';
 import { RuntimePrewarmService } from './runtime-prewarm';
@@ -105,7 +106,7 @@ let wecomNotifications: WeComDesktopNotificationService, workspaceService: Works
 let images: JiraImageStore, contextEngine: DesktopContextEngine, turnService: SessionTurnService;
 let tray: Tray | undefined, runtimePrewarm: RuntimePrewarmService | undefined, codexAppServerPrewarm: CodexAppServerPrewarm | undefined, antigravityPrewarm: AntigravityPrewarmPool | undefined;
 let agentTaskRunner: AgentTaskRunner | undefined, deliverySchedules: DeliverySchedules | undefined;
-let performanceService: DesktopPerformanceService | undefined, operationManualLibrary: OperationManualLibrary | undefined, knowledgeEngine: KnowledgeEngine | undefined;
+let performanceService: DesktopPerformanceService | undefined, usageTracker: UsageTracker | undefined, operationManualLibrary: OperationManualLibrary | undefined, knowledgeEngine: KnowledgeEngine | undefined;
 const runtimes = new SessionRuntimes();
 
 const liveApprovals = new Map<string, Map<string, NonNullable<AgentEvent['approval']>>>();
@@ -407,6 +408,8 @@ if (primaryInstance) app.whenReady().then(async () => {
   knowledgeEngine = new KnowledgeEngine(store, git, () => operationManualLibrary, contextEngine);
   if (process.platform === 'win32') app.setLoginItemSettings({ openAtLogin: store.getPreferences().startWithWindows !== false, args: ['--hidden'] });
   performanceService = new DesktopPerformanceService(store, dataRoot, clean);
+  usageTracker = new UsageTracker(store, redact);
+  if (!cliMode) usageTracker.scheduleStartupPrune();
   const performanceSettings = performanceService.telemetry.getSettings();
   await runtimes.updateCodexPolicy({ enabled: performanceSettings.runtimeReuseEnabled, idleTtlMs: performanceSettings.runtimeReuseIdleTtlMs, maxIdleInstances: performanceSettings.runtimeReuseMaxIdleInstances });
   for (const session of store.listSessions()) {
@@ -417,7 +420,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     if (firstPrompt) store.nameSessionFromContent(session.id, settings.redactContent(firstPrompt));
   }
   agentTaskRunner = new AgentTaskRunner({
-    store, settings, dataRoot, resourcesRoot, codexExecutable: executable, jinggongExecutable, claudeExecutable,
+    store, settings, dataRoot, resourcesRoot, codexExecutable: executable, jinggongExecutable, claudeExecutable, usageTracker,
     verifyAntigravitySdk: () => runtimePrewarm!.verify('antigravity_sdk'),
     prepareTaskWorkspace: task => new TaskWorkspaceService(store, git, text => settings.redactContent(text)).prepareExecution(task),
     isSessionBusy: _sessionId => gitBusy || creating.size > 0,
@@ -437,7 +440,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     getWindow: () => window, getStore: () => store, getSettings: () => settings, getGit: () => git, getSessionGit: () => sessionGit,
     getBrowsers: () => browsers, getComputer: () => computer, getWorkspaceService: () => workspaceService, getPluginManager: () => pluginManager,
     getImages: () => images, getContextEngine: () => contextEngine, getOperationManualLibrary: () => operationManualLibrary,
-    getPerformanceService: () => performanceService, getAgentTaskRunner: () => agentTaskRunner, getCodexAppServerPrewarm: () => codexAppServerPrewarm,
+    getPerformanceService: () => performanceService, getUsageTracker: () => usageTracker, getAgentTaskRunner: () => agentTaskRunner, getCodexAppServerPrewarm: () => codexAppServerPrewarm,
     getAntigravityPrewarm: () => antigravityPrewarm, getRuntimePrewarm: () => runtimePrewarm, runs, runtimes, followups, attachments, verificationService, creating, activeVerifications,
     verificationStarting, liveApprovals, runtimeEventBuffers, quickChatControllers, terminalSessions, terminalOutcomes,
     isQuitting: () => quitting, isShutdownStarted: () => shutdownStarted, agentStartBlocked, clean, assertSessionIdle, sessionById,
@@ -495,7 +498,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   const ipcCtx: MainIpcContext = {
     handle, getWindow: () => window, dataRoot, resourcesRoot, executable, jinggongExecutable, claudeExecutable, antigravitySdkRoot,
     rendererAssetsDir: path.join(__dirname, 'renderer/assets'), store, settings, git, sessionGit, browsers, computer, workspaceService,
-    pluginManager, images, runs, runtimes, followups, contextEngine, knowledgeEngine, operationManualLibrary, performanceService,
+    pluginManager, images, runs, runtimes, followups, contextEngine, knowledgeEngine, operationManualLibrary, performanceService, usageTracker,
     agentTaskRunner, codexAppServerPrewarm, antigravityPrewarm, runtimePrewarm, verificationService, wecomNotifications, jiraTestImages, creating,
     activeVerifications, verificationStarting, liveApprovals, runtimeEventBuffers, quickChatControllers, terminalSessions, terminalOutcomes,
     isGitBusy: () => gitBusy, setGitBusy: busy => { gitBusy = busy; }, isJiraFlowBusy: () => jiraFlowBusy, setJiraFlowBusy: busy => { jiraFlowBusy = busy; },
@@ -582,6 +585,7 @@ app.on('before-quit', event => {
         await antigravityPrewarm?.close(); antigravityPrewarm = undefined;
         await runtimePrewarm?.close();
         performanceService?.close();
+        usageTracker?.close();
         for (const verification of activeVerifications.values()) verification.controller.abort();
         await Promise.allSettled([...activeVerifications.values()].map(verification => verification.promise));
         for (const ticket of tickets) { const session = store?.getSession(ticket.sessionId); if (session) store.saveSession({ ...session, status: 'interrupted' }); }

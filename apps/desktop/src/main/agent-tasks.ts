@@ -14,6 +14,7 @@ import { sessionMemories } from './session-memory';
 import { normalizeMemorySettings } from '../../../../packages/memory-engine/src';
 import type { SettingsService } from './settings';
 import type { LocalStore } from '../../../../packages/storage/src';
+import type { UsageTracker } from './usage-tracker';
 
 const MAX_CONCURRENCY = 3;
 const ANALYSIS_ROLES: Record<AgentTask['role'], string> = {
@@ -66,6 +67,7 @@ export interface AgentTaskRunnerOptions {
   codexExecutable: string;
   jinggongExecutable: string;
   claudeExecutable: string;
+  usageTracker?: UsageTracker;
   verifyAntigravitySdk?: () => Promise<unknown>;
   prepareTaskWorkspace?: (task: AgentTask) => Promise<string>;
   publish: (event: AgentTaskEvent) => void;
@@ -92,6 +94,9 @@ interface ActiveTask {
   budget?: TaskBudgetGuard;
   observedEvidence: Map<string, { hash: string; segments: Array<{ startLine: number; endLine: number; content: string }> }>;
   usage?: RuntimeUsage;
+  startedAt: number;
+  firstTokenAt?: number;
+  retryCount: number;
 }
 
 /** 工具权限由平台固定路由决定；不能由模型参数指定 requiredPermission 或跳过路径检查。 */
@@ -608,7 +613,7 @@ export class AgentTaskRunner {
       try { this.circuit(task).assertCanExecute(); } catch { this.deferCircuit(task); return; }
     }
     const running = this.saveTask(transitionAgentTask(task, { status: 'RUNNING' }, graph));
-    const active: ActiveTask = { task: running, finished: false, cancelled: false, output: '', budget, observedEvidence: new Map() };
+    const active: ActiveTask = { task: running, finished: false, cancelled: false, output: '', budget, observedEvidence: new Map(), startedAt: Date.now(), retryCount: 0 };
     this.active.set(taskId, active);
     const timeoutMs = budget ? Math.min(running.timeoutMs ?? Number.POSITIVE_INFINITY, Math.max(0, budget.policy.maxRuntimeMinutes * 60000 - budget.snapshot().elapsedMs)) : running.timeoutMs;
     if (timeoutMs !== undefined) active.timer = setTimeout(() => { void this.timeout(active); }, timeoutMs);
@@ -643,7 +648,15 @@ export class AgentTaskRunner {
     if (active.finished || (active.threadId && event.threadId && event.threadId !== active.threadId)) return;
     const task = this.options.store.listAgentTasks(active.task.sessionId).find(item => item.id === active.task.id) ?? active.task;
     const safeText = this.options.settings.redactContent(event.text);
-    if (event.type === 'error') active.failure = safeText;
+    if (event.type === 'error') {
+      active.failure = safeText;
+      if (/retry|重试/i.test(safeText)) active.retryCount += 1;
+    } else if (event.type === 'status' && /retry|重试/i.test(safeText)) {
+      active.retryCount += 1;
+    }
+    if (safeText && (event.type === 'delta' || event.type === 'message') && active.firstTokenAt === undefined) {
+      active.firstTokenAt = Date.now();
+    }
     if (safeText && event.type === 'delta') active.output = `${active.output}${safeText}`.slice(-12000);
     else if (safeText && event.type === 'message') active.output = safeText.slice(-12000);
     this.record(task, event.type, safeText, event.requestId);
@@ -673,13 +686,33 @@ export class AgentTaskRunner {
     this.active.delete(active.task.id);
     let current = this.options.store.listAgentTasks(active.task.sessionId).find(item => item.id === active.task.id);
     if (!current || current.status !== 'RUNNING') return;
-    if (active.usage) {
+    {
       const session = this.options.store.getSession(current.sessionId);
       const modelPolicy = current.contractVersion ? this.options.store.getAgentTaskContractVersions(current.sessionId, current.id).at(-1)?.contract.modelPolicy : undefined;
       const model = modelPolicy?.model ?? current.model ?? session?.model ?? '';
       const id = `agent-task:${current.id}:${current.attempt}`;
+      const finishedAt = Date.now();
+      const mappedStatus = status === 'COMPLETED' ? 'completed' : status === 'CANCELLED' ? 'cancelled' : status === 'INTERRUPTED' ? 'interrupted' : 'failed';
+      const usageRecord = {
+        id,
+        runId: id,
+        sessionId: current.sessionId,
+        projectId: current.projectId,
+        runtimeKind: current.runtimeKind ?? session?.runtimeKind ?? 'codex',
+        model,
+        ...(active.usage ?? {}),
+        createdAt: new Date(finishedAt).toISOString(),
+        sourceKind: 'agent_task' as const,
+        status: mappedStatus as 'completed' | 'failed' | 'interrupted' | 'cancelled',
+        retryCount: active.retryCount,
+        durationMs: Math.max(0, finishedAt - active.startedAt),
+        ...(active.firstTokenAt !== undefined ? { ttftMs: Math.max(0, active.firstTokenAt - active.startedAt) } : {}),
+        ...(status !== 'COMPLETED' && (error ?? active.failure) ? { errorSummary: error ?? active.failure } : {}),
+        hasUsage: Boolean(active.usage),
+      };
       try {
-        this.options.store.saveUsage({ id, runId: id, sessionId: current.sessionId, projectId: current.projectId, runtimeKind: current.runtimeKind ?? session?.runtimeKind ?? 'codex', model, ...active.usage, createdAt: new Date().toISOString() });
+        if (this.options.usageTracker) this.options.usageTracker.enqueue(usageRecord);
+        else if (active.usage) this.options.store.saveUsage(usageRecord);
       } catch {
         this.record(current, 'status', 'Runtime 已报告 Token 用量，用量成本记录保存失败。');
       }

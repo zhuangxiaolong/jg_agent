@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { UsageApi, UsageSettings, UsageTimeRange } from '../../../../../packages/domain/src/usage';
+import type { UsageApi, UsageSettings, UsageTimeRange } from '../../../../../../packages/domain/src/usage';
 
 export function UsageSettingsTab({
   api,

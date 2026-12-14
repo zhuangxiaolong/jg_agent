@@ -1,4 +1,4 @@
-import type { UsageCurrency, UsageHeatmapCell, UsageModelDistributionItem, UsageModelHealthRow, UsageTrendPoint } from '../../../../../packages/domain/src/usage';
+import type { UsageCurrency, UsageHeatmapCell, UsageModelDistributionItem, UsageModelHealthRow, UsageTrendPoint } from '../../../../../../packages/domain/src/usage';
 
 const PALETTE = ['#4e8cf7', '#e5a93c', '#45b97c', '#9b72f2', '#e06c75', '#38bdf8', '#f472b6', '#94a3b8'];
 

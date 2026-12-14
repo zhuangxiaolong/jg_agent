@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BUILTIN_USAGE_PRICE_PRESETS, type UsageCurrency, type UsagePricing, type UsageSettings } from '../../../../../packages/domain/src/usage';
+import { BUILTIN_USAGE_PRICE_PRESETS, type UsageCurrency, type UsagePricing, type UsageSettings } from '../../../../../../packages/domain/src/usage';
 
 export function UsagePricingTab({
   settings,
