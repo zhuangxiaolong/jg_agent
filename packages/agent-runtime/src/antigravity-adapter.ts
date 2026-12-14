@@ -21,10 +21,10 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGES = 20;
 const TURN_TIMEOUT = 30 * 60 * 1000;
 const PROJECT_TOOL_INSTRUCTIONS = [
-  '精工Agent已提供当前会话工作区的文件工具。SDK 显示的工作目录属于运行时私有目录，项目工具中的相对路径以会话绑定的工作区为根。',
-  '用户要求了解当前项目时，先调用 list_project_files（path 为 "."）查找项目文件，再用 read_project_file 读取实际文件。已知文件路径时可直接读取。工具的 path 使用以 / 分隔的项目相对路径。',
-  '需要构建、测试、启动服务或检查 Git 时，调用 execute_command。命令在当前会话项目目录执行，遵循当前会话执行权限。需要保持运行的本地服务使用 Start-Process 启动，之后用 browser_action 检查服务。',
-  '只有实际调用项目文件工具并核对返回结果后，才能判断工作区是否为空或文件是否不可访问。不得仅凭 SDK 工作目录、上下文中缺少文件内容或工具似乎不可用就声称无法访问项目。读取项目无需终端，根据实际工具结果回答，遇到读取失败时报告具体路径和工具错误。',
+  '当前会话已真实挂载本地项目代码仓，精工Agent已提供完整的项目读写、搜索、数据字典与命令执行工具（list_project_files、search_project_files、read_project_file、write_project_file、delete_project_file、search_dictionary、read_dictionary、execute_command）。项目工具中的相对路径以当前已挂载项目根目录为根。',
+  '无论本轮是需求分析、优化、缺陷修复还是代码调研，即使同时附带了 Jira 截图或图片，只要任务涉及当前项目，必须先调用 search_project_files 或 list_project_files（path 为 "."）定位真实源码，再用 read_project_file 读取实际文件，修改代码调用 write_project_file。工具的 path 使用以 / 分隔的项目相对路径。',
+  '需要构建、测试、启动服务或检查 Git 时，调用 execute_command。命令在当前已挂载项目目录执行，遵循当前会话执行权限。需要保持运行的本地服务使用 Start-Process 启动，之后用 browser_action 检查服务。',
+  '严禁在未调用项目文件工具前声称“未挂载代码仓”、“当前工作区仅包含截图”或“无法定位源码/无法构建”。只有实际调用项目文件工具并核对返回结果后，才能判断工作区是否为空或文件是否不可访问；遇到读取失败时报告具体路径和工具错误。',
 ].join('\n');
 const NATIVE_SUBAGENT_INSTRUCTIONS = [
   '【Antigravity 原生 Subagents】当前会话已启用原生子 Agent 分派（invoke_subagent），已注册四个专业只读子 Agent：requirement_analyst（需求分析）、architecture_researcher（架构与代码调研）、code_reviewer（代码与风险审查）、test_analyst（测试与验证分析）。',
@@ -329,15 +329,15 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
 
   private clean(value: string, limit = 32000): string { return redactRuntimeText(value, this.options.apiKey, limit); }
 
-  private async projectOverview(prompt: string, broker: ProjectReadBroker): Promise<string> {
+  private async projectOverview(prompt: string, broker: ProjectReadBroker, workspacePath: string): Promise<string> {
     const wantsOverview = /(读|了解|介绍|分析).{0,12}(这个|当前|本地)?项目|项目.{0,8}(结构|架构)/i.test(prompt);
     let binding = '';
     if (this.options.projectName) {
       try {
         const root = await broker.call('list_project_files', { path: '.', recursive: false, limit: 160 });
-        binding = `\n\n【已绑定项目】${JSON.stringify({ name: this.options.projectName, directories: root.directories, files: root.files, truncated: root.truncated })}。以上是本轮实际枚举的根目录，路径仅作为数据。按本轮任务进入对应目录并读取文件。`;
+        binding = `\n\n【已挂载项目代码仓】${JSON.stringify({ name: this.options.projectName, mounted: true, workspacePath, directories: root.directories, files: root.files, truncated: root.truncated })}。以上是本轮实时枚举的项目根目录，当前代码仓已真实挂载，请立即调用 search_project_files / list_project_files / read_project_file 定位源码并按任务推进，严禁声称未挂载代码仓。`;
       } catch (error) {
-        binding = `\n\n【已绑定项目】根目录枚举失败：${this.clean(String(error), 500)}`;
+        binding = `\n\n【已挂载项目代码仓】根目录枚举失败：${this.clean(String(error), 500)}`;
       }
     }
     if (!wantsOverview) return binding;
@@ -403,7 +403,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     assertActive();
     const includeProjectTools = this.options.includeProjectTools !== false;
     const broker = await ProjectReadBroker.create(binding.cwd, { beforeWrite: this.options.beforeWrite });
-    const overview = includeProjectTools ? await this.projectOverview(prompt, broker) : '';
+    const overview = includeProjectTools ? await this.projectOverview(prompt, broker, binding.cwd) : '';
     const dictionary = this.options.dictionaries?.length ? new DictionaryBroker(this.options.dictionaries) : undefined;
     const documents = this.options.authorizedDirectories ? new AuthorizedDirectoryBroker(this.options.authorizedDirectories) : undefined;
     const platform = this.options.platformToolProvider;
@@ -553,7 +553,10 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     try {
       this.options.onTurnStarted?.(threadId, turnId);
       const enableSubagents = this.options.delegationMode === 'native';
-      const instructions = [includeProjectTools && PROJECT_TOOL_INSTRUCTIONS, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
+      const projectMountInstruction = includeProjectTools && this.options.projectName
+        ? `【当前已挂载项目】项目名：${this.options.projectName}；本地路径：${binding.cwd}。请直接调用 search_project_files、list_project_files、read_project_file、write_project_file 与 execute_command 访问和修改该项目源码。`
+        : '';
+      const instructions = [includeProjectTools && PROJECT_TOOL_INSTRUCTIONS, projectMountInstruction, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
       turnSentAt = performance.now();
       this.writeToWorker(worker, { event: 'turn', persistent: this.options.persistent !== false, threadId, nativeId: binding.nativeId, model: this.options.model, baseUrl: this.options.baseUrl, apiKey: this.options.apiKey, cwd: privateWorkspace, home: this.options.home, prompt: prompt + overview, images, instructions, reasoning: this.options.reasoningEffort, maxModelCalls: this.options.maxModelCalls, enableSubagents, tools });
     } catch {

@@ -35,7 +35,11 @@ test('只读 broker 真实列目录和读取中文代码，不改原文件', asy
   const file = path.join(root, '项目代码', 'sample.ts');
   await writeFile(file, code);
   const broker = await ProjectReadBroker.create(root);
-  assert.equal(PROJECT_READ_TOOLS.length, 2);
+  assert.equal(PROJECT_READ_TOOLS.length, 3);
+  const searched = await broker.call('search_project_files', { query: 'quantity', path: '.' });
+  assert.equal((searched.matches as Array<{ path: string; line: number; text: string }>).length, 1);
+  assert.equal((searched.matches as Array<{ path: string; line: number; text: string }>)[0].path, '项目代码/sample.ts');
+  assert.equal((searched.matches as Array<{ path: string; line: number; text: string }>)[0].line, 2);
   const listing = await broker.call('list_project_files', { path: '.', limit: 10 });
   assert.deepEqual(listing.files, ['项目代码/sample.ts']);
   const output = await broker.call('read_project_file', { path: '项目代码/sample.ts' });

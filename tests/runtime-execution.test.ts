@@ -326,7 +326,7 @@ test('Runtime 会话始终使用完全访问并注册开发工具', async () => 
     assert.equal(threadId, 'runtime-thread');
     const start = calls.find(call => call.method === 'thread/start')!.params;
     assert.equal(start.sandbox, 'danger-full-access');
-    assert.deepEqual(start.dynamicTools.map((tool: { name: string }) => tool.name), ['list_project_files', 'read_project_file', 'write_project_file', 'delete_project_file', 'publish_change_plan', 'search_dictionary', 'read_dictionary', 'browser_action', 'computer_action']);
+    assert.deepEqual(start.dynamicTools.map((tool: { name: string }) => tool.name), ['list_project_files', 'search_project_files', 'read_project_file', 'write_project_file', 'delete_project_file', 'publish_change_plan', 'search_dictionary', 'read_dictionary', 'browser_action', 'computer_action']);
     assert.doesNotMatch(start.developerInstructions, /只读|逐次审批|限制/);
     await assert.rejects(runtime.sendTurn(threadId, '开发任务', path.resolve(`${cwd}-outside`)), /与当前会话不一致/);
     await runtime.sendTurn(threadId, '开发任务', cwd);

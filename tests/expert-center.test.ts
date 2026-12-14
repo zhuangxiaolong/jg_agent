@@ -44,6 +44,23 @@ test('通用项目和独立开发会话可使用专家，产品知识范围独�
   assert.deepEqual(pinned.scope,[]);
 });
 
+test('Jira 优化缺陷任务不被模板文案误路由为需求分析专家，需求任务和显式只分析仍命中需求分析专家',()=>{  const optimizeIssue = { key: 'LJMES-359', summary: 'PC+PAD-设备保养作业：保养事项明细获取', issueType: '优化' } as Session['jiraIssue'];
+  const optimizePrompt = [
+    '请处理关联的 Jira 任务 LJMES-359：PC+PAD-设备保养作业：保养事项明细获取',
+    '结合当前项目代码、自动识别的系统类型、数据字典、本项目开发要求与规范，核对目标、范围、影响模块、输入输出、异常边界、验收标准、测试方式和部署约束。',
+    '【Jira 开发流程】优化、缺陷按任务直接定位并修改代码，完成构建和相关测试，报告实际改动与验证结果，无需先输出需求方案和代码修改方案；用户明确只要求分析时按其要求执行。',
+    '需求描述：',
+    '需求背景：用户的设备保养事项会跟着实际情况进行增加',
+    '解决方案：1、编辑新增状态的设备保养任务时，需要重新匹配设备保养事项',
+  ].join('\n');
+  const optResult = resolveExpert(builtinProfiles,{system:'MES5',projectId:'p',jiraIssue:optimizeIssue},auto,optimizePrompt);
+  assert.notEqual(optResult.profile?.id,'mes-wms-requirements');
+  const analysisOnly = resolveExpert(builtinProfiles,{system:'MES5',projectId:'p',jiraIssue:optimizeIssue},auto,'请先对关联的 Jira 任务进行需求分析，不要直接修改代码');
+  assert.equal(analysisOnly.profile?.id,'mes-wms-requirements');
+  const reqIssue = { key: 'LJMES-360', summary: '新增保养规则', issueType: '需求' } as Session['jiraIssue'];
+  assert.equal(resolveExpert(builtinProfiles,{system:'MES5',projectId:'p',jiraIssue:reqIssue},auto,'请处理这个任务').profile?.id,'mes-wms-requirements');
+});
+
 test('升级时移除已删除的售后专家并重置旧会话选择', async () => {
   const directory = await mkdtemp(path.join(tmpdir(), 'jinggong-removed-expert-'));
   const filename = path.join(directory, 'test.db');

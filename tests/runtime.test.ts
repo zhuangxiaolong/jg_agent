@@ -325,7 +325,7 @@ test('真实 Windows Runtime 接受开发工具 Schema 与完整规范并恢复�
   rpc.request = async (method, params) => { if (method === 'thread/start') startParams = params; return actualRequest(method, params); };
   try {
     const threadId = await runtime.startSession(workspace.path);
-    assert.deepEqual(startParams!.dynamicTools.map((tool: { name: string }) => tool.name), ['list_project_files', 'read_project_file', 'write_project_file', 'delete_project_file', 'publish_change_plan', 'search_dictionary', 'read_dictionary', 'browser_action', 'computer_action']);
+    assert.deepEqual(startParams!.dynamicTools.map((tool: { name: string }) => tool.name), ['list_project_files', 'search_project_files', 'read_project_file', 'write_project_file', 'delete_project_file', 'publish_change_plan', 'search_dictionary', 'read_dictionary', 'browser_action', 'computer_action']);
     assert.equal(startParams!.environments, undefined);
     assert.equal(startParams!.sandbox, 'danger-full-access');
     assert.equal(startParams!.approvalPolicy, 'on-request');

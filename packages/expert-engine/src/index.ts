@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ExpertProfile, ExpertRole, ExpertSelection } from '../../domain/src/expert';
 import { defaultExpertProfile } from '../../domain/src/expert';
 import type { Session } from '../../domain/src';
-import { isDevelopmentIssueType } from '../../domain/src/jira-requirements';
+import { requiresRequirementAdmission } from '../../domain/src/jira-requirements';
 import { manualProductScope } from '../../operation-manuals/src';
 
 export const engineering = 'mes-wms-engineering';
@@ -73,7 +73,7 @@ export function resolveExpert(profiles: ExpertProfile[], session: Pick<Session,'
   const pinned = explicit?.id ?? (selected.profileId === 'auto' ? undefined : selected.profileId);
   const start = pinned ? profiles.find(p => p.id === pinned) : defaultExpertProfile(profiles, session.workMode);
   if (!start?.enabled || !start.steps?.length || stamp(start).contentHash !== start.contentHash) return plain('专家未启用或档案无效，本轮使用普通 Agent');
-  const devJira = isDevelopmentIssueType(session.jiraIssue?.issueType) && !ANALYSIS_ONLY_INTENT.test(prompt);
+  const devJira = Boolean(session.jiraIssue) && !requiresRequirementAdmission(session.jiraIssue) && !ANALYSIS_ONLY_INTENT.test(prompt);
   const task = taskTextForRouting(prompt, session.jiraIssue);
   const match = intents.find(([role, test]) => !(devJira && role === 'requirements_analyst') && test.test(task));
   let target = match && builtinProfiles.find(p => p.role === match[0]);
