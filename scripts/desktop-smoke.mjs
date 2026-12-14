@@ -192,7 +192,7 @@ async function runDesktopSmoke() {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
   assert.equal(await page.evaluate(() => typeof window.require), 'undefined');
   assert.equal(await page.evaluate(() => typeof window.process), 'undefined');
-  await expect(page.getByRole('heading', { name: '研发任务工作台', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '用量看板', exact: true })).toBeVisible();
   const headerLogo = page.locator('.workspace-header .header-actions .brand-mark');
   await expect(headerLogo).toBeVisible();
   await expect(headerLogo).toHaveAttribute('src', 'assets/app-icon.png');

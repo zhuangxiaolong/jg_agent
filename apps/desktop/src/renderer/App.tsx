@@ -63,7 +63,6 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const [messageFileContextMenu, setMessageFileContextMenu] = useState<MessageFileContextMenu | null>(null);
   const [messageContextMenu, setMessageContextMenu] = useState<MessageContextMenu | null>(null);
   const [copiedMessage, setCopiedMessage] = useState<{ id: string }>();
-  const [usageOpen, setUsageOpen] = useState(false);
 
   const messagesRef = useRef<HTMLDivElement>(null);
   const sessionSettingsRef = useRef<HTMLDivElement>(null);
@@ -87,9 +86,9 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     setSessionSettingsOpen, setNewSessionMenu, setMessageContextMenu,
   });
   setDataRef.current = boot.setData;
-  const { data, projectId, setProjectId, jiraLocalProjectId, setJiraLocalProjectId, sessionId, setSessionId, schedulesOpen, setSchedulesOpen, diagnosticsOpen, setDiagnosticsOpen, unread, updateDownloadedVersion, updateAvailableVersion, refresh } = boot;
+  const { data, projectId, setProjectId, jiraLocalProjectId, setJiraLocalProjectId, sessionId, setSessionId, schedulesOpen, setSchedulesOpen, usageOpen, setUsageOpen, diagnosticsOpen, setDiagnosticsOpen, unread, updateDownloadedVersion, updateAvailableVersion, refresh } = boot;
   const showSchedules = mode === 'delivery' && schedulesOpen && !sessionId;
-  const showUsage = usageOpen && !sessionId && !showSchedules;
+  const showUsage = Boolean(api.usage) && usageOpen && !sessionId && !showSchedules;
 
   const project = data?.projects.find(item => item.id === projectId);
   const deliveryProject = data?.deliveryProjects?.find(item => item.id === projectId);
@@ -239,7 +238,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
       if (!selected) return;
       await refresh();
       if (keepConversation) setJiraLocalProjectId(selected.id);
-      else { setProjectId(selected.id); setSessionId(''); }
+      else { setUsageOpen(false); setProjectId(selected.id); setSessionId(''); }
     } catch (reason) { setError(message(reason)); }
     finally { setBusy(''); }
   }
@@ -250,7 +249,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     setBusy('project'); setError(''); setNotice('');
     try {
       const created = await api.createDeliveryProject(name);
-      await refresh(); setProjectId(created.id); setSessionId('');
+      await refresh(); setUsageOpen(false); setProjectId(created.id); setSessionId('');
       boot.modeSelections.current.delivery = { projectId: created.id, sessionId: '' };
       setDeliveryProjectDialogOpen(false);
     } catch (reason) { setError(message(reason)); }
@@ -318,7 +317,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const conversationStyle = conversationTypographyStyle(data?.settings.preferences);
 
   if (diagnosticsOpen && api.diagnostics) {
-    return <DiagnosticsPage api={api.diagnostics} mode={mode} onModeChange={next => { if (next !== mode) { setDiagnosticsOpen(false); void boot.switchWorkMode(next); } }} transitioning={boot.modeTransitioning} onClose={() => setDiagnosticsOpen(false)} />;
+    return <DiagnosticsPage api={api.diagnostics} mode={mode} onModeChange={next => { if (next !== mode) { setDiagnosticsOpen(false); void boot.switchWorkMode(next); } }} transitioning={boot.modeTransitioning} onClose={() => { setUsageOpen(false); setDiagnosticsOpen(false); }} />;
   }
 
   return <div className={`app-shell dock-layout ${layout.leftVisible ? '' : 'left-panel-hidden'} ${layout.rightVisible ? '' : 'right-panel-hidden'} ${layout.bottomVisible ? '' : 'bottom-panel-hidden'} ${boot.modeTransitioning ? 'mode-transitioning' : ''}`} style={layoutStyle}>

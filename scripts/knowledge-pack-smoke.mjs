@@ -36,7 +36,7 @@ const app = await electron.launch({ ...(process.env.JINGGONG_TEST_EXE
   ? { executablePath: process.env.JINGGONG_TEST_EXE, args: [] } : { args: ['.'] }), env });
 try {
   const page = await app.firstWindow();
-  await expect(page.getByRole('heading', { name: '研发任务工作台', exact: true })).toBeVisible({ timeout: 30000 });
+  await expect(page.getByRole('heading', { name: '用量看板', exact: true })).toBeVisible({ timeout: 30000 });
   // 仅提供文件选择结果。界面、IPC、压缩包、哈希校验和 SQLite 全部走实际实现。
   await app.evaluate(({ dialog }, filePath) => {
     dialog.showSaveDialog = async () => ({ canceled: false, filePath });
@@ -123,6 +123,8 @@ try {
     await page.getByRole('button', { name: '返回工作台', exact: true }).click();
     await page.evaluate(() => window.jinggong.createDeliveryProject('项目包验收'));
     await page.reload();
+    await expect(page.getByRole('heading', { name: '用量看板', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '交付任务工作台', exact: true }).click();
     await expect(page.getByRole('heading', { name: '交付任务工作台', exact: true })).toBeVisible();
     await app.evaluate(({ dialog }, filePath) => {
       dialog.showSaveDialog = async () => ({ canceled: false, filePath });
