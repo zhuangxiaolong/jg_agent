@@ -14,7 +14,8 @@ const timestamp = new Intl.DateTimeFormat('en-CA', {
   second: '2-digit',
   hourCycle: 'h23',
 }).formatToParts(new Date()).reduce((parts, item) => ({ ...parts, [item.type]: item.value }), {});
-const version = `${packageJson.version.split('-')[0]}-${timestamp.year}${timestamp.month}${timestamp.day}.${timestamp.hour}${timestamp.minute}${timestamp.second}`;
+const timestampPart = value => value.padStart(2, '0');
+const version = `${packageJson.version.split('-')[0]}-${timestamp.year}${timestamp.month}${timestamp.day}.${timestampPart(timestamp.hour)}${timestampPart(timestamp.minute)}${timestampPart(timestamp.second)}`;
 
 packageJson.version = version;
 lockJson.version = version;
