@@ -160,6 +160,7 @@ export function useBootstrap(options: {
       if (sequence !== modeSwitchSequence.current) return;
       applyModeSnapshot(snapshot, next);
       setSchedulesOpen(false);
+      setDiagnosticsOpen(false);
       setUsageOpen(false);
       setInspector(next === 'delivery' ? 'context' : 'jira');
       onModeChange(next);

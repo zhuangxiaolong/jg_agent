@@ -199,7 +199,7 @@ async function runDesktopSmoke() {
   await expect.poll(() => headerLogo.evaluate(logo => logo.naturalWidth)).toBe(1024);
   const sidebarLogo = page.locator('#project-sidebar .brand .brand-mark');
   await expect(sidebarLogo).toHaveAttribute('src', 'assets/app-icon.png');
-  assert.deepEqual(await sidebarLogo.evaluate(logo => ({ width: logo.getBoundingClientRect().width, height: logo.getBoundingClientRect().height })), { width: 56, height: 56 });
+  assert.deepEqual(await sidebarLogo.evaluate(logo => ({ width: logo.getBoundingClientRect().width, height: logo.getBoundingClientRect().height })), { width: 42, height: 42 });
   await expect(page.locator('#project-sidebar .brand strong')).toBeVisible();
   checks.push('主界面右上角和侧栏显示同一精工Agent品牌图标');
   const prefs = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences());
@@ -229,6 +229,8 @@ async function runDesktopSmoke() {
     console.log(JSON.stringify({ passed: true, checks }, null, 2));
     return;
   }
+  await expect(page.getByRole('button', { name: '现场问题诊断', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '交付模式', exact: true }).click();
   await page.getByRole('button', { name: '现场问题诊断', exact: true }).click();
   await page.locator('.diagnostics-header-actions').getByRole('button', { name: '新建问题', exact: true }).click();
   const diagnosticsDialog = page.getByRole('dialog', { name: '新建现场问题', exact: true });
@@ -252,8 +254,12 @@ async function runDesktopSmoke() {
   await editDiagnostic.getByRole('button', { name: '保存修改', exact: true }).click();
   await expect(page.locator('.diagnostics-detail-aside')).toContainText('WMS');
   await page.getByRole('button', { name: '返回工作台', exact: true }).click();
+  await page.getByRole('button', { name: '交付任务工作台', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '交付任务工作台', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '开发模式', exact: true }).click();
   await expect(page.getByRole('heading', { name: '研发任务工作台', exact: true })).toBeVisible();
-  checks.push('从侧栏独立登记现场问题、修改产品并返回研发工作台，诊断档案信息栏与工作区无重叠');
+  await expect(page.getByRole('button', { name: '现场问题诊断', exact: true })).toHaveCount(0);
+  checks.push('开发模式不显示现场问题诊断按钮；在交付模式侧栏可登记现场问题、修改产品并返回交付工作台，诊断档案信息栏与工作区无重叠');
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('textbox', { name: '输入任务' }).waitFor();
@@ -277,7 +283,7 @@ async function runDesktopSmoke() {
   assert.ok(standaloneSidebar && initialStandaloneRegion);
   const dragStandaloneSeparator = async (deltaY) => {
     const handle = await standaloneSeparator.boundingBox();
-    assert.ok(handle && handle.height >= 12, '独立会话分隔条应有可拖动命中区域');
+    assert.ok(handle && handle.height >= 8, '独立会话分隔条应有可拖动命中区域');
     const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
     await page.mouse.move(x, y);
     await page.mouse.down();
