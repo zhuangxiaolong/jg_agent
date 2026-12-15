@@ -24,6 +24,7 @@ import { useGitDiff } from './state/use-git-diff';
 import { usePanelLayout } from './state/use-panel-layout';
 import { useSessionActions } from './state/use-session-actions';
 import { useSessionStream } from './state/use-session-stream';
+import { resolveActiveBootstrap } from './state/work-mode-guard';
 import { TaskWorkbench } from './TaskWorkbench';
 import { Icon, Mark } from './ui';
 import { useSessionAgentTasks } from './use-session-agent-tasks';
@@ -86,7 +87,8 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     setSessionSettingsOpen, setNewSessionMenu, setMessageContextMenu,
   });
   setDataRef.current = boot.setData;
-  const { data, projectId, setProjectId, jiraLocalProjectId, setJiraLocalProjectId, sessionId, setSessionId, schedulesOpen, setSchedulesOpen, usageOpen, setUsageOpen, diagnosticsOpen, setDiagnosticsOpen, unread, updateDownloadedVersion, updateAvailableVersion, refresh } = boot;
+  const { data: rawData, projectId, setProjectId, jiraLocalProjectId, setJiraLocalProjectId, sessionId, setSessionId, schedulesOpen, setSchedulesOpen, usageOpen, setUsageOpen, diagnosticsOpen, setDiagnosticsOpen, unread, updateDownloadedVersion, updateAvailableVersion, refresh } = boot;
+  const data = resolveActiveBootstrap(rawData, mode, boot.modeSnapshots.current[mode]);
   const showSchedules = mode === 'delivery' && schedulesOpen && !sessionId;
   const showDiagnostics = mode === 'delivery' && diagnosticsOpen && Boolean(api.diagnostics);
   const showUsage = Boolean(api.usage) && usageOpen && !sessionId && !showSchedules;
@@ -135,7 +137,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     api, mode, data, setData: boot.setData, projectId, setProjectId, jiraAssociationId,
     session, sessionId, setSessionId, sessionRuntimeKind, runtimeRetired, running, busy, setBusy,
     setError, setNotice, setSessionSettingsOpen, setNewSessionMenu, setInspector, layoutRef,
-    changeLayout, refresh, updateSession: boot.updateSession, modeSwitching: boot.modeSwitching,
+    changeLayout, refresh, isCurrentMode: boot.isCurrentMode, updateSession: boot.updateSession, modeSwitching: boot.modeSwitching,
     setEvents: stream.setEvents, setStatuses: stream.setStatuses, setUnread: boot.setUnread,
     setBrowserStates, sendingSessions: stream.sendingSessions, setSendingSessions: stream.setSendingSessions,
     pendingSendCounts: stream.pendingSendCounts, runningSessions: stream.runningSessions,
@@ -217,7 +219,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   function openSettings(tab: SettingsTab = 'providers') { if (sessionId) void actions.discardEmptySession(sessionId, true); setSettingsTab(tab); setShowSettings(true); }
   async function importedShare(targetId?: string) {
     const next = await refresh();
-    if (!targetId) return;
+    if (!targetId || !boot.isCurrentMode(mode)) return;
     const imported = next.sessions.find(item => item.id === targetId);
     if (imported) { setProjectId(mode === 'delivery' ? imported.deliveryProjectId || '' : imported.projectId || ''); setSessionId(imported.id); }
   }
@@ -225,6 +227,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     const next = await refresh();
     const target = next.sessions.find(item => item.id === id);
     if (!target) throw new Error('执行会话已删除');
+    if (!boot.isCurrentMode('delivery')) return;
     boot.readSession(id); setProjectId(target.deliveryProjectId ?? ''); setSessionId(id);
   }
   async function closeBrowser() {
@@ -238,6 +241,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
       const selected = await api.selectProject();
       if (!selected) return;
       await refresh();
+      if (!boot.isCurrentMode('development')) return;
       if (keepConversation) setJiraLocalProjectId(selected.id);
       else { setUsageOpen(false); setProjectId(selected.id); setSessionId(''); }
     } catch (reason) { setError(message(reason)); }
@@ -250,8 +254,9 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     setBusy('project'); setError(''); setNotice('');
     try {
       const created = await api.createDeliveryProject(name);
-      await refresh(); setUsageOpen(false); setProjectId(created.id); setSessionId('');
+      await refresh();
       boot.modeSelections.current.delivery = { projectId: created.id, sessionId: '' };
+      if (boot.isCurrentMode('delivery')) { setUsageOpen(false); setProjectId(created.id); setSessionId(''); }
       setDeliveryProjectDialogOpen(false);
     } catch (reason) { setError(message(reason)); }
     finally { setBusy(''); }

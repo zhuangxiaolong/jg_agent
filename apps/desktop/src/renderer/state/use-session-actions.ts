@@ -35,6 +35,7 @@ export function useSessionActions(options: {
   layoutRef: React.MutableRefObject<LayoutPreferences>;
   changeLayout: (patch: Partial<LayoutPreferences>) => void;
   refresh: () => Promise<Bootstrap>;
+  isCurrentMode: (targetMode: WorkMode) => boolean;
   updateSession: (updated: Session) => void;
   modeSwitching: React.MutableRefObject<boolean>;
   setEvents: React.Dispatch<React.SetStateAction<Record<string, AgentEvent[]>>>;
@@ -61,7 +62,7 @@ export function useSessionActions(options: {
     api, mode, data, setData, projectId, setProjectId, jiraAssociationId, session, sessionId,
     setSessionId, sessionRuntimeKind, runtimeRetired, running, busy, setBusy, setError, setNotice,
     setSessionSettingsOpen, setNewSessionMenu, setInspector, layoutRef, changeLayout, refresh,
-    updateSession, modeSwitching, setEvents, setStatuses, setUnread, setBrowserStates,
+    isCurrentMode, updateSession, modeSwitching, setEvents, setStatuses, setUnread, setBrowserStates,
     sendingSessions, setSendingSessions, pendingSendCounts, runningSessions, sendingSessionIdsRef,
     runtimeKindsRef, selectedSessionRef, sessionNames, runtimeApprovals, setWorkingExpanded,
     setDiffs, setSelectedFile, setDiffExpanded, setDiffError, refreshDiff,
@@ -154,7 +155,8 @@ export function useSessionActions(options: {
       if (isSessionRunActive(id, runningSessions.current, sendingSessionIdsRef.current) || pendingSendCounts.current.has(id)) return;
       if (!allowSelected && currentSessionIdRef.current === id) return;
       await api.deleteSession(id);
-      setData(current => current ? { ...current, sessions: current.sessions.filter(item => item.id !== id) } : current);
+      const targetMode: WorkMode = target.workMode === 'delivery' ? 'delivery' : 'development';
+      setData(current => current?.mode === targetMode ? { ...current, sessions: current.sessions.filter(item => item.id !== id) } : current);
       setEvents(current => { const next = { ...current }; delete next[id]; return next; });
       setSessionDrafts(current => { const next = { ...current }; delete next[id]; return next; });
       setUnread(current => { const next = { ...current }; delete next[id]; return next; });
@@ -162,7 +164,7 @@ export function useSessionActions(options: {
       setBrowserStates(current => { const next = { ...current }; delete next[id]; return next; });
       sessionNames.current.delete(id);
       runtimeKindsRef.current.delete(id);
-      if (currentSessionIdRef.current === id) setSessionId('');
+      if (isCurrentMode(targetMode) && currentSessionIdRef.current === id) setSessionId('');
     } catch (reason) { setError(message(reason)); }
     finally { emptySessionCleanup.current.delete(id); }
   }
@@ -224,7 +226,7 @@ export function useSessionActions(options: {
     try {
       await refresh();
       updateSession(updated);
-      if (successNotice) setNotice(successNotice);
+      if (successNotice && isCurrentMode(mode)) setNotice(successNotice);
     } catch (reason) {
       setError(`会话设置已保存，但界面刷新失败：${message(reason)}`);
     } finally { setBusy(''); }
@@ -293,7 +295,9 @@ export function useSessionActions(options: {
     try {
       const targetBaseBranch = targetProjectId ? await resolveBaseBranch(targetProjectId) : undefined;
       const updated = await api.bindSessionProject(session.id, targetProjectId, targetBaseBranch);
-      await refresh(); setProjectId(updated.projectId || ''); setSessionId(updated.id); setSessionSettingsOpen(false);
+      await refresh();
+      if (!isCurrentMode(mode)) return;
+      setProjectId(updated.projectId || ''); setSessionId(updated.id); setSessionSettingsOpen(false);
       try {
         const nextDiffs = updated.projectId ? await api.getDiff(updated.id) : [];
         setDiffs(nextDiffs); setSelectedFile(''); setDiffExpanded(false); setDiffError('');
@@ -310,7 +314,9 @@ export function useSessionActions(options: {
     setBusy('bind-project'); setError(''); setNotice('');
     try {
       const updated = await api.bindSessionDeliveryProject(session.id, deliveryProjectId);
-      await refresh(); setProjectId(updated.deliveryProjectId || ''); setSessionId(updated.id);
+      await refresh();
+      if (!isCurrentMode('delivery')) return;
+      setProjectId(updated.deliveryProjectId || ''); setSessionId(updated.id);
       const name = data?.deliveryProjects?.find(item => item.id === deliveryProjectId)?.name;
       setNotice(deliveryProjectId ? `会话已归入交付项目「${name || '项目'}」。` : '会话已移出交付项目。');
     } catch (reason) { setError(message(reason)); }
@@ -390,7 +396,9 @@ export function useSessionActions(options: {
         ? { workMode: mode, ...(selectedProjectId ? { deliveryProjectId: selectedProjectId } : {}), runtimeKind: activeRuntime(matchedRuntime ?? data?.sessions.filter(s => s.workMode === 'delivery').slice(-1)[0]?.runtimeKind) }
         : { workMode: mode, ...(selectedProjectId ? { projectId: selectedProjectId, baseBranch: await resolveBaseBranch(selectedProjectId) } : {}), runtimeKind: activeRuntime(matchedRuntime ?? session?.runtimeKind ?? data?.settings.runtimeKind ?? 'codex') };
       const created = await api.createSession(input);
-      await refresh(); setProjectId(created.projectId || created.deliveryProjectId || ''); setSessionId(created.id);
+      await refresh();
+      if (!isCurrentMode(mode)) return;
+      setProjectId(created.projectId || created.deliveryProjectId || ''); setSessionId(created.id);
     } catch (reason) { setError(message(reason)); }
     finally { setBusy(''); }
   }
@@ -416,7 +424,9 @@ export function useSessionActions(options: {
     setBusy('jira-session'); setError(''); setNotice('');
     try {
       const created = await api.createSession({ workMode: 'development', projectId: jiraAssociationId, jiraIssueKey: key, jiraProjectKey, baseBranch: await resolveBaseBranch(jiraAssociationId), runtimeKind: activeRuntime(session?.runtimeKind) });
-      await refresh(); setProjectId(created.projectId || ''); setSessionId(created.id);
+      await refresh();
+      if (!isCurrentMode('development')) return created;
+      setProjectId(created.projectId || ''); setSessionId(created.id);
       if (created.jiraIssue) {
         setSessionDrafts(current => ({ ...current, [created.id]: { prompt: jiraTaskPrompt(created.jiraIssue!), attachments: [] } }));
         const unavailable = created.jiraIssue.attachments.filter(item => item.imageWarning).length;
@@ -512,10 +522,13 @@ export function useSessionActions(options: {
         target = await api.configureSession(created.id, { runtimeKind: activeRuntime(sessionRuntimeKind), ...(session?.providerId ? { providerId: session.providerId } : {}), ...(session?.model ? { model: session.model } : {}), ...(session?.system ? { system: session.system } : {}), ...(session?.reasoningEffort ? { reasoningEffort: session.reasoningEffort } : {}) });
       } catch (reason) { await api.deleteSession(created.id).catch(() => undefined); throw reason; }
       runtimeKindsRef.current.set(target.id, target.runtimeKind ?? 'codex');
-      await refresh(); setProjectId(target.projectId ?? ''); setSessionId(target.id); setInspector('iteration');
-      if (!layoutRef.current.rightVisible) changeLayout({ rightVisible: true });
+      await refresh();
+      if (isCurrentMode(mode)) {
+        setProjectId(target.projectId ?? ''); setSessionId(target.id); setInspector('iteration');
+        if (!layoutRef.current.rightVisible) changeLayout({ rightVisible: true });
+      }
       await sendGovernancePrompt(target.id, input.prompt);
-      setNotice('已在新会话启动平台级任务恢复。');
+      if (isCurrentMode(mode)) setNotice('已在新会话启动平台级任务恢复。');
     } finally { setBusy(''); }
   }
 

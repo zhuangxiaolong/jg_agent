@@ -90,12 +90,12 @@ export function useSessionStream(options: {
       if (alive) runtimeChecked(health.kind, health);
     });
     const cached = modeSnapshots.current[mode];
-    if (cached) {
+    if (cached && cached.mode === mode) {
       bootstrapping = false;
       applyModeSnapshot(cached, mode);
     }
     loadModeSnapshot(mode).then(snapshot => {
-      if (!alive) return;
+      if (!alive || snapshot.mode !== mode) return;
       const next = mergeRuntimeSnapshot(snapshot, healthVersion);
       for (const id of next.activeSessionIds ?? []) {
         if (!observedRunStatuses.has(id)) runningSessions.current.add(id);
@@ -161,8 +161,11 @@ export function useSessionStream(options: {
         if (wasRunning && event.text === 'completed') {
           if (mode === 'development') void refreshDiffRef.current(event.sessionId);
           setUnread(current => ({ ...current, [event.sessionId]: event.id }));
-          setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === event.sessionId ? { ...item, status: 'completed', unreadCompletionId: event.id } : item) } : current);
-          void api.getSettings(mode).then(settings => setData(current => current ? { ...current, settings } : current)).catch(() => {});
+          setData(current => current?.mode === mode ? { ...current, sessions: current.sessions.map(item => item.id === event.sessionId ? { ...item, status: 'completed', unreadCompletionId: event.id } : item) } : current);
+          void api.getSettings(mode).then(settings => {
+            if (!alive) return;
+            setData(current => current?.mode === mode ? { ...current, settings } : current);
+          }).catch(() => {});
           const name = sessionNames.current.get(event.sessionId) || '当前会话';
           setNotice(`会话「${name}」已完成。`);
           void api.notifyCompletion(name.length > 120 ? `${name.slice(0, 119)}…` : name).catch(() => {});
@@ -175,7 +178,7 @@ export function useSessionStream(options: {
 
     const offTitle = api.onSessionTitleChanged(updated => {
       if (!alive || !visibleSessionIds.current.has(updated.id)) return;
-      setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === updated.id ? { ...item, title: updated.title, titleSource: updated.titleSource } : item) } : current);
+      setData(current => current?.mode === mode ? { ...current, sessions: current.sessions.map(item => item.id === updated.id ? { ...item, title: updated.title, titleSource: updated.titleSource } : item) } : current);
     });
     const offScheduledSession = api.onScheduledDeliverySession?.(created => {
       if (!alive || mode !== 'delivery') return;
@@ -185,7 +188,7 @@ export function useSessionStream(options: {
     });
     const offReadAccess = api.onSessionReadAccessChanged?.(updated => {
       if (!alive || !visibleSessionIds.current.has(updated.id)) return;
-      setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === updated.id ? { ...item, readAccess: updated.readAccess } : item) } : current);
+      setData(current => current?.mode === mode ? { ...current, sessions: current.sessions.map(item => item.id === updated.id ? { ...item, readAccess: updated.readAccess } : item) } : current);
     });
     const offUpdate = api.onUpdateStatus(status => {
       if (!alive) return;

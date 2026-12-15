@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Bootstrap, DesktopApi, LayoutPreferences, RuntimeHealth, RuntimeKind, Session, SettingsSnapshot, WorkMode } from '../../../../../packages/domain/src';
 import type { InspectorTab } from '../components/RightInspectorDock';
 import { message } from '../utils/session-format';
+import { canApplyModeData, mergeModeSettingsSnapshot, sanitizeModeSnapshot, updateModeScopedSession } from './work-mode-guard';
 
 export interface ModeSelection { projectId: string; sessionId: string }
 
@@ -22,6 +23,8 @@ export function useBootstrap(options: {
   } = options;
 
   const [data, setData] = useState<Bootstrap | null>(null);
+  const activeModeRef = useRef<WorkMode>(mode);
+  activeModeRef.current = mode;
   const modeSnapshots = useRef<Partial<Record<WorkMode, Bootstrap>>>({});
   const modeBootstrapRequests = useRef<Partial<Record<WorkMode, Promise<Bootstrap>>>>({});
   const modeSelections = useRef<Partial<Record<WorkMode, ModeSelection>>>({});
@@ -62,11 +65,15 @@ export function useBootstrap(options: {
     return { ...next, runtimes, runtime: runtimes[kind] ?? next.runtime };
   }, []);
 
+  const isCurrentMode = useCallback((targetMode: WorkMode) => activeModeRef.current === targetMode, []);
+
   const loadModeSnapshot = useCallback((targetMode: WorkMode): Promise<Bootstrap> => {
     const active = modeBootstrapRequests.current[targetMode];
     if (active) return active;
     const request = api.bootstrap(targetMode).then(snapshot => {
-      const next = mergeRuntimeSnapshot(snapshot, runtimeHealthUpdates.current.version);
+      const merged = mergeRuntimeSnapshot(snapshot, runtimeHealthUpdates.current.version);
+      const next = sanitizeModeSnapshot(merged, targetMode);
+      if (!next) throw new Error(`工作模式快照不匹配：期望 ${targetMode}，实际 ${merged.mode}`);
       modeSnapshots.current[targetMode] = next;
       return next;
     }).finally(() => {
@@ -77,13 +84,16 @@ export function useBootstrap(options: {
   }, [api, mergeRuntimeSnapshot]);
 
   const applyModeSnapshot = useCallback((next: Bootstrap, targetMode: WorkMode) => {
-    visibleSessionIds.current = new Set(next.sessions.map(item => item.id));
-    setData(next);
-    setUnread(Object.fromEntries(next.sessions.filter(item => item.unreadCompletionId).map(item => [item.id, item.unreadCompletionId!])));
-    resetLayout(next.layout);
+    if (!canApplyModeData(activeModeRef.current, targetMode, next)) return;
+    const sanitized = sanitizeModeSnapshot(next, targetMode);
+    if (!sanitized) return;
+    visibleSessionIds.current = new Set(sanitized.sessions.map(item => item.id));
+    setData(sanitized);
+    setUnread(Object.fromEntries(sanitized.sessions.filter(item => item.unreadCompletionId).map(item => [item.id, item.unreadCompletionId!])));
+    resetLayout(sanitized.layout);
     const remembered = modeSelections.current[targetMode];
-    const rememberedSession = next.sessions.find(item => item.id === remembered?.sessionId);
-    const projects = targetMode === 'delivery' ? next.deliveryProjects ?? [] : next.projects;
+    const rememberedSession = sanitized.sessions.find(item => item.id === remembered?.sessionId);
+    const projects = targetMode === 'delivery' ? sanitized.deliveryProjects ?? [] : sanitized.projects;
     const rememberedProject = projects.some(item => item.id === remembered?.projectId) ? remembered?.projectId : undefined;
     setProjectId(rememberedProject ?? (rememberedSession ? targetMode === 'delivery' ? rememberedSession.deliveryProjectId || '' : rememberedSession.projectId || '' : projects[0]?.id || ''));
     setSessionId(rememberedSession?.id ?? '');
@@ -91,7 +101,8 @@ export function useBootstrap(options: {
 
   const refresh = useCallback(async () => {
     const next = await loadModeSnapshot(mode);
-    setData(next);
+    // 仅在仍处于发起刷新时的工作模式时才更新当前视图，避免后台任务完成后把另一模式的数据串写到当前界面。
+    if (canApplyModeData(activeModeRef.current, mode, next)) setData(next);
     return next;
   }, [loadModeSnapshot, mode]);
 
@@ -103,16 +114,18 @@ export function useBootstrap(options: {
   const settingsChanged = useCallback((settings: SettingsSnapshot) => {
     const sequence = ++settingsRefreshSequence.current;
     const healthVersion = runtimeHealthUpdates.current.version;
-    setData(current => current ? { ...current, settings } : current);
+    setData(current => current && current.mode === mode && activeModeRef.current === mode ? { ...current, settings } : current);
     void api.bootstrap(mode).then(snapshot => {
       if (sequence !== settingsRefreshSequence.current) return;
-      const next = mergeRuntimeSnapshot(snapshot, healthVersion);
-      setData(current => current ? { ...current, settings: next.settings, projects: next.projects, deliveryProjects: next.deliveryProjects, sessions: next.sessions, provider: next.provider, runtime: next.runtime, runtimes: next.runtimes } : current);
-    }).catch(reason => setError(message(reason)));
+      const next = sanitizeModeSnapshot(mergeRuntimeSnapshot(snapshot, healthVersion), mode);
+      if (!next) return;
+      modeSnapshots.current[mode] = next;
+      setData(current => mergeModeSettingsSnapshot(current, next, mode, activeModeRef.current));
+    }).catch(reason => { if (activeModeRef.current === mode) setError(message(reason)); });
   }, [api, mergeRuntimeSnapshot, mode, setError]);
 
   const updateSession = useCallback((updated: Session) => {
-    setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === updated.id ? updated : item) } : current);
+    setData(current => updateModeScopedSession(current, updated, activeModeRef.current));
   }, []);
 
   const readSession = useCallback((id: string) => {
@@ -124,33 +137,34 @@ export function useBootstrap(options: {
   }, [api, setError, unread]);
 
   const toggleProject = useCallback(async (id: string) => {
-    const item = data?.projects.find(candidate => candidate.id === id);
+    const item = data?.mode === 'development' ? data.projects.find(candidate => candidate.id === id) : undefined;
     if (!item) return;
     const collapsed = item.collapsed === false;
-    setData(current => current ? { ...current, projects: current.projects.map(candidate => candidate.id === id ? { ...candidate, collapsed } : candidate) } : current);
+    setData(current => current?.mode === 'development' ? { ...current, projects: current.projects.map(candidate => candidate.id === id ? { ...candidate, collapsed } : candidate) } : current);
     try { await api.setProjectCollapsed(id, collapsed); }
-    catch (reason) { await refresh(); setError(message(reason)); }
-  }, [api, data?.projects, refresh, setError]);
+    catch (reason) { await refresh(); if (activeModeRef.current === 'development') setError(message(reason)); }
+  }, [api, data, refresh, setError]);
 
   const toggleDeliveryProject = useCallback(async (id: string) => {
-    const item = data?.deliveryProjects?.find(candidate => candidate.id === id);
+    const item = data?.mode === 'delivery' ? data.deliveryProjects?.find(candidate => candidate.id === id) : undefined;
     if (!item) return;
     const collapsed = item.collapsed === false;
-    setData(current => current ? { ...current, deliveryProjects: current.deliveryProjects?.map(candidate => candidate.id === id ? { ...candidate, collapsed } : candidate) } : current);
+    setData(current => current?.mode === 'delivery' ? { ...current, deliveryProjects: current.deliveryProjects?.map(candidate => candidate.id === id ? { ...candidate, collapsed } : candidate) } : current);
     try { await api.setDeliveryProjectCollapsed(id, collapsed); }
-    catch (reason) { await refresh(); setError(message(reason)); }
-  }, [api, data?.deliveryProjects, refresh, setError]);
+    catch (reason) { await refresh(); if (activeModeRef.current === 'delivery') setError(message(reason)); }
+  }, [api, data, refresh, setError]);
 
   const switchWorkMode = useCallback(async (next: WorkMode) => {
     if (next === mode || modeSwitching.current) return;
     const sequence = ++modeSwitchSequence.current;
     modeSwitching.current = true;
-    if (data) modeSnapshots.current[mode] = data;
+    if (data && data.mode === mode) modeSnapshots.current[mode] = data;
     modeSelections.current[mode] = { projectId, sessionId };
     setSessionSettingsOpen(false);
     setNewSessionMenu(null);
     setError('');
-    const target = modeSnapshots.current[next];
+    const cachedTarget = modeSnapshots.current[next];
+    const target = cachedTarget?.mode === next ? cachedTarget : undefined;
     try {
       const snapshot = target ?? await loadModeSnapshot(next);
       if (sequence !== modeSwitchSequence.current) return;
@@ -158,6 +172,7 @@ export function useBootstrap(options: {
       const transitionMs = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 150;
       if (transitionMs) await new Promise(resolve => window.setTimeout(resolve, transitionMs));
       if (sequence !== modeSwitchSequence.current) return;
+      activeModeRef.current = next;
       applyModeSnapshot(snapshot, next);
       setSchedulesOpen(false);
       setDiagnosticsOpen(false);
@@ -171,6 +186,7 @@ export function useBootstrap(options: {
       }
     } catch (reason) {
       if (sequence !== modeSwitchSequence.current) return;
+      activeModeRef.current = mode;
       modeSwitching.current = false;
       setModeTransitioning(false);
       setError(message(reason));
@@ -178,8 +194,8 @@ export function useBootstrap(options: {
   }, [applyModeSnapshot, data, loadModeSnapshot, mode, onModeChange, projectId, sessionId, setError, setInspector, setNewSessionMenu, setSessionSettingsOpen]);
 
   useEffect(() => {
-    visibleSessionIds.current = new Set(data?.sessions.map(item => item.id) ?? []);
-  }, [data?.sessions]);
+    visibleSessionIds.current = new Set(data?.mode === mode ? data.sessions.map(item => item.id) : []);
+  }, [data, mode]);
 
   useEffect(() => {
     if (data?.mode === mode) {
@@ -208,7 +224,7 @@ export function useBootstrap(options: {
     sessionId, setSessionId, schedulesOpen, setSchedulesOpen, usageOpen, setUsageOpen, diagnosticsOpen, setDiagnosticsOpen,
     unread, setUnread, updateDownloadedVersion, setUpdateDownloadedVersion,
     updateAvailableVersion, setUpdateAvailableVersion,
-    mergeRuntimeSnapshot, loadModeSnapshot, applyModeSnapshot, refresh, runtimeChecked,
+    mergeRuntimeSnapshot, loadModeSnapshot, applyModeSnapshot, isCurrentMode, refresh, runtimeChecked,
     settingsChanged, updateSession, readSession, toggleProject, toggleDeliveryProject, switchWorkMode,
   };
 }
