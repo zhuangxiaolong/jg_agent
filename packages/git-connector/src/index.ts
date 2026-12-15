@@ -544,6 +544,7 @@ export class GitConnector {
     if (outgoing.some(hash => !commits.includes(hash))) throw new Error('待推送提交包含其他会话或外部提交，已停止推送；请先核对项目提交历史');
     try { await this.run(workspace, [...await this.mutationOverrides(workspace), ...transport, 'push', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', url, `${head}:${branch}`]); }
     catch (error) { if (/^https?:/i.test(url)) throw httpTransportError('推送', error); throw error; }
+    await this.updateRemoteTrackingRef(workspace, remote, current.branch, head, 'update by push');
   }
 
   private async changedFile(workspacePath: string, file: string, allowProjectRoot = false): Promise<{ workspace: string; path: string; tracked: boolean; inHead: boolean }> {
@@ -696,12 +697,15 @@ export class GitConnector {
     await this.projectRepository(project);
     const latest = await this.repositoryState(current.path);
     if (latest.dirty || latest.branch !== state.branch || latest.commits[0]?.hash !== state.commits[0]?.hash) throw new Error('推送检查期间项目分支或 HEAD 已变化，请确认后重试');
+    const branch = `refs/heads/${state.branch}`;
+    const head = (await this.run(current.path, ['rev-parse', '--verify', `${branch}^{commit}`])).text.trim();
     try {
-      await this.run(current.path, [...overrides, ...transport, 'push', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', url, `refs/heads/${state.branch}:refs/heads/${state.branch}`]);
+      await this.run(current.path, [...overrides, ...transport, 'push', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', url, `${head}:${branch}`]);
     } catch (error) {
       if (/^https?:/i.test(url)) throw httpTransportError('推送', error);
       throw error;
     }
+    await this.updateRemoteTrackingRef(current.path, remote, state.branch, head, 'update by push');
   }
 
   async pullProject(project: Project, remote: string): Promise<void> {
@@ -979,6 +983,11 @@ export class GitConnector {
     return { url, transport: ['-c', 'core.sshCommand=ssh', '-c', 'core.askPass=', ...credentials, '-c', 'protocol.allow=never', '-c', 'protocol.http.allow=always', '-c', 'protocol.https.allow=always', '-c', 'protocol.ssh.allow=always', '-c', `protocol.file.allow=${local ? 'always' : 'never'}`] };
   }
 
+  private async updateRemoteTrackingRef(workspace: string, remote: string, branchName: string, targetCommit: string, reason: string): Promise<void> {
+    if (!branchName || branchName === '(detached)' || !/^[a-f0-9]{40,64}$/.test(targetCommit)) return;
+    await this.run(workspace, ['update-ref', '--create-reflog', '-m', reason, `refs/remotes/${remote}/${branchName}`, targetCommit]);
+  }
+
   async push(workspacePath: string, remote: string, allowProjectRoot = false): Promise<void> {
     const workspace = await this.workspace(workspacePath, allowProjectRoot);
     const current = await this.state(workspace, allowProjectRoot);
@@ -986,12 +995,15 @@ export class GitConnector {
     const { url, transport } = await this.remoteTarget(workspace, remote, current.remotes, '推送');
     const overrides = await this.mutationOverrides(workspace);
     await this.workspace(workspace, allowProjectRoot);
+    const branch = `refs/heads/${current.branch}`;
+    const head = (await this.run(workspace, ['rev-parse', '--verify', `${branch}^{commit}`])).text.trim();
     try {
-      await this.run(workspace, [...overrides, ...transport, 'push', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', url, `refs/heads/${current.branch}:refs/heads/${current.branch}`]);
+      await this.run(workspace, [...overrides, ...transport, 'push', '--no-verify', '--no-follow-tags', '--recurse-submodules=no', url, `${head}:${branch}`]);
     } catch (error) {
       if (/^https?:/i.test(url)) throw httpTransportError('推送', error);
       throw error;
     }
+    await this.updateRemoteTrackingRef(workspace, remote, current.branch, head, 'update by push');
   }
 
   async pull(workspacePath: string, remote: string, allowProjectRoot = false): Promise<void> {
@@ -1021,9 +1033,15 @@ export class GitConnector {
       // 显式 URL 与独立临时 ref 避免应用仓库自定义 fetch refspec 或改动其他分支。
       await network(['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance', '--refmap=', url, `${branch}:${temporary}`]);
       const target = (await this.run(workspace, ['rev-parse', '--verify', `${temporary}^{commit}`])).text.trim();
-      if (target === oldHead) return;
+      if (target === oldHead) {
+        await this.updateRemoteTrackingRef(workspace, remote, current.branch, target, 'update by fetch');
+        return;
+      }
       if ((await this.run(workspace, ['merge-base', '--is-ancestor', oldHead, target], { allowMissing: true })).code !== 0) {
-        if ((await this.run(workspace, ['merge-base', '--is-ancestor', target, oldHead], { allowMissing: true })).code === 0) return;
+        if ((await this.run(workspace, ['merge-base', '--is-ancestor', target, oldHead], { allowMissing: true })).code === 0) {
+          await this.updateRemoteTrackingRef(workspace, remote, current.branch, target, 'update by fetch');
+          return;
+        }
         throw new Error('远程同名分支与本地已分叉，无法仅快进拉取；请人工处理，未合并或覆盖本地提交');
       }
       const changed = (await this.run(workspace, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', oldHead, target, '--'])).text.split('\0').filter(Boolean);
@@ -1048,6 +1066,7 @@ export class GitConnector {
       } catch {
         throw new Error('无法完成快进拉取，请检查本地未提交或被忽略文件、工作区锁与目录权限；请人工确认后重试');
       }
+      await this.updateRemoteTrackingRef(workspace, remote, current.branch, target, 'update by fetch');
     } finally {
       await this.run(workspace, ['update-ref', '-d', temporary]);
     }

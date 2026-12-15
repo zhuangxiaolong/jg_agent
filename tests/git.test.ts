@@ -276,6 +276,7 @@ test('真实本地 Bare 推送同名 agent 分支，拒绝主分支、脏工作�
     const hash = await connector.commit(workspace.path, { message: '验证同名分支推送' });
     await connector.push(workspace.path, 'origin');
     assert.equal((await git(remote, ['rev-parse', 'refs/heads/agent/push-test'])).stdout.trim(), hash);
+    assert.equal((await git(workspace.path, ['rev-parse', 'refs/remotes/origin/agent/push-test'])).stdout.trim(), hash);
     await assert.rejects(git(remote, ['rev-parse', '--verify', 'refs/heads/main']));
     await assert.rejects(connector.push(repo, 'origin'), /仅允许/);
     await assert.rejects(connector.push(workspace.path, '--all'), /名称/);
@@ -535,6 +536,8 @@ test('项目推送只更新实际当前同名分支，拒绝脏目录、分离 H
     const head = (await git(source, ['rev-parse', 'HEAD'])).stdout.trim();
     await connector.pushProject(project, 'origin');
     assert.equal((await git(remote, ['rev-parse', 'refs/heads/main'])).stdout.trim(), head);
+    assert.equal((await git(source, ['rev-parse', 'refs/remotes/origin/main'])).stdout.trim(), head);
+    assert.equal((await git(source, ['rev-list', '--count', 'refs/remotes/origin/main..HEAD'])).stdout.trim(), '0');
     assert.equal((await git(remote, ['rev-parse', `refs/heads/${workspace.branch}`])).stdout.trim(), mainHash);
     assert.equal((await git(workspace.path, ['rev-parse', 'HEAD'])).stdout.trim(), mainHash);
     await git(source, ['checkout', '--detach']);

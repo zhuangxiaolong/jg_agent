@@ -213,6 +213,7 @@ test('提交并推送时可首次创建远程同名分支', async () => {
     const hash = await f.service.commit(session, await f.service.prepare(session), { message: '首次提交并推送' });
     await f.service.push(session, 'origin');
     assert.equal(await git(remote, ['rev-parse', 'refs/heads/main']), hash);
+    assert.equal(await git(f.repo, ['rev-parse', 'refs/remotes/origin/main']), hash);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 
@@ -280,6 +281,8 @@ test('本会话提交可以单独推送到本地远程，项目无关脏文件�
     const hash = await f.service.commit(a, await f.service.prepare(a), { message: '会话独立提交' });
     await f.service.push(a, 'origin');
     assert.equal(await git(remote, ['rev-parse', 'main']), hash);
+    assert.equal(await git(f.repo, ['rev-parse', 'refs/remotes/origin/main']), hash);
+    assert.equal(await git(f.repo, ['rev-list', '--count', 'refs/remotes/origin/main..HEAD']), '0');
     assert.equal(await git(remote, ['ls-tree', '--name-only', 'main', '--', '原有.txt']), '');
     assert.equal(await readFile(path.join(f.repo, '原有.txt'), 'utf8'), '不可推送');
   } finally { await rm(f.root, { recursive: true, force: true }); }
