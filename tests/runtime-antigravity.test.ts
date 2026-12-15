@@ -9,7 +9,7 @@ import { isRetiredRuntime, resolveModelRuntime, runtimeForModel } from '../packa
 import { createRuntimeManager } from '../packages/agent-runtime/src/manager';
 import { automaticAgentTaskAvailability, runtimeCapabilityMatrix } from '../packages/agent-orchestrator/src/runtime-capabilities';
 import { LocalStore } from '../packages/storage/src';
-import { AntigravityRuntimeAdapter } from '../packages/agent-runtime/src/antigravity-adapter';
+import { ANTIGRAVITY_CAPABILITIES_VERSION, AntigravityRuntimeAdapter } from '../packages/agent-runtime/src/antigravity-adapter';
 import { browserActionSchema } from '../packages/agent-runtime/src/browser-tool';
 import { antigravityCliArguments, antigravityCliEnvironment, configureAntigravityCliHome, withAntigravityCliRelayRetries } from '../packages/agent-runtime/src/antigravity-cli-adapter';
 import { ANTIGRAVITY_PREWARM_DEFAULTS, AntigravityPrewarmPool, resolveAntigravityPrewarmPolicy } from '../apps/desktop/src/main/antigravity-prewarm';
@@ -375,4 +375,8 @@ test('AntigravityPrewarmPool 预热时透传并规范化中转站 baseUrl 以预
   await pool.warm();
   assert.deepEqual(receivedBaseUrls, ['https://relay.example.com']);
   await pool.close();
+});
+
+test('AntigravityRuntimeAdapter 能力版本升级至 4 以避免旧会话复用误报未挂载项目', () => {
+  assert.equal(ANTIGRAVITY_CAPABILITIES_VERSION, 4);
 });

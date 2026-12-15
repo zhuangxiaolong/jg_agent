@@ -1265,7 +1265,7 @@ export class SessionTurnService {
       agent = await this.getRuntime(ticket, turnSession, parsed.prompt);
       if (routeResolution.routed) this.deps.emit(session.id, 'tool', routeResolution.reason);
       runs.assertCurrent(ticket);
-      const capabilitiesVersion = sessionRuntimeCapabilitiesVersion(session.runtimeKind);
+      const capabilitiesVersion = sessionRuntimeCapabilitiesVersion(turnSession.runtimeKind);
       if (!session.runtimeThreadId || (session.runtimeCapabilitiesVersion ?? 0) < capabilitiesVersion) {
         session.runtimeThreadId = await agent.startSession(session.workspacePath);
         session.runtimeNativeSessionId = undefined;

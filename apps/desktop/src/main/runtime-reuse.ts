@@ -48,7 +48,7 @@ export async function codexRuntimeReuseKey(options: RuntimeOptions, cwd: string,
   return createHmac('sha256', processFingerprintKey).update(JSON.stringify({ ...identity, readAccess: stableValue(readAccess) })).digest('hex');
 }
 
-export async function antigravityRuntimeReuseKey(options: Pick<AntigravityOptions, 'executable' | 'sidecar' | 'home' | 'baseUrl' | 'model' | 'apiKey' | 'reasoningEffort' | 'runtimeAccess' | 'delegationMode' | 'beforeWrite' | 'browser' | 'authorizedDirectories' | 'toolGateway' | 'modelRequestGateway' | 'platformToolProvider'>, cwd: string, readAccess: unknown): Promise<string> {
+export async function antigravityRuntimeReuseKey(options: Pick<AntigravityOptions, 'executable' | 'sidecar' | 'home' | 'baseUrl' | 'model' | 'apiKey' | 'reasoningEffort' | 'runtimeAccess' | 'delegationMode' | 'projectName' | 'includeProjectTools' | 'dictionaries' | 'beforeWrite' | 'browser' | 'authorizedDirectories' | 'toolGateway' | 'modelRequestGateway' | 'platformToolProvider'>, cwd: string, readAccess: unknown): Promise<string> {
   const [execInfo, sidecarInfo] = await Promise.all([lstat(options.executable), lstat(options.sidecar)]);
   if (!execInfo.isFile() || execInfo.isSymbolicLink()) throw new Error('Antigravity Python 入口必须是普通文件');
   if (!sidecarInfo.isFile() || sidecarInfo.isSymbolicLink()) throw new Error('Antigravity Sidecar 入口必须是普通文件');
@@ -60,6 +60,9 @@ export async function antigravityRuntimeReuseKey(options: Pick<AntigravityOption
     sidecarIdentity: { path: normalizedPath(options.sidecar), dev: sidecarInfo.dev, ino: sidecarInfo.ino, size: sidecarInfo.size, mtimeMs: sidecarInfo.mtimeMs, ctimeMs: sidecarInfo.ctimeMs },
     home: normalizedPath(options.home),
     cwd: normalizedPath(cwd),
+    projectName: options.projectName ?? null,
+    includeProjectTools: options.includeProjectTools !== false,
+    dictionaries: (options.dictionaries ?? []).map(item => ({ id: item.id, digest: item.digest })),
     baseUrl: options.baseUrl,
     model: options.model,
     apiKey: options.apiKey ?? null,

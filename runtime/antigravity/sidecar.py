@@ -43,12 +43,18 @@ SUBAGENT_READONLY_TOOLS = {
 }
 
 
-def build_default_subagents(definitions):
+def build_default_subagents(definitions, project_name=None):
     """构造精工专业只读子 Agent，复用主会话已注册的只读项目/字典/文档工具。"""
     readonly_tools = [d["name"] for d in definitions if d.get("name") in SUBAGENT_READONLY_TOOLS]
+    mount_note = (
+        f"当前会话已真实挂载项目代码仓「{project_name}」，SDK 私有目录仅用于隔离。"
+        "严禁在未调用 search_project_files 或 list_project_files 前声称未挂载代码仓或工作区为空。"
+        if project_name else ""
+    )
     common_rule = (
+        f"{mount_note}"
         "你只负责只读分析与取证，不得修改工作区文件或执行写操作。"
-        "请调用已提供的项目文件/字典工具读取真实代码与配置，结论必须附带相对路径、关键符号或行号证据。"
+        "请调用已提供的项目文件/字典工具（search_project_files、list_project_files、read_project_file、search_dictionary、read_dictionary）读取真实代码与配置，结论必须附带相对路径、关键符号或行号证据。"
     )
     specs = [
         (
@@ -194,6 +200,7 @@ def _session_signature(request):
     return (
         request.get("home"),
         request.get("cwd"),
+        request.get("projectName"),
         request.get("model"),
         request.get("baseUrl"),
         request.get("apiKey"),
@@ -343,7 +350,7 @@ class PersistentSession:
         enable_subagents = bool(request.get("enableSubagents"))
         persistent = bool(request.get("persistent"))
         enabled_builtin_tools = [types.BuiltinTools.INVOKE_SUBAGENT] if enable_subagents else []
-        subagents = build_default_subagents(definitions) if enable_subagents else []
+        subagents = build_default_subagents(definitions, project_name=request.get("projectName")) if enable_subagents else []
         allowed_policies = [*(policy.allow(definition["name"]) for definition in definitions)]
         if enable_subagents:
             allowed_policies.append(policy.allow("invoke_subagent"))

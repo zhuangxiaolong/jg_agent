@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { RuntimeOptions } from '../packages/agent-runtime/src';
-import { codexRuntimeReuseKey } from '../apps/desktop/src/main/runtime-reuse';
+import { antigravityRuntimeReuseKey, codexRuntimeReuseKey } from '../apps/desktop/src/main/runtime-reuse';
 
 test('Codex 复用摘要核对所有静态配置和权限，只允许同能力的新轮回调替换', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'jinggong-codex-reuse-'));
@@ -27,5 +27,21 @@ test('Codex 复用摘要核对所有静态配置和权限，只允许同能力�
     assert.notEqual(await codexRuntimeReuseKey(options, cwd, { mode: 'restricted', directories: [] }), key);
     await writeFile(executable, '组件内容更新');
     assert.notEqual(await codexRuntimeReuseKey(options, cwd, readAccess), key);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Antigravity 复用摘要区分项目名、项目工具开关与数据字典变化', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jinggong-antigravity-reuse-'));
+  try {
+    const executable = path.join(root, 'python.exe'); await writeFile(executable, 'py');
+    const sidecar = path.join(root, 'sidecar.py'); await writeFile(sidecar, 'sidecar');
+    const cwd = path.join(root, 'workspace');
+    const readAccess = { mode: 'full', directories: [] };
+    const base = { executable, sidecar, home: path.join(root, 'home'), baseUrl: 'https://relay.invalid', model: 'gemini-4-neon', apiKey: 'synthetic-key', projectName: 'proj-a', includeProjectTools: true };
+    const key = await antigravityRuntimeReuseKey(base, cwd, readAccess);
+    assert.notEqual(await antigravityRuntimeReuseKey({ ...base, projectName: 'jz.ims_云之彩-devs' }, cwd, readAccess), key);
+    assert.notEqual(await antigravityRuntimeReuseKey({ ...base, includeProjectTools: false }, cwd, readAccess), key);
+    assert.notEqual(await antigravityRuntimeReuseKey({ ...base, beforeWrite: async () => undefined }, cwd, readAccess), key);
+    assert.notEqual(await antigravityRuntimeReuseKey({ ...base, dictionaries: [{ id: 'd1', name: '字典', content: 'x', digest: 'abc', kind: 'dictionary', system: 'MES5', enabled: true, createdAt: '2026-12-15T00:00:00Z' }] }, cwd, readAccess), key);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
