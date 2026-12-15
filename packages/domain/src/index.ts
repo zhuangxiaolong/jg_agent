@@ -567,6 +567,7 @@ export interface DesktopApi {
   searchJiraAssignees(key: string, query: string, projectKey?: string): Promise<JiraAssignee[]>;
   selectJiraTestImages(): Promise<JiraTestImage[]>;
   addJiraAttachments(files: File[]): Promise<JiraTestImage[]>;
+  addJiraSessionMarkdown(key: string, sessionId: string): Promise<JiraTestImage[]>;
   transitionJira(input: JiraFlowInput): Promise<{ message: string; issue?: JiraIssue }>;
   getJiraImage(issueKey: string, attachmentId: string, sessionId?: string): Promise<string>;
   importDocument(input: { kind: ManagedDocument['kind']; system: ProductSystem }): Promise<ManagedDocument | null>;

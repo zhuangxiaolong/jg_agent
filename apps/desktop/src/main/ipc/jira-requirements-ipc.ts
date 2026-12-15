@@ -112,6 +112,12 @@ export function registerJiraRequirementsIpc(ctx: MainIpcContext): void {
     return selected.canceled ? [] : jiraTestImages.add(selected.filePaths);
   });
   handle('jira:add-attachments', (value: unknown) => jiraTestImages.add(jiraAttachmentSourcesSchema.parse(value)));
+  handle('jira:session-markdown', async (keyValue: unknown, sessionValue: unknown, projectValue?: unknown) => {
+    const key = allowedJiraKey(keyValue, projectValue);
+    const session = sessionById(sessionValue);
+    if (session.jiraIssue?.key !== key) throw new Error('所选会话不属于此 Jira 任务');
+    return jiraTestImages.addSessionMarkdown(session);
+  });
   handle('jira:transition', async (value: unknown) => {
     if (isJiraFlowBusy()) throw new Error('正在提交 Jira 流转，请等待完成');
     const input = jiraFlowSchema.parse(value);

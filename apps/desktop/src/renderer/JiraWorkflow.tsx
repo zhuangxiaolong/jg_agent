@@ -16,7 +16,16 @@ export function JiraWorkflow({ issue, projectKey, onUpdated }: { issue: JiraIssu
   const dragDepth = useRef(0), addingAttachments = useRef(false);
   async function run(action: () => Promise<void>) { setPending(true); setError(''); try { await action(); } catch (error) { setError(readableError(error)); } finally { setPending(false); } }
   async function fetchWorkflow(replace = false) { const result = await window.jinggong.getJiraWorkflow(issue.key, projectKey); setTransitions(result.transitions); setUsers(result.assignees); setReporter(result.reporter); setSessionId(result.sessionId); if (!loaded || replace) setComment(result.testResult); setLoaded(true); setTransition(''); }
-  async function load(replace = false) { await run(() => fetchWorkflow(replace)); }
+  async function load(replace = false) {
+    await run(async () => {
+      await fetchWorkflow(replace);
+      if (replace) {
+        const selected = sessionId ? await window.jinggong.addJiraSessionMarkdown(issue.key, sessionId) : [];
+        if (selected.length) setImages(current => [...current, ...selected]);
+        setNotice(selected.length ? `已识别当前会话生成的 ${selected.length} 个 Markdown 文件，并加入待提交附件。` : '当前会话没有可带入的 Markdown 文件。');
+      }
+    });
+  }
   async function addAttachments(files?: File[]) {
     if (pending || addingAttachments.current) return;
     if (files && !files.length) return;

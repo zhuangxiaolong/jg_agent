@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
-import type { JiraFlowInput, JiraTestImage } from '../../../../packages/domain/src';
+import type { JiraFlowInput, JiraTestImage, Session } from '../../../../packages/domain/src';
 import { inspectJiraImage, type JiraConnector } from '../../../../packages/jira-connector/src';
 import type { LocalStore } from '../../../../packages/storage/src';
 
@@ -50,6 +50,34 @@ const jiraAttachmentSourceSchema = z.union([
 export const jiraAttachmentPathsSchema = z.array(z.string().min(1).max(32767).refine(value => !value.includes('\0') && path.isAbsolute(value), '附件路径无效')).min(1).max(20, '每次最多选择 20 个附件');
 export const jiraAttachmentSourcesSchema = z.array(jiraAttachmentSourceSchema).min(1).max(20, '每次最多选择 20 个附件');
 interface ImageEntry { name: string; bytes: Uint8Array; mimeType: string; preview?: string; uploaded?: { scope: string; key: string; id: string; name: string } }
+
+const MAX_SESSION_MARKDOWN_FILES = 20;
+
+/** 只读取当前会话工作区内、会话创建后生成的 Markdown 普通文件。 */
+export async function sessionMarkdownFiles(session: Session): Promise<string[]> {
+  const root = path.resolve(session.workspacePath);
+  const createdAt = Date.parse(session.createdAt);
+  if (!Number.isFinite(createdAt)) throw new Error('会话创建时间无效，无法识别 Markdown 文件');
+  const results: Array<{ filename: string; mtimeMs: number }> = [];
+  const visit = async (directory: string): Promise<void> => {
+    if (results.length >= MAX_SESSION_MARKDOWN_FILES) return;
+    let entries;
+    try { entries = await readdir(directory, { withFileTypes: true }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+    for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
+      if (results.length >= MAX_SESSION_MARKDOWN_FILES || ['.git', 'node_modules', 'dist'].includes(entry.name.toLowerCase())) continue;
+      const filename = path.join(directory, entry.name);
+      if (entry.isDirectory()) { await visit(filename); continue; }
+      if (!entry.isFile() || !/\.md$/i.test(entry.name)) continue;
+      const info = await lstat(filename);
+      if (!info.isFile() || info.isSymbolicLink() || info.size > 8 * 1024 * 1024 || info.mtimeMs < createdAt) continue;
+      results.push({ filename, mtimeMs: info.mtimeMs });
+    }
+  };
+  await visit(root);
+  return results.sort((left, right) => right.mtimeMs - left.mtimeMs).map(item => item.filename);
+}
+
 export class JiraTestImages {
   private images = new Map<string, ImageEntry>();
   async add(input: string[] | JiraAttachmentSource[]): Promise<JiraTestImage[]> {
@@ -76,6 +104,16 @@ export class JiraTestImages {
     if ([...this.images.values()].reduce((sum, image) => sum + image.bytes.length, 0) + total > 64 * 1024 * 1024) throw new Error('待上传附件过多，请先提交或重启清理');
     for (const [id, value] of staged) this.images.set(id, value);
     return staged.map(([id, image]) => ({ id, name: image.name, ...(image.preview ? { preview: image.preview } : {}) }));
+  }
+
+  async addSessionMarkdown(session: Session): Promise<JiraTestImage[]> {
+    const remaining = 20 - this.images.size;
+    if (remaining <= 0) return [];
+    const files = await sessionMarkdownFiles(session);
+    if (!files.length) return [];
+    const available = files.filter(filename => ![...this.images.values()].some(image => image.name === path.basename(filename)));
+    if (!available.length) return [];
+    return this.add(available.slice(0, Math.min(remaining, MAX_SESSION_MARKDOWN_FILES)));
   }
   async submit(connector: JiraConnector, scope: string, input: JiraFlowInput): Promise<string> {
     const selected = input.imageIds.map(id => { const image = this.images.get(id); if (!image) throw new Error('附件已失效，请重新选择'); return image; });

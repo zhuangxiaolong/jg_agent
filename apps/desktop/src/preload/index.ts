@@ -345,6 +345,7 @@ const api: DesktopApi = {
       return invoke('jira:add-attachments', items);
     })();
   },
+  addJiraSessionMarkdown: (key, sessionId) => invoke('jira:session-markdown', key, sessionId),
   transitionJira: input => invoke('jira:transition', input),
   getJiraImage: (key, attachmentId, sessionId) => invoke('jira:image', key, attachmentId, sessionId),
   importDocument: input => invoke('settings:document-import', input),

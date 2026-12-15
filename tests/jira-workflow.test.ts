@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { AgentEvent, Session } from '../packages/domain/src';
 import { JiraConnector } from '../packages/jira-connector/src';
-import { JiraTestImages, jiraAttachmentPathsSchema, jiraAttachmentSourcesSchema, sessionTestResult } from '../apps/desktop/src/main/jira-workflow';
+import { JiraTestImages, jiraAttachmentPathsSchema, jiraAttachmentSourcesSchema, sessionMarkdownFiles, sessionTestResult } from '../apps/desktop/src/main/jira-workflow';
 import { LocalStore } from '../packages/storage/src';
 
 test('拖入附件只接受有限数量的本机绝对文件路径', () => {
@@ -80,6 +80,28 @@ test('普通附件保留数量和大小限制，伪造图片仍拒绝，目录�
     const large = path.join(root, 'large.md'); await writeFile(large, Buffer.alloc(8 * 1024 * 1024 + 1));
     await assert.rejects(manager.add([large]), /8 MiB/);
     assert.equal((await manager.add([filename]))[0].name, '报告.md');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Jira 自动带入仅识别当前会话变更中的 Markdown 文件', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jinggong-jira-session-markdown-'));
+  const session: Session = { id: randomUUID(), title: '测试报告', workspacePath: root, status: 'completed', model: '', createdAt: new Date().toISOString() };
+  try {
+    const report = path.join(root, '测试报告.MD'), frontend = path.join(root, '前端对接.md'), txt = path.join(root, '说明.txt'), old = path.join(root, '历史报告.md');
+    await writeFile(report, '# 测试结果\n构建通过');
+    await writeFile(frontend, '# 前端对接\n接口调用示例');
+    await writeFile(txt, '普通文本');
+    await writeFile(old, '不在会话创建后修改的历史文件');
+    await utimes(old, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+    if (process.platform !== 'win32') await symlink(report, path.join(root, '链接.md'));
+
+    const files = await sessionMarkdownFiles(session);
+    assert.deepEqual(files.map(filename => path.basename(filename)).sort(), ['前端对接.md', '测试报告.MD'].sort());
+
+    const manager = new JiraTestImages();
+    const added = await manager.addSessionMarkdown(session);
+    assert.deepEqual(added.map(file => file.name).sort(), ['前端对接.md', '测试报告.MD'].sort());
+    assert.equal(added[0].preview, undefined);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
