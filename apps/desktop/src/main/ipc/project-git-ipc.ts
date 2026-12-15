@@ -1,11 +1,15 @@
 import { dialog, shell } from 'electron';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
+import { taskContentHash } from '../../../../../packages/agent-orchestrator/src';
+import type { Project, Session } from '../../../../../packages/domain/src';
 import type { WorkspaceAccess, WorkspaceRepositoryRole } from '../../../../../packages/workspace/src';
 import { appendJiraCommitUrl } from '../commit-message';
 import { commitSchema, gitFileSchema, idSchema, projectIdSchema, projectNameSchema } from '../security';
+import { verificationProfile } from '../verification-service';
 import type { MainIpcContext } from './context';
 
 const workspaceRoleSchema = z.enum(['frontend', 'backend', 'common', 'service', 'test', 'deployment', 'docs', 'other']);
@@ -13,10 +17,70 @@ const workspaceAccessSchema = z.enum(['read', 'write']);
 
 export function registerProjectGitIpc(ctx: MainIpcContext): void {
   const {
-    handle, getWindow, store, settings, git, sessionGit, workspaceService,
-    assertIdle, gitOperation, sessionById, projectDevelopmentSession,
-    sameWorkspacePath, changedContents, emit,
+    handle, getWindow, dataRoot, store, settings, git, sessionGit, workspaceService,
+    verificationService, activeVerifications, verificationStarting,
+    clean, assertIdle, gitOperation, sessionById, projectDevelopmentSession,
+    sameWorkspacePath, changedContents, emit, publishVerification,
   } = ctx;
+
+  const verifyBuildBeforePush = async (project: Pick<Project, 'id' | 'name'>, workspacePath: string, branch: string, session?: Session): Promise<void> => {
+    if (activeVerifications.size || verificationStarting.size) throw new Error('当前已有验证任务正在执行，请等待结束后再推送');
+    let profile: Awaited<ReturnType<typeof verificationProfile>>;
+    try {
+      profile = await verificationProfile('build', workspacePath);
+    } catch (error) {
+      throw new Error(`推送前构建验证未通过：${clean(error instanceof Error ? error.message : String(error))}`);
+    }
+    const sessionId = session?.id ?? randomUUID();
+    const runId = randomUUID();
+    const controller = new AbortController();
+    const promise = verificationService.execute({
+      runId, projectId: project.id, projectName: project.name, sessionId,
+      workspacePath, evidenceRoot: path.join(dataRoot, 'verification'),
+      runType: profile.runType, executable: profile.executable, args: profile.args,
+      branch, ...(session?.jiraIssue?.key ? { jiraIssueKey: session.jiraIssue.key } : {}),
+      timeoutMs: profile.timeoutMs, signal: controller.signal, environment: profile.environment,
+    });
+    if (session) {
+      activeVerifications.set(session.id, { runId, controller, promise });
+      publishVerification({ runId, sessionId: session.id, state: 'started', processStatus: 'running' });
+      emit(session.id, 'tool', `推送前正在执行构建验证：${profile.executable} ${profile.args.join(' ')}`);
+    }
+    try {
+      const result = await promise;
+      if (session) {
+        store.registerVerificationExecution({
+          runId: result.record.runId, sessionId: result.record.sessionId, projectId: project.id, kind: 'build_log',
+          recordHash: taskContentHash(result.record), manifestHash: taskContentHash(result.manifest), createdAt: new Date().toISOString(),
+        });
+        publishVerification({ runId, sessionId: session.id, state: 'completed', status: result.record.status, processStatus: result.record.processStatus, exitCode: result.record.exitCode });
+      }
+      if (result.record.status !== 'passed') {
+        const reason = result.record.status === 'failed'
+          ? `构建失败（退出码 ${result.record.exitCode ?? '未知'}）`
+          : result.record.processStatus === 'timed_out'
+            ? '构建超时'
+            : result.record.processStatus === 'cancelled'
+              ? '构建已取消'
+              : result.record.exitCode === 0 && result.record.fingerprintBefore !== result.record.fingerprintAfter
+                ? '构建过程中工作区文件发生变化，无法确认构建一致性'
+                : `构建未确认通过（${result.record.status}）`;
+        if (session) emit(session.id, 'tool', `推送前构建未通过：${reason}，已取消推送`);
+        throw new Error(`推送前构建未通过：${reason}，已取消推送。请修复后重试。`);
+      }
+      if (session) emit(session.id, 'tool', `推送前构建通过（耗时 ${result.record.durationMs} ms）`);
+    } catch (error) {
+      if (session && !(error instanceof Error && error.message.startsWith('推送前构建未通过：'))) {
+        publishVerification({ runId, sessionId: session.id, state: 'completed', status: 'indeterminate', processStatus: 'launch_failed', exitCode: null });
+      }
+      throw error;
+    } finally {
+      if (session) {
+        const current = activeVerifications.get(session.id);
+        if (current?.runId === runId) activeVerifications.delete(session.id);
+      }
+    }
+  };
 
   handle('workspace:list', () => workspaceService.list());
   handle('workspace:create', async (input: unknown) => {
@@ -136,7 +200,7 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
       const confirmation = await dialog.showMessageBox(getWindow(), {
         type: 'question', title: `确认${label}项目代码`,
         message: `${label}项目“${project.name}”的当前分支？`,
-        detail: `项目目录：${project.path}\n项目当前分支：${state.branch}\n远程：${remote}/${state.branch}\n\n推送项目当前同名分支，不强制覆盖远程提交。`,
+        detail: `项目目录：${project.path}\n项目当前分支：${state.branch}\n远程：${remote}/${state.branch}\n\n推送前将先拉取远程代码并执行项目构建验证，构建通过后再推送同名分支（不强制覆盖远程提交）。`,
         buttons: ['取消', `确认${label}`], defaultId: 0, cancelId: 0,
       });
       if (confirmation.response !== 1) throw new Error(`已取消项目${label}`);
@@ -147,7 +211,12 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     if (latest.branch !== state.branch || latest.commits[0]?.hash !== state.commits[0]?.hash || !latest.remotes.includes(remote) || (operation !== 'fetch' && latest.dirty)) throw new Error('确认期间项目分支、HEAD 或工作区已变化，请重新检查');
     if (operation === 'fetch') await git.fetchProject(latestBinding.project, remote);
     else if (operation === 'pull') await git.pullProject(latestBinding.project, remote);
-    else await git.pushProject(latestBinding.project, remote);
+    else {
+      const pullResult = await git.pullBeforeProjectPush(latestBinding.project, remote);
+      if (pullResult.pulled && session) emit(session.id, 'tool', `推送前已从 ${remote}/${state.branch} 拉取最新代码${pullResult.mergedCommit ? `（合并提交 ${pullResult.mergedCommit.slice(0, 12)}）` : ''}`);
+      await verifyBuildBeforePush(latestBinding.project, latestBinding.project.path, state.branch, session);
+      await git.pushProject(latestBinding.project, remote);
+    }
     const currentProject = await git.register(project.path);
     store.saveProject({ ...latestBinding.project, branch: currentProject.branch });
     if (session) emit(session.id, 'tool', `已${label}项目 ${project.name} 的${operation === 'fetch' ? `远程 ${remote} 分支信息` : `分支 ${state.branch}（${remote}）`}`);
@@ -180,6 +249,15 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     const state = await sessionGit.state(session);
     if (!state.remotes.includes(remote)) throw new Error('所选 Git 远程不存在');
     if (state.dirty) throw new Error('请先检查并提交本会话变更，再推送');
+    const project = store.listProjects().find(item => item.id === session.projectId);
+    if (!project) throw new Error('该操作需要关联的本机项目');
+    const pullResult = await sessionGit.pullBeforePush(session, remote);
+    if (pullResult.pulled) {
+      const latest = store.getSession(session.id);
+      if (latest) store.saveSession({ ...latest, runtimeThreadId: undefined, runtimeCapabilitiesVersion: undefined });
+      emit(session.id, 'tool', `推送前已从 ${remote}/${state.branch} 拉取最新代码${pullResult.mergedCommit ? `（合并提交 ${pullResult.mergedCommit.slice(0, 12)}）` : ''}`);
+    }
+    await verifyBuildBeforePush(project, session.workspacePath, state.branch, session);
     await sessionGit.push(session, remote);
     emit(session.id, 'tool', `已推送本会话提交到 ${remote}/${state.branch}`);
   }));

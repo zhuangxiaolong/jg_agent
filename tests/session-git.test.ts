@@ -363,3 +363,71 @@ test('整文件依赖提交拒绝未知暂存版本及撤回后的旧快照，�
     assert.equal(await git(f.repo, ['diff', '--cached']), cached);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
+
+test('远程分支前进时推送前自动拉取合并并保留无关未跟踪文件，随后可顺利推送', async () => {
+  const f = await fixture();
+  try {
+    const remote = path.join(f.root, 'remote.git');
+    const peer = path.join(f.root, 'peer');
+    await git(f.root, ['init', '--bare', '-b', 'main', remote]);
+    await git(f.repo, ['remote', 'add', 'origin', remote]);
+    await git(f.repo, ['push', '-u', 'origin', 'main']);
+    await git(f.root, ['-c', 'core.autocrlf=false', 'clone', '-b', 'main', remote, peer]);
+    await git(peer, ['config', 'user.name', '协作者']);
+    await git(peer, ['config', 'user.email', 'peer@example.invalid']);
+    await writeFile(path.join(peer, '远程新文件.txt'), '协作者提交\n');
+    await git(peer, ['add', '.']);
+    await git(peer, ['commit', '-m', '协作者远程提交']);
+    await git(peer, ['push', 'origin', 'main']);
+    const remoteHead = await git(remote, ['rev-parse', 'refs/heads/main']);
+
+    await writeFile(path.join(f.repo, '无关笔记.txt'), '本地未跟踪文件\n');
+    const a = f.session('a');
+    await f.service.begin(a);
+    await writeFile(path.join(f.repo, 'A.txt'), '本会话代码\n');
+    await f.service.finish(a);
+    const localCommit = await f.service.commit(a, await f.service.prepare(a), { message: '本会话提交' });
+
+    const pullResult = await f.service.pullBeforePush(a, 'origin');
+    assert.equal(pullResult.pulled, true);
+    assert.equal(pullResult.remoteHead, remoteHead);
+    assert.ok(pullResult.mergedCommit);
+    assert.equal(await readFile(path.join(f.repo, '远程新文件.txt'), 'utf8'), '协作者提交\n');
+    assert.equal(await readFile(path.join(f.repo, '无关笔记.txt'), 'utf8'), '本地未跟踪文件\n');
+
+    await f.service.push(a, 'origin');
+    const pushedHead = await git(remote, ['rev-parse', 'refs/heads/main']);
+    assert.equal(pushedHead, pullResult.mergedCommit);
+    assert.equal(await git(f.repo, ['rev-parse', 'refs/remotes/origin/main']), pushedHead);
+    assert.equal(await git(f.repo, ['rev-list', '--count', 'refs/remotes/origin/main..HEAD']), '0');
+    assert.equal(await git(remote, ['show', `${localCommit}:A.txt`]), '本会话代码');
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('远程分支与本会话提交同文件冲突时推送前拉取自动中止合并并保留原 HEAD', async () => {
+  const f = await fixture();
+  try {
+    const remote = path.join(f.root, 'remote.git');
+    const peer = path.join(f.root, 'peer');
+    await git(f.root, ['init', '--bare', '-b', 'main', remote]);
+    await git(f.repo, ['remote', 'add', 'origin', remote]);
+    await git(f.repo, ['push', '-u', 'origin', 'main']);
+    await git(f.root, ['-c', 'core.autocrlf=false', 'clone', '-b', 'main', remote, peer]);
+    await git(peer, ['config', 'user.name', '协作者']);
+    await git(peer, ['config', 'user.email', 'peer@example.invalid']);
+    await writeFile(path.join(peer, '共同文件.txt'), '远程冲突修改\n');
+    await git(peer, ['add', '.']);
+    await git(peer, ['commit', '-m', '远程冲突提交']);
+    await git(peer, ['push', 'origin', 'main']);
+
+    const a = f.session('a');
+    await f.service.begin(a);
+    await writeFile(path.join(f.repo, '共同文件.txt'), '本地冲突修改\n');
+    await f.service.finish(a);
+    const localCommit = await f.service.commit(a, await f.service.prepare(a), { message: '本地冲突提交' });
+
+    await assert.rejects(f.service.pullBeforePush(a, 'origin'), /冲突|中止合并/);
+    assert.equal(await git(f.repo, ['rev-parse', 'HEAD']), localCommit);
+    assert.equal(await git(f.repo, ['status', '--porcelain']), '');
+  } finally { await rm(f.root, { recursive: true, force: true }); }
+});

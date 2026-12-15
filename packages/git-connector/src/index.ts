@@ -7,6 +7,7 @@ import { basename, delimiter, dirname, isAbsolute, relative, resolve, sep } from
 import type { FileDiff, GitState, Project } from '../../domain/src/index';
 
 export interface GitFileEntry { path: string; status?: string }
+export interface GitPullBeforePushResult { pulled: boolean; mergedCommit?: string; remoteHead?: string; upToDate: boolean }
 export interface SessionGitChange { before: string; after: string; excluded?: string[] }
 export interface SessionGitPrepared { head: string; tree: string; diffs: FileDiff[]; files: Map<string, string | null>; dependencyFiles?: string[]; dependencyTrees?: string[] }
 
@@ -521,6 +522,12 @@ export class GitConnector {
     }
   }
 
+  async pullBeforeSessionPush(workspacePath: string, remote: string, commits: string[], allowProjectRoot = false): Promise<GitPullBeforePushResult> {
+    const workspace = await this.workspace(workspacePath, allowProjectRoot);
+    const current = await this.state(workspace, allowProjectRoot);
+    return this.pullBeforePushRepository(workspace, remote, current, () => this.workspace(workspace, allowProjectRoot), commits);
+  }
+
   /** 只允许推送属于本会话的待发布提交，不要求无关工作区修改被提交。 */
   async pushSessionCommits(workspacePath: string, remote: string, commits: string[], allowProjectRoot = false): Promise<void> {
     const workspace = await this.workspace(workspacePath, allowProjectRoot), current = await this.state(workspace, allowProjectRoot);
@@ -706,6 +713,14 @@ export class GitConnector {
       throw error;
     }
     await this.updateRemoteTrackingRef(current.path, remote, state.branch, head, 'update by push');
+  }
+
+  async pullBeforeProjectPush(project: Project, remote: string): Promise<GitPullBeforePushResult> {
+    const current = await this.projectRepository(project);
+    const state = await this.repositoryState(current.path);
+    if (state.branch === '(detached)') throw new Error('项目处于分离 HEAD 状态，请先切换到本地分支');
+    if (state.dirty) throw new Error('请先提交或处理项目未提交变更，再拉取并推送项目分支');
+    return this.pullBeforePushRepository(current.path, remote, state, () => this.projectRepository(project));
   }
 
   async pullProject(project: Project, remote: string): Promise<void> {
@@ -1010,6 +1025,84 @@ export class GitConnector {
     const workspace = await this.workspace(workspacePath, allowProjectRoot);
     const current = await this.state(workspace, allowProjectRoot);
     await this.pullRepository(workspace, remote, current, () => this.workspace(workspace, allowProjectRoot));
+  }
+
+  private async pullBeforePushRepository(workspace: string, remote: string, current: GitState, validateIdentity: () => Promise<unknown>, sessionCommits?: string[]): Promise<GitPullBeforePushResult> {
+    if (!current.branch || current.branch === '(detached)') throw new Error('项目处于分离 HEAD 状态，请先切换到本地分支');
+    const { url, transport } = await this.remoteTarget(workspace, remote, current.remotes, '拉取');
+    const overrides = [...await this.mutationOverrides(workspace), '-c', 'submodule.recurse=false', '-c', 'merge.verifySignatures=false', '-c', 'gc.auto=0'];
+    const branch = `refs/heads/${current.branch}`;
+    const oldHead = (await this.run(workspace, ['rev-parse', '--verify', `${branch}^{commit}`])).text.trim();
+    const network = async (args: string[]) => {
+      try { return await this.run(workspace, [...overrides, ...transport, ...args]); }
+      catch (error) {
+        if (/^https?:/i.test(url)) throw httpTransportError('拉取', error);
+        throw error;
+      }
+    };
+    const advertised = (await network(['ls-remote', '--heads', url, branch])).text.trim();
+    if (!advertised) {
+      if (sessionCommits && !sessionCommits.some(hash => /^[a-f0-9]{40,64}$/.test(hash))) throw new Error('会话没有可核验的提交记录');
+      return { pulled: false, upToDate: true };
+    }
+    if (!new RegExp(`^[a-f0-9]{40,64}\t${branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`).test(advertised)) throw new Error('远程同名分支响应异常，已停止推送前拉取');
+    const temporary = `refs/jinggong-pull/${randomUUID()}`;
+    try {
+      await network(['fetch', '--no-tags', '--no-recurse-submodules', '--no-write-fetch-head', '--no-auto-maintenance', '--refmap=', url, `${branch}:${temporary}`]);
+      const target = (await this.run(workspace, ['rev-parse', '--verify', `${temporary}^{commit}`])).text.trim();
+      await this.updateRemoteTrackingRef(workspace, remote, current.branch, target, 'update by fetch');
+      if (target === oldHead) {
+        if (sessionCommits) throw new Error('本会话没有需要推送的提交');
+        return { pulled: false, remoteHead: target, upToDate: true };
+      }
+      if ((await this.run(workspace, ['merge-base', '--is-ancestor', target, oldHead], { allowMissing: true })).code === 0) {
+        if (sessionCommits) {
+          const outgoing = (await this.run(workspace, ['rev-list', `${target}..${oldHead}`])).text.trim().split(/\r?\n/).filter(Boolean);
+          if (!outgoing.length) throw new Error('本会话没有需要推送的提交');
+          if (outgoing.some(hash => !sessionCommits.includes(hash))) throw new Error('待推送提交包含其他会话或外部提交，已停止推送；请先核对项目提交历史');
+        }
+        return { pulled: false, remoteHead: target, upToDate: true };
+      }
+      const mergeBase = (await this.run(workspace, ['merge-base', oldHead, target], { allowMissing: true })).text.trim();
+      if (!mergeBase) throw new Error('本地分支与远程同名分支无共同祖先，无法自动拉取合并；请人工处理后再推送');
+      if (sessionCommits) {
+        const localUnpushed = (await this.run(workspace, ['rev-list', `${mergeBase}..${oldHead}`])).text.trim().split(/\r?\n/).filter(Boolean);
+        if (localUnpushed.some(hash => !sessionCommits.includes(hash))) throw new Error('待推送提交包含其他会话或外部提交，已停止拉取与推送；请先核对项目提交历史');
+      }
+      const changed = (await this.run(workspace, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-only', '-z', mergeBase, target, '--'])).text.split('\0').filter(Boolean);
+      for (const file of changed) {
+        await this.safeFile(workspace, file);
+        let candidate = workspace;
+        for (const segment of file.split('/')) {
+          candidate = resolve(candidate, segment);
+          const info = await lstat(candidate).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
+          if (!info) break;
+          if (info.isSymbolicLink() || (info.isFile() && info.nlink > 1)) throw new Error('拉取涉及符号链接、目录联接或硬链接，已拒绝覆盖');
+        }
+        const entry = (await this.run(workspace, ['ls-tree', '-z', target, '--', file])).text;
+        if (entry && !/^(100644|100755) blob [a-f0-9]{40,64}\t/.test(entry)) throw new Error('远程变更包含链接、子模块或特殊文件，请人工审核后拉取');
+      }
+      await validateIdentity();
+      if (mergeBase === oldHead) {
+        try {
+          await this.run(workspace, [...overrides, 'merge', '--ff-only', '--no-edit', '--no-autostash', '--no-gpg-sign', '--no-overwrite-ignore', '--no-stat', '--quiet', target]);
+        } catch {
+          throw new Error('推送前快进拉取失败，请检查本地未提交或被忽略文件、工作区锁与目录权限；请人工确认后重试');
+        }
+        if (sessionCommits) throw new Error('已拉取远程最新代码，本会话没有需要推送的提交');
+        return { pulled: true, remoteHead: target, upToDate: false };
+      }
+      try {
+        await this.run(workspace, [...overrides, 'merge', '--no-edit', '--no-autostash', '--no-gpg-sign', '--no-overwrite-ignore', '--no-stat', '--quiet', '-m', `合并远程分支 ${remote}/${current.branch}`, target]);
+      } catch {
+        await this.run(workspace, [...overrides, 'merge', '--abort'], { allowMissing: true }).catch(() => {});
+        throw new Error(`推送前拉取 ${remote}/${current.branch} 失败（存在代码冲突或与本地未提交修改重叠），已中止合并并取消推送；请先人工处理冲突后再推送`);
+      }
+      const newHead = (await this.run(workspace, ['rev-parse', '--verify', `${branch}^{commit}`])).text.trim();
+      return { pulled: true, ...(newHead !== oldHead && newHead !== target ? { mergedCommit: newHead } : {}), remoteHead: target, upToDate: false };
+    } finally {
+      await this.run(workspace, ['update-ref', '-d', temporary], { allowMissing: true }).catch(() => {});
+    }
   }
 
   private async pullRepository(workspace: string, remote: string, current: GitState, validateIdentity: () => Promise<unknown>): Promise<void> {

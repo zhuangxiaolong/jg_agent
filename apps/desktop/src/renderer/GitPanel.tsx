@@ -1,4 +1,3 @@
-import { useTransientError } from './use-transient-error';
 import { useEffect, useRef, useState } from 'react';
 import type { GitState, Project } from '../../../../packages/domain/src';
 import { Icon } from './ui';
@@ -12,7 +11,7 @@ export function GitPanel({ sessionId, project, running, onChanged, jiraUrl }: { 
   const [authorName, setAuthorName] = useState('');
   const [authorEmail, setAuthorEmail] = useState('');
   const [pending, setPending] = useState('');
-  const [error, setError] = useTransientError();
+  const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const current = useRef(sessionId);
   current.current = sessionId;
@@ -56,7 +55,10 @@ export function GitPanel({ sessionId, project, running, onChanged, jiraUrl }: { 
           setNotice(`已提交并推送：${hash.slice(0, 12)}`); await load();
         }
       } catch (reason) {
-        if (hash) throw new Error(`本地提交 ${hash.slice(0, 12)} 已完成；${push ? '推送未完成' : '状态刷新未完成'}：${reason instanceof Error ? reason.message : String(reason)}${push ? '。可点击“推送分支”重试，无需重复提交。' : ''}`);
+        if (hash) {
+          if (current.current === sessionId) setNotice('');
+          throw new Error(`本地提交 ${hash.slice(0, 12)} 已完成；${push ? '推送未完成' : '状态刷新未完成'}：${reason instanceof Error ? reason.message : String(reason)}${push ? '。可点击“推送分支”重试，无需重复提交。' : ''}`);
+        }
         throw reason;
       }
     });
@@ -74,11 +76,11 @@ export function GitPanel({ sessionId, project, running, onChanged, jiraUrl }: { 
       <details className="author-settings"><summary>提交作者（可选）</summary><label htmlFor="commit-author-name">作者姓名</label><input id="commit-author-name" value={authorName} onChange={e => setAuthorName(e.target.value)} disabled={disabled} placeholder="留空使用 Git 配置" /><label htmlFor="commit-author-email">作者邮箱</label><input id="commit-author-email" type="email" value={authorEmail} onChange={e => setAuthorEmail(e.target.value)} disabled={disabled} placeholder="留空使用 Git 配置" /></details>
       <div className="git-commit-actions">
         <button className="primary-button git-submit git-commit-only" disabled={disabled || !state?.dirty || !message.trim()} onClick={() => void submit(false)}><Icon name="check" />{pending === 'commit' ? '正在提交…' : '提交代码'}</button>
-        <button className="primary-button git-submit git-commit-push" disabled={disabled || !state?.dirty || !message.trim() || !remote || !targetBranch} title={remote ? `提交后推送到 ${selectedTarget}` : '请先配置并选择推送远程仓库'} onClick={() => void submit(true)}><Icon name="arrow" />{pending === 'commit-push' ? '提交并推送中…' : '提交并推送'}</button>
+        <button className="primary-button git-submit git-commit-push" disabled={disabled || !state?.dirty || !message.trim() || !remote || !targetBranch} title={remote ? `提交后自动拉取并构建通过再推送到 ${selectedTarget}` : '请先配置并选择推送远程仓库'} onClick={() => void submit(true)}><Icon name="arrow" />{pending === 'commit-push' ? '拉取构建并推送中…' : '提交并推送'}</button>
       </div>
-      <p className="git-hint">点击即执行提交或提交并推送；拉取会自动执行快进检查。</p>
+      <p className="git-hint">推送前会自动拉取远程代码并验证构建通过后再推送；单独拉取执行快进检查。</p>
     </div>
-    <div className="git-push-section"><div className="git-section-label">推送当前分支<span>{selectedTarget}</span></div><div className="push-controls"><select aria-label="推送远程仓库" value={remote} onChange={e => setRemote(e.target.value)} disabled={disabled || !state?.remotes.length}>{!state?.remotes.length && <option value="">未配置远程仓库</option>}{state?.remotes.map(value => <option key={value} value={value}>{targetBranch ? `${value}/${targetBranch}` : value}</option>)}</select><button className="secondary-button" disabled={disabled || !remote || !targetBranch || !state || state.dirty} title={state?.dirty ? '请先提交本地修改' : `推送到 ${selectedTarget}`} onClick={() => act('push', async () => { await api.pushChanges(sessionId, remote); if (current.current !== sessionId) return; setNotice(`已推送到 ${remote}/${targetBranch}。`); await load(); })}><Icon name="arrow" />{pending === 'push' ? '推送中…' : '推送分支'}</button></div></div>
+    <div className="git-push-section"><div className="git-section-label">推送当前分支<span>{selectedTarget}</span></div><div className="push-controls"><select aria-label="推送远程仓库" value={remote} onChange={e => setRemote(e.target.value)} disabled={disabled || !state?.remotes.length}>{!state?.remotes.length && <option value="">未配置远程仓库</option>}{state?.remotes.map(value => <option key={value} value={value}>{targetBranch ? `${value}/${targetBranch}` : value}</option>)}</select><button className="secondary-button" disabled={disabled || !remote || !targetBranch || !state || state.dirty} title={state?.dirty ? '请先提交本地修改' : `拉取并构建通过后推送到 ${selectedTarget}`} onClick={() => act('push', async () => { await api.pushChanges(sessionId, remote); if (current.current !== sessionId) return; setNotice(`已推送到 ${remote}/${targetBranch}。`); await load(); })}><Icon name="arrow" />{pending === 'push' ? '拉取构建并推送中…' : '推送分支'}</button></div></div>
     <div className="git-push-section"><div className="git-section-label">拉取当前分支<span>{pullRemote && targetBranch ? `${pullRemote}/${targetBranch}` : '未选择目标'}</span></div><div className="push-controls"><select aria-label="拉取远程仓库" value={pullRemote} onChange={e => setPullRemote(e.target.value)} disabled={disabled || !state?.remotes.length}>{!state?.remotes.length && <option value="">未配置远程仓库</option>}{state?.remotes.map(value => <option key={value} value={value}>{targetBranch ? `${value}/${targetBranch}` : value}</option>)}</select><button className="secondary-button" disabled={disabled || !pullRemote || !targetBranch || !state || state.dirty} title={state?.dirty ? '请先提交本地修改' : `从 ${pullRemote}/${targetBranch} 快进拉取`} onClick={() => act('pull', async () => { await api.pullChanges(sessionId, pullRemote); if (current.current !== sessionId) return; setNotice(`已从 ${pullRemote}/${targetBranch} 快进拉取。`); await load(); await onChanged(); })}><Icon name="download" />{pending === 'pull' ? '拉取中…' : '拉取分支'}</button></div><p className="git-hint">仅从 {pullRemote && targetBranch ? `${pullRemote}/${targetBranch}` : '所选远程的当前同名分支'} 快进更新（ff-only）。分支出现分歧时会停止，请人工处理。</p></div>
     <div className="git-history"><div className="git-section-label">提交历史<span>{state?.commits.length || 0} 条</span></div>{state && !state.commits.length && <p className="git-hint">暂无提交历史。</p>}{state?.commits.map(commit => <article className="commit-entry" key={commit.hash}><span className="commit-point" /><div><strong>{commit.message}</strong><p><code title={commit.hash}>{commit.shortHash}</code><span>{commit.author}</span></p><time>{new Date(commit.date).toLocaleString('zh-CN')}</time></div></article>)}</div>
   </div>;

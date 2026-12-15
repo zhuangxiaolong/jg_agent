@@ -129,9 +129,10 @@ try {
   const readTurnStart = requests.length;
   assert.equal(await turn(resumed, thread, '读一下这个项目'), 'read-confirmed');
   const readRequest = requests[readTurnStart].body;
+  assert.equal(readRequest.toolConfig?.functionCallingConfig?.mode, 'AUTO', 'Antigravity 模型请求必须允许工具调用（mode=AUTO，不得为 NONE）');
   const instructions = JSON.stringify(readRequest.systemInstruction);
-  assert.match(instructions, /会话绑定的工作区/);
-  assert.match(instructions, /先调用 list_project_files.*再用 read_project_file/);
+  assert.match(instructions, /当前已挂载的真实本地项目根目录/);
+  assert.match(instructions, /先调用 search_project_files 或 list_project_files.*再用 read_project_file/);
   assert.match(JSON.stringify(readRequest.contents), /项目文件预检/);
   assert.match(JSON.stringify(readRequest.contents), /README\.md/);
   assert.match(JSON.stringify(readRequest.contents), /workspace-marker/);

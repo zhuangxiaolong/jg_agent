@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Session, GitState } from '../../../../packages/domain/src';
-import { GitConnector, SessionGitConflictError, type SessionGitChange, type SessionGitPrepared } from '../../../../packages/git-connector/src';
+import { GitConnector, SessionGitConflictError, type GitPullBeforePushResult, type SessionGitChange, type SessionGitPrepared } from '../../../../packages/git-connector/src';
 
 interface SessionGitRecord {
   version: 1; workspace: string; branch: string; changes: SessionGitChange[]; commits: string[];
@@ -124,6 +124,16 @@ export class SessionGitService {
     record.pendingCommit = undefined; record.changes = [];
     await this.save(session, record);
     return hash;
+  }
+  async pullBeforePush(session: Session, remote: string): Promise<GitPullBeforePushResult> {
+    const record = await this.load(session);
+    if (record.active || (await this.prepare(session)).diffs.length) throw new Error('请先提交本会话修改，再拉取并推送本会话提交');
+    const result = await this.git.pullBeforeSessionPush(session.workspacePath, remote, record.commits, true);
+    if (result.mergedCommit && !record.commits.includes(result.mergedCommit)) {
+      record.commits.push(result.mergedCommit);
+      await this.save(session, record);
+    }
+    return result;
   }
   async push(session: Session, remote: string): Promise<void> {
     const record = await this.load(session);

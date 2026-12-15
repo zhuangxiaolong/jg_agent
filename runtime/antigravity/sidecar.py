@@ -19,7 +19,6 @@ from google.antigravity import (
     GeminiModelOptions,
     LocalAgentConfig,
     ModelAPIRetryConfig,
-    ModelOutputRetryConfig,
     ModelTarget,
     RetryConfig,
     ThinkingLevel,
@@ -380,7 +379,6 @@ class PersistentSession:
             ),
             retry_config=RetryConfig(
                 api_retry=ModelAPIRetryConfig(max_retries=10, initial_sleep_duration_ms=1000),
-                model_output_retry=ModelOutputRetryConfig(max_retries=0),
             ),
             system_instructions=types.CustomSystemInstructions(text=request["instructions"]) if request.get("instructions") else None,
         )
