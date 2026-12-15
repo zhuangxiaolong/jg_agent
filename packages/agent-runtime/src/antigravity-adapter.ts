@@ -42,6 +42,7 @@ const COMMAND_TOOL = {
 const toolCallSchema = z.object({ id: z.string().uuid(), name: z.string().max(100), args: z.record(z.string(), z.unknown()) });
 const sdkEventSchema = z.discriminatedUnion('event', [
   z.object({ event: z.literal('ready') }),
+  z.object({ event: z.literal('status'), text: z.string().min(1).max(500) }),
   z.object({ event: z.literal('delta'), text: z.string() }),
   z.object({ event: z.literal('tool'), call: toolCallSchema }),
   z.object({ event: z.literal('subagent'), action: z.enum(['start', 'done']), name: z.string().max(120), detail: z.string().max(500).optional() }),
@@ -457,6 +458,13 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
           if (settled || abort.signal.aborted) return;
           try {
             if (event.event === 'error') { fail(new Error(this.clean(event.text, 4000))); return; }
+            if (event.event === 'status') {
+              const text = this.clean(event.text, 500).trim();
+              if (text && !['idle', 'running', 'waiting-approval', 'completed', 'failed', 'interrupted'].includes(text)) {
+                this.emit({ threadId, type: 'status', text });
+              }
+              return;
+            }
             if (event.event === 'delta') { delta(event.text); return; }
             if (event.event === 'subagent') {
               const suffix = event.detail ? ` · ${this.clean(event.detail, 240)}` : '';

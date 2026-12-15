@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tmpdir } from 'node:os';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { getRuntimeCapabilities } from '../packages/domain/src/runtime-capabilities';
@@ -379,4 +380,36 @@ test('AntigravityPrewarmPool 预热时透传并规范化中转站 baseUrl 以预
 
 test('AntigravityRuntimeAdapter 能力版本升级至 4 以避免旧会话复用误报未挂载项目', () => {
   assert.equal(ANTIGRAVITY_CAPABILITIES_VERSION, 4);
+});
+
+test('GeminiSseProxy 上游连接被拒绝时返回结构化 502 响应并透出脱敏重试状态', async () => {
+  const python = path.resolve('apps/desktop/resources/runtime/antigravity_sdk/python/python.exe');
+  const script = [
+    'import http.client, json, socket, sys',
+    'from urllib.parse import urlsplit',
+    'sys.path.insert(0, r"' + path.resolve('runtime/antigravity') + '")',
+    'from sse_proxy import GeminiSseProxy',
+    's = socket.socket(); s.bind(("127.0.0.1", 0)); closed_port = s.getsockname()[1]; s.close()',
+    'statuses = []',
+    'with GeminiSseProxy(f"http://127.0.0.1:{closed_port}", on_status=statuses.append) as proxy_url:',
+    '    u = urlsplit(proxy_url)',
+    '    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)',
+    '    conn.request("POST", "/v1beta/models/gemini-test:streamGenerateContent?alt=sse", body=b"{}", headers={"Content-Type": "application/json"})',
+    '    resp = conn.getresponse()',
+    '    body = json.loads(resp.read().decode("utf-8"))',
+    '    conn.close()',
+    'print(json.dumps({"status": resp.status, "body": body, "statuses": statuses}, ensure_ascii=False))',
+  ].join('\n');
+  const output = await new Promise<string>((resolve, reject) => {
+    execFile(python, ['-B', '-c', script], { windowsHide: true, encoding: 'utf8', timeout: 15000 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(stderr || error.message)); else resolve(stdout.trim());
+    });
+  });
+  const parsed = JSON.parse(output) as { status: number; body: { error?: { code?: number; status?: string; message?: string } }; statuses: string[] };
+  assert.equal(parsed.status, 502);
+  assert.equal(parsed.body.error?.code, 502);
+  assert.equal(parsed.body.error?.status, 'UNAVAILABLE');
+  assert.match(parsed.body.error?.message ?? '', /连接被拒绝/);
+  assert.equal(parsed.statuses.length, 1);
+  assert.match(parsed.statuses[0], /连接被拒绝.*重试/);
 });

@@ -6,6 +6,8 @@
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import http.client
+import json
+import socket
 import ssl
 import threading
 import time
@@ -15,7 +17,36 @@ _IDLE_LIMIT = 8
 # 中转站常见 keep-alive 超时为 60 秒，提前淘汰空闲连接以减少命中已被对端关闭的连接。
 _IDLE_MAX_SECONDS = 55
 _STATS_LIMIT = 200
+_RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
+_KEEPALIVE_STATUS_MIN_SECONDS = 5.0
+_KEEPALIVE_STATUS_INTERVAL_SECONDS = 15.0
 _STALE_ERRORS = (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
+
+
+def _format_upstream_error(exc):
+    if isinstance(exc, (TimeoutError, socket.timeout)):
+        return "连接超时"
+    if isinstance(exc, ConnectionRefusedError):
+        return "连接被拒绝"
+    if isinstance(exc, ConnectionResetError):
+        return "连接被对端重置"
+    if isinstance(exc, ConnectionAbortedError):
+        return "连接被中止"
+    if isinstance(exc, BrokenPipeError):
+        return "连接通道已断开"
+    if isinstance(exc, ssl.SSLError):
+        return "TLS 握手或证书校验失败"
+    if isinstance(exc, socket.gaierror):
+        return "域名解析失败"
+    if isinstance(exc, http.client.RemoteDisconnected):
+        return "远端主动断开连接"
+    if isinstance(exc, http.client.BadStatusLine):
+        return "上游返回无效响应头"
+    if isinstance(exc, http.client.HTTPException):
+        return f"HTTP 协议异常（{type(exc).__name__}）"
+    if isinstance(exc, ValueError):
+        return str(exc).strip()[:120] or "中转站地址无效"
+    return f"网络异常（{type(exc).__name__}）"
 
 
 class _ProxyServer(ThreadingHTTPServer):
@@ -24,7 +55,7 @@ class _ProxyServer(ThreadingHTTPServer):
 
 
 class GeminiSseProxy:
-    def __init__(self, base_url=None):
+    def __init__(self, base_url=None, on_status=None):
         self.base_url = (base_url or "").rstrip("/")
         self.server = None
         self.thread = None
@@ -32,6 +63,33 @@ class GeminiSseProxy:
         self._idle = []  # [(key, conn, idle_since)]
         self._stats = []
         self._ssl_context = None
+        self._on_status = on_status
+        self._retry_count = 0
+
+    def set_status_callback(self, callback):
+        with self._lock:
+            self._on_status = callback
+
+    def reset_turn_state(self):
+        with self._lock:
+            stats, self._stats = self._stats, []
+            self._retry_count = 0
+        return stats
+
+    def _next_retry_count(self):
+        with self._lock:
+            self._retry_count += 1
+            return self._retry_count
+
+    def _notify_status(self, text):
+        with self._lock:
+            callback = self._on_status
+        if callback is None or not text:
+            return
+        try:
+            callback(text)
+        except Exception:
+            pass
 
     def set_base_url(self, base_url):
         base = (base_url or "").rstrip("/")
@@ -153,9 +211,47 @@ class GeminiSseProxy:
                     if name.lower() not in {"host", "content-length", "connection", "transfer-encoding", "keep-alive", "accept-encoding"}
                 }
                 headers["Accept-Encoding"] = "identity"
-                key, conn, response, reused = proxy._open("POST", self.path, body, headers)
+                try:
+                    key, conn, response, reused = proxy._open("POST", self.path, body, headers)
+                except Exception as exc:
+                    reason = _format_upstream_error(exc)
+                    retry = proxy._next_retry_count()
+                    proxy._notify_status(f"中转站连接异常（{reason}），等待自动重试（第 {retry} 次）")
+                    elapsed_ms = (time.perf_counter() - started) * 1000
+                    proxy._record({
+                        "status": 502,
+                        "reused": False,
+                        "ttfb_ms": elapsed_ms,
+                        "first_data_ms": elapsed_ms,
+                        "total_ms": elapsed_ms,
+                    })
+                    payload = json.dumps({
+                        "error": {
+                            "code": 502,
+                            "status": "UNAVAILABLE",
+                            "message": f"中转站连接失败：{reason}",
+                        }
+                    }, ensure_ascii=False).encode("utf-8")
+                    try:
+                        self.send_response(502)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Content-Length", str(len(payload)))
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.wfile.write(payload)
+                        self.wfile.flush()
+                    except OSError:
+                        pass
+                    self.close_connection = True
+                    return
                 headers_at = time.perf_counter()
+                if response.status in _RETRYABLE_STATUSES:
+                    retry = proxy._next_retry_count()
+                    proxy._notify_status(f"中转站返回 HTTP {response.status}，等待自动重试（第 {retry} 次）")
+                elif response.status >= 400:
+                    proxy._notify_status(f"中转站返回 HTTP {response.status}")
                 first_data_at = None
+                last_keepalive_status_at = 0.0
                 reusable = False
                 try:
                     self.send_response(response.status)
@@ -166,8 +262,16 @@ class GeminiSseProxy:
                     self.end_headers()
                     pending = b""
                     event_has_data = False
+                    stream_broken = False
                     while True:
-                        chunk = response.read1(8192)
+                        try:
+                            chunk = response.read1(8192)
+                        except (OSError, http.client.HTTPException) as exc:
+                            stream_broken = True
+                            reason = _format_upstream_error(exc)
+                            retry = proxy._next_retry_count()
+                            proxy._notify_status(f"中转站流式响应中断（{reason}），等待自动重试（第 {retry} 次）")
+                            break
                         if not chunk:
                             break
                         pending += chunk
@@ -175,25 +279,37 @@ class GeminiSseProxy:
                         pending = b""
                         if lines and not lines[-1].endswith((b"\n", b"\r")):
                             pending = lines.pop()
-                        for line in lines:
-                            normalized = line.rstrip(b"\r\n")
-                            if normalized.startswith(b":"):
-                                continue
-                            if not normalized:
-                                if event_has_data:
-                                    self.wfile.write(line)
-                                event_has_data = False
-                                continue
-                            if normalized.startswith(b"data:"):
-                                event_has_data = True
-                                if first_data_at is None:
-                                    first_data_at = time.perf_counter()
-                            self.wfile.write(line)
-                        self.wfile.flush()
-                    if pending and not pending.startswith(b":"):
-                        self.wfile.write(pending)
-                        self.wfile.flush()
-                    reusable = not response.will_close
+                        try:
+                            for line in lines:
+                                normalized = line.rstrip(b"\r\n")
+                                if normalized.startswith(b":"):
+                                    if first_data_at is None:
+                                        now = time.perf_counter()
+                                        if now - started >= _KEEPALIVE_STATUS_MIN_SECONDS and (last_keepalive_status_at == 0.0 or now - last_keepalive_status_at >= _KEEPALIVE_STATUS_INTERVAL_SECONDS):
+                                            last_keepalive_status_at = now
+                                            proxy._notify_status(f"已连接中转站，模型处理中（已等待 {int(now - started)} 秒）…")
+                                    continue
+                                if not normalized:
+                                    if event_has_data:
+                                        self.wfile.write(line)
+                                    event_has_data = False
+                                    continue
+                                if normalized.startswith(b"data:"):
+                                    event_has_data = True
+                                    if first_data_at is None:
+                                        first_data_at = time.perf_counter()
+                                self.wfile.write(line)
+                            self.wfile.flush()
+                        except OSError:
+                            stream_broken = True
+                            break
+                    if not stream_broken and pending and not pending.startswith(b":"):
+                        try:
+                            self.wfile.write(pending)
+                            self.wfile.flush()
+                        except OSError:
+                            stream_broken = True
+                    reusable = not stream_broken and not response.will_close
                 finally:
                     response.close()
                     if reusable:

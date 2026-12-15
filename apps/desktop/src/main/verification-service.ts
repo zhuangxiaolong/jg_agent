@@ -390,9 +390,18 @@ function terminate(child: ChildProcess): void {
 }
 
 function safeEnvironment(input?: Record<string, string>): NodeJS.ProcessEnv {
-  const allowed = ['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA', 'COMSPEC', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'ELECTRON_RUN_AS_NODE'];
+  const allowed = new Set([
+    'PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'USERPROFILE', 'HOME', 'HOMEDRIVE', 'HOMEPATH',
+    'APPDATA', 'LOCALAPPDATA', 'COMSPEC', 'SYSTEMDRIVE', 'ALLUSERSPROFILE', 'PROGRAMDATA',
+    'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432', 'COMMONPROGRAMFILES', 'COMMONPROGRAMFILES(X86)', 'COMMONPROGRAMW6432',
+    'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS', 'OS',
+    'DOTNET_ROOT', 'DOTNET_CLI_HOME', 'DOTNET_SKIP_FIRST_TIME_EXPERIENCE', 'NUGET_PACKAGES', 'NUGET_HTTP_CACHE_PATH', 'NUGET_PLUGINS_CACHE_PATH', 'MSBUILDSDKSPATH',
+    'ELECTRON_RUN_AS_NODE',
+  ]);
   const result: NodeJS.ProcessEnv = {};
-  for (const key of allowed) if (process.env[key]) result[key] = process.env[key];
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && allowed.has(key.toUpperCase())) result[key] = value;
+  }
   for (const [key, value] of Object.entries(input ?? {})) {
     if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key) || typeof value !== 'string' || value.length > 8192) throw new Error('验证进程环境变量无效');
     if (key === 'ELECTRON_RUN_AS_NODE' && value !== '1') throw new Error('验证进程运行模式无效');

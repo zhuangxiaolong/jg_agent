@@ -42,6 +42,13 @@ const server = createServer(async (request, response) => {
       return;
     }
   }
+  if (last.includes('思考进度校验')) {
+    const thoughtEvent = { candidates: [{ index: 0, content: { role: 'model', parts: [{ text: 'SECRET_INTERNAL_THOUGHT_DO_NOT_LEAK', thought: true }] } }] };
+    const answerEvent = { candidates: [{ index: 0, content: { role: 'model', parts: [{ text: 'thought-verified' }] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 13, candidatesTokenCount: 4, thoughtsTokenCount: 12, totalTokenCount: 29 } };
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end(`data: ${JSON.stringify(thoughtEvent)}\n\ndata: ${JSON.stringify(answerEvent)}\n\n`);
+    return;
+  }
   if (process.env.JINGGONG_TEST_SDK_TRACE) console.log(JSON.stringify({ url: request.url, lastContent }));
   const listing = lastContent?.parts?.find((part: { functionResponse?: { name?: string } }) => part.functionResponse?.name === 'list_project_files');
   const functionCall = last.includes('读一下这个项目')
@@ -166,8 +173,13 @@ try {
   assert.ok(events.some(event => event.approval?.toolName === 'delete_project_file' && event.approval.state === 'rejected'));
   assert.equal(await readFile(path.join(workspace, 'next.md'), 'utf8'), 'approved');
 
+  assert.equal(await turn(resumed, thread, '思考进度校验'), 'thought-verified');
+  assert.ok(events.some(event => event.type === 'status' && event.text.includes('正在思考')), '收到模型 Thought 分片时应发出通用思考进度提示');
+  assert.ok(!events.some(event => event.text.includes('SECRET_INTERNAL_THOUGHT_DO_NOT_LEAK')), '不得把模型隐藏推理原文透出到事件流');
+
   assert.equal(await turn(resumed, thread, '上游空闲超时后恢复'), 'hello-from-sdk');
   assert.equal(idleTimeoutRetryAttempts, 2, '瞬时 504 后应自动重新发送模型请求');
+  assert.ok(events.some(event => event.type === 'status' && /HTTP 504.*重试/.test(event.text)), '中转站返回 504 自动重试时应透出重试状态');
 
   await assert.rejects(resumed.sendTurn(thread, '连接故障', workspace), /404|NOT_FOUND|fixture model missing/i);
   const cancelId = await resumed.startSession(workspace);

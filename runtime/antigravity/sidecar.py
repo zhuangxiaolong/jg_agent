@@ -30,6 +30,7 @@ from google.antigravity.tools.tool_runner import ToolWithSchema
 from sse_proxy import GeminiSseProxy
 
 MAX_LINE = 1024 * 1024
+THOUGHT_HEARTBEAT_SECONDS = 15.0
 PROTOCOL = sys.stdout
 SUBAGENT_READONLY_TOOLS = {
     "list_project_files",
@@ -212,6 +213,13 @@ def _session_signature(request):
 
 def _elapsed_ms(started):
     return round((time.perf_counter() - started) * 1000, 1)
+
+
+def _sanitize_status(text, api_key=""):
+    cleaned = " ".join(str(text or "").split())
+    if api_key:
+        cleaned = cleaned.replace(api_key, "[已脱敏]")
+    return cleaned[:400]
 
 
 class PersistentSession:
@@ -419,9 +427,37 @@ class PersistentSession:
         prewarm_timings = {key: value for key, value in self.timings.items() if key.startswith("prewarm_")}
         self.timings = {}
         if self.proxy is not None:
-            self.proxy.take_stats()
+            self.proxy.reset_turn_state()
         agent, conversation_id = await self._ensure_agent(request)
+        if self.proxy is not None:
+            self.proxy.reset_turn_state()
         self.timings["local_setup_ms"] = _elapsed_ms(turn_started)
+        api_key = request.get("apiKey") or ""
+        loop = asyncio.get_running_loop()
+        turn_active = True
+        last_status_text = None
+        last_status_at = 0.0
+
+        def emit_status(text, min_interval=0.0):
+            nonlocal last_status_text, last_status_at
+            if not turn_active:
+                return
+            cleaned = _sanitize_status(text, api_key)
+            if not cleaned:
+                return
+            now = time.monotonic()
+            if cleaned == last_status_text and now - last_status_at < max(min_interval, 1.0):
+                return
+            last_status_text = cleaned
+            last_status_at = now
+            emit("status", text=cleaned)
+
+        def on_proxy_status(text):
+            try:
+                loop.call_soon_threadsafe(emit_status, text, 0.5)
+            except RuntimeError:
+                pass
+
         parts = [request["prompt"]]
         for image in request.get("images", []):
             image_path = Path(image["path"])
@@ -432,30 +468,59 @@ class PersistentSession:
             if not image_bytes or len(image_bytes) > 20 * 1024 * 1024:
                 raise ValueError("图片为空或超过 20 MiB")
             parts.append(types.Image(data=image_bytes, mime_type=mime_type))
-        chat_started = time.perf_counter()
-        response = await agent.chat(parts)
-        self.timings["chat_dispatch_ms"] = _elapsed_ms(chat_started)
-        subagent_calls = {}
-        async for chunk in response.chunks:
-            if "first_chunk_ms" not in self.timings:
-                self.timings["first_chunk_ms"] = _elapsed_ms(turn_started)
-            if isinstance(chunk, types.Text):
-                token = chunk.text
-                if token and "first_token_ms" not in self.timings:
-                    self.timings["first_token_ms"] = _elapsed_ms(turn_started)
-                for offset in range(0, len(token), 4096):
-                    emit("delta", text=token[offset:offset + 4096])
-            elif isinstance(chunk, types.ToolCall) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
-                args = chunk.args if isinstance(chunk.args, dict) else {}
-                sub_name = str(args.get("subagent_type") or args.get("type_name") or args.get("name") or args.get("role") or "subagent")[:120]
-                detail = str(args.get("role") or args.get("description") or args.get("prompt") or "")[:300]
-                if chunk.id:
-                    subagent_calls[chunk.id] = sub_name
-                emit("subagent", action="start", name=sub_name, detail=detail)
-            elif isinstance(chunk, types.ToolResult) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
-                sub_name = subagent_calls.pop(chunk.id, "subagent") if chunk.id else "subagent"
-                detail = str(chunk.error)[:300] if chunk.error else ""
-                emit("subagent", action="done", name=sub_name, detail=detail)
+        if self.proxy is not None:
+            self.proxy.set_status_callback(on_proxy_status)
+        try:
+            chat_started = time.perf_counter()
+            response = await agent.chat(parts)
+            self.timings["chat_dispatch_ms"] = _elapsed_ms(chat_started)
+            subagent_calls = {}
+            thinking_started = None
+            last_thought_emit = 0.0
+            async for chunk in response.chunks:
+                if "first_chunk_ms" not in self.timings:
+                    self.timings["first_chunk_ms"] = _elapsed_ms(turn_started)
+                if isinstance(chunk, types.Thought):
+                    # 仅透出通用思考进度，不转发模型隐藏推理文本，并做时间节流避免刷屏。
+                    now = time.monotonic()
+                    if thinking_started is None:
+                        thinking_started = now
+                        last_thought_emit = now
+                        emit_status("Antigravity 正在思考…")
+                    elif now - last_thought_emit >= THOUGHT_HEARTBEAT_SECONDS:
+                        last_thought_emit = now
+                        elapsed_sec = max(1, int(now - thinking_started))
+                        emit_status(f"Antigravity 正在持续思考（已用时 {elapsed_sec} 秒）…")
+                elif isinstance(chunk, types.Text):
+                    thinking_started = None
+                    last_thought_emit = 0.0
+                    token = chunk.text
+                    if token and "first_token_ms" not in self.timings:
+                        self.timings["first_token_ms"] = _elapsed_ms(turn_started)
+                    for offset in range(0, len(token), 4096):
+                        emit("delta", text=token[offset:offset + 4096])
+                elif isinstance(chunk, types.ToolCall) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
+                    thinking_started = None
+                    last_thought_emit = 0.0
+                    args = chunk.args if isinstance(chunk.args, dict) else {}
+                    sub_name = str(args.get("subagent_type") or args.get("type_name") or args.get("name") or args.get("role") or "subagent")[:120]
+                    detail = str(args.get("role") or args.get("description") or args.get("prompt") or "")[:300]
+                    if chunk.id:
+                        subagent_calls[chunk.id] = sub_name
+                    emit("subagent", action="start", name=sub_name, detail=detail)
+                elif isinstance(chunk, types.ToolResult) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
+                    thinking_started = None
+                    last_thought_emit = 0.0
+                    sub_name = subagent_calls.pop(chunk.id, "subagent") if chunk.id else "subagent"
+                    detail = str(chunk.error)[:300] if chunk.error else ""
+                    emit("subagent", action="done", name=sub_name, detail=detail)
+                elif isinstance(chunk, (types.ToolCall, types.ToolResult)):
+                    thinking_started = None
+                    last_thought_emit = 0.0
+        finally:
+            turn_active = False
+            if self.proxy is not None:
+                self.proxy.set_status_callback(None)
         if response.stop_reason and response.stop_reason != types.StopReason.UNSPECIFIED:
             raise RuntimeError(f"SDK 未正常完成：{response.stop_reason.name}")
         usage = response.usage_metadata

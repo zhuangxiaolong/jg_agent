@@ -162,3 +162,42 @@ test('查看历史时当前工作区指纹变化会标记证据过期', async ()
     await rm(data, { recursive: true, force: true });
   }
 });
+
+test('验证子进程保留 Windows 构建所需环境变量（如 ProgramFiles）且继续拦截凭据变量', async () => {
+  const workspace = await createWorkspace();
+  const data = await mkdtemp(path.join(os.tmpdir(), 'jinggong-evidence-env-'));
+  try {
+    const result = await new VerificationRunService().execute({
+      projectId,
+      projectName: 'verification-fixture',
+      sessionId,
+      workspacePath: workspace.root,
+      evidenceRoot: path.join(data, 'evidence'),
+      runType: 'build',
+      executable: process.execPath,
+      args: ['-e', 'console.log(JSON.stringify({ programFiles: process.env.ProgramFiles || process.env.PROGRAMFILES || "", hasSecret: "TEST_API_SECRET" in process.env }))'],
+      timeoutMs: 10_000,
+    });
+    assert.equal(result.record.status, 'passed');
+    const out = JSON.parse((await readFile(path.join(result.evidenceDirectory, 'stdout.log'), 'utf8')).trim()) as { programFiles: string; hasSecret: boolean };
+    if (process.platform === 'win32') {
+      assert.ok(out.programFiles.length > 0, 'Windows 下必须透传 ProgramFiles 以避免 dotnet/NuGet 报 path1 为空');
+    }
+    assert.equal(out.hasSecret, false);
+    await assert.rejects(new VerificationRunService().execute({
+      projectId,
+      projectName: 'verification-fixture',
+      sessionId,
+      workspacePath: workspace.root,
+      evidenceRoot: path.join(data, 'evidence'),
+      runType: 'build',
+      executable: process.execPath,
+      args: ['-e', ''],
+      environment: { MY_SECRET: 'value' },
+      timeoutMs: 10_000,
+    }), /不能通过环境变量传入凭据/);
+  } finally {
+    await workspace.cleanup();
+    await rm(data, { recursive: true, force: true });
+  }
+});

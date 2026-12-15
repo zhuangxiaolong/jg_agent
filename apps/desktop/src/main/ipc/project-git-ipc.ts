@@ -1,7 +1,7 @@
 import { dialog, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { lstat } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { taskContentHash } from '../../../../../packages/agent-orchestrator/src';
@@ -14,6 +14,28 @@ import type { MainIpcContext } from './context';
 
 const workspaceRoleSchema = z.enum(['frontend', 'backend', 'common', 'service', 'test', 'deployment', 'docs', 'other']);
 const workspaceAccessSchema = z.enum(['read', 'write']);
+
+/** 从构建验证日志中提取关键错误摘要，避免用户只看到退出码无法定位原因。 */
+async function summarizeBuildFailure(evidenceDirectory: string): Promise<string> {
+  const parts: string[] = [];
+  for (const name of ['stderr.log', 'stdout.log']) {
+    const text = await readFile(path.join(evidenceDirectory, name), 'utf8').catch(() => '');
+    if (text.trim()) parts.push(text);
+  }
+  if (!parts.length) return '';
+  const lines = parts.join('\n').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const errorLines: string[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    if (!/(?:^|[:\s])(?:error(?:\s+[A-Z]+\d+)?\s*:|MSB\d+:|CS\d+:|TS\d+:|ERR!)/i.test(line)) continue;
+    if (seen.has(line)) continue;
+    seen.add(line);
+    errorLines.push(line);
+    if (errorLines.length >= 2) break;
+  }
+  const selected = errorLines.length ? errorLines.join('；') : lines.slice(-2).join('；');
+  return selected.length > 260 ? `${selected.slice(0, 259)}…` : selected;
+}
 
 export function registerProjectGitIpc(ctx: MainIpcContext): void {
   const {
@@ -56,8 +78,9 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
         publishVerification({ runId, sessionId: session.id, state: 'completed', status: result.record.status, processStatus: result.record.processStatus, exitCode: result.record.exitCode });
       }
       if (result.record.status !== 'passed') {
+        const detail = result.record.status === 'failed' ? clean(await summarizeBuildFailure(result.evidenceDirectory)) : '';
         const reason = result.record.status === 'failed'
-          ? `构建失败（退出码 ${result.record.exitCode ?? '未知'}）`
+          ? `构建失败（退出码 ${result.record.exitCode ?? '未知'}）${detail ? `：${detail}` : ''}`
           : result.record.processStatus === 'timed_out'
             ? '构建超时'
             : result.record.processStatus === 'cancelled'
@@ -66,7 +89,7 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
                 ? '构建过程中工作区文件发生变化，无法确认构建一致性'
                 : `构建未确认通过（${result.record.status}）`;
         if (session) emit(session.id, 'tool', `推送前构建未通过：${reason}，已取消推送`);
-        throw new Error(`推送前构建未通过：${reason}，已取消推送。请修复后重试。`);
+        throw new Error(`推送前构建未通过：${reason}，已取消推送。请修复后重试`);
       }
       if (session) emit(session.id, 'tool', `推送前构建通过（耗时 ${result.record.durationMs} ms）`);
     } catch (error) {

@@ -127,7 +127,7 @@ test('git:push 在推送前构建失败时阻止推送到远端', async () => {
     await f.sessionGit.commit(f.session, await f.sessionGit.prepare(f.session), { message: '待验证提交' });
 
     const pushHandler = f.handlers.get('git:push')!;
-    await assert.rejects(async () => { await pushHandler(f.session.id, 'origin'); }, /推送前构建未通过.*构建失败/);
+    await assert.rejects(async () => { await pushHandler(f.session.id, 'origin'); }, /推送前构建未通过.*构建失败.*compile error/);
 
     const remoteAfter = await git(f.remote, ['rev-parse', 'refs/heads/main']);
     assert.equal(remoteAfter, remoteBefore);
