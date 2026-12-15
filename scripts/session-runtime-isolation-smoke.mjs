@@ -81,7 +81,7 @@ try {
           const message = JSON.parse(line);
           if (message.id === undefined) continue;
           const params = message.params ?? {};
-          if (message.method === 'initialize') reply(message.id, { userAgent: /jinggong-runtime/i.test(String(command)) ? 'jinggong_runtime/0.1.0' : 'codex_cli_rs/0.156.1' });
+          if (message.method === 'initialize') reply(message.id, { userAgent: /jinggong-runtime/i.test(String(command)) ? 'jinggong_runtime/0.1.0' : 'codex_cli_rs/0.177.4' });
           else if (message.method === 'thread/start' || message.method === 'thread/resume') {
             item.threadId = params.threadId ?? randomUUID();
             reply(message.id, threadResult(item.threadId, params.cwd, params.approvalPolicy));

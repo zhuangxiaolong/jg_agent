@@ -16,7 +16,7 @@ import { buildClaudeExecutionInstructions, claudeReasoningOptions } from './clau
 import { normalizeRuntimeUsage } from '../../domain/src/usage';
 
 /** 当前 PoC 锁定的官方 SDK 版本。正式打包时必须与 native binary 一起锁定。 */
-export const CLAUDE_AGENT_SDK_RUNTIME_VERSION = '0.3.319';
+export const CLAUDE_AGENT_SDK_RUNTIME_VERSION = '0.3.347';
 export const CLAUDE_AGENT_SDK_RUNTIME_KIND = 'claude_agent_sdk' as RuntimeKind;
 const CLAUDE_BROWSER_TOOL_NAME = `mcp__jinggong_browser__${BROWSER_TOOL.name}`;
 /** 等待模型时连续没有 SDK 事件的保护窗口。 */

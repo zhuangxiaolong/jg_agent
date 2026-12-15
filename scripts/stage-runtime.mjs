@@ -12,12 +12,12 @@ const codexTarget = path.resolve('apps/desktop/resources/runtime/codex');
 const claudeSource = path.resolve('node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe');
 const claudeTarget = path.resolve(runtimeRoot, 'claude_agent_sdk');
 const pkg = JSON.parse(await readFile('node_modules/@openai/codex/package.json', 'utf8'));
-if (pkg.version !== '0.156.1' || pkg.license !== 'Apache-2.0') throw new Error('运行时版本或许可证与锁定值不符');
+if (pkg.version !== '0.177.4' || pkg.license !== 'Apache-2.0') throw new Error('运行时版本或许可证与锁定值不符');
 
 const claudeSdkPackage = JSON.parse(await readFile('node_modules/@anthropic-ai/claude-agent-sdk/package.json', 'utf8'));
 const lockfile = JSON.parse(await readFile('package-lock.json', 'utf8'));
 const lockedClaudeBinary = lockfile.packages?.['node_modules/@anthropic-ai/claude-agent-sdk-win32-x64'];
-if (claudeSdkPackage.version !== '0.3.319'
+if (claudeSdkPackage.version !== '0.3.347'
   || claudeSdkPackage.optionalDependencies?.['@anthropic-ai/claude-agent-sdk-win32-x64'] !== claudeSdkPackage.version
   || lockedClaudeBinary?.version !== claudeSdkPackage.version
   || !existsSync(claudeSource)) {
