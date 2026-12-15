@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -102,6 +102,19 @@ test('Jira 自动带入仅识别当前会话变更中的 Markdown 文件', async
     const added = await manager.addSessionMarkdown(session);
     assert.deepEqual(added.map(file => file.name).sort(), ['前端对接.md', '测试报告.MD'].sort());
     assert.equal(added[0].preview, undefined);
+
+    // 重复点击“带入最新测试结果”时，未变更的会话 MD 仍能被识别并返回（便于前端移除后重新带入）
+    const repeated = await manager.addSessionMarkdown(session);
+    assert.deepEqual(repeated.map(file => file.name).sort(), ['前端对接.md', '测试报告.MD'].sort());
+
+    // 子目录（如 Doc/）中的 MD 文件也会被自动识别，且忽略 bin/obj 等构建目录
+    await mkdir(path.join(root, 'Doc'), { recursive: true });
+    await mkdir(path.join(root, 'bin'), { recursive: true });
+    await writeFile(path.join(root, 'Doc', 'LJMES-359接口测试报告.md'), '# 接口测试报告');
+    await writeFile(path.join(root, 'bin', 'ignore.md'), '# 构建输出应忽略');
+    const nested = await sessionMarkdownFiles(session);
+    assert.ok(nested.some(file => path.basename(file) === 'LJMES-359接口测试报告.md'));
+    assert.ok(!nested.some(file => path.basename(file) === 'ignore.md'));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

@@ -15,14 +15,24 @@ export function JiraWorkflow({ issue, projectKey, onUpdated }: { issue: JiraIssu
   const [dragging, setDragging] = useState(false);
   const dragDepth = useRef(0), addingAttachments = useRef(false);
   async function run(action: () => Promise<void>) { setPending(true); setError(''); try { await action(); } catch (error) { setError(readableError(error)); } finally { setPending(false); } }
-  async function fetchWorkflow(replace = false) { const result = await window.jinggong.getJiraWorkflow(issue.key, projectKey); setTransitions(result.transitions); setUsers(result.assignees); setReporter(result.reporter); setSessionId(result.sessionId); if (!loaded || replace) setComment(result.testResult); setLoaded(true); setTransition(''); }
+  async function fetchWorkflow(replace = false) { const result = await window.jinggong.getJiraWorkflow(issue.key, projectKey); setTransitions(result.transitions); setUsers(result.assignees); setReporter(result.reporter); setSessionId(result.sessionId); if (!loaded || replace) setComment(result.testResult); setLoaded(true); setTransition(''); return result; }
   async function load(replace = false) {
     await run(async () => {
-      await fetchWorkflow(replace);
+      const workflow = await fetchWorkflow(replace);
       if (replace) {
-        const selected = sessionId ? await window.jinggong.addJiraSessionMarkdown(issue.key, sessionId) : [];
-        if (selected.length) setImages(current => [...current, ...selected]);
-        setNotice(selected.length ? `已识别当前会话生成的 ${selected.length} 个 Markdown 文件，并加入待提交附件。` : '当前会话没有可带入的 Markdown 文件。');
+        const targetSessionId = workflow.sessionId;
+        const selected = targetSessionId ? await window.jinggong.addJiraSessionMarkdown(issue.key, targetSessionId, projectKey) : [];
+        let addedCount = 0;
+        if (selected.length) {
+          const existingIds = new Set(images.map(item => item.id));
+          const existingNames = new Set(images.map(item => item.name));
+          const unique = selected.filter(item => !existingIds.has(item.id) && !existingNames.has(item.name));
+          const availableSlots = Math.max(0, 20 - images.length);
+          const toAppend = unique.slice(0, availableSlots);
+          addedCount = toAppend.length;
+          if (toAppend.length) setImages(current => [...current, ...toAppend]);
+        }
+        setNotice(addedCount ? `已识别当前会话生成的 ${addedCount} 个 Markdown 文件，并加入待提交附件。` : selected.length ? `当前会话生成的 ${selected.length} 个 Markdown 文件已在待提交附件中。` : '当前会话没有可带入的 Markdown 文件。');
       }
     });
   }

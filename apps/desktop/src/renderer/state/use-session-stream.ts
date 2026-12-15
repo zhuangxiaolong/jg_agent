@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentEvent, Bootstrap, CompletionSound, DesktopApi, RuntimeHealth, RuntimeKind, Session, SessionStatus, WorkMode } from '../../../../../packages/domain/src';
 import { compactAgentEvent, hidesRuntimeToolEvents, sessionDisplayName } from '../branding';
 import { playCompletionSound } from '../completion-sound';
 import { latestRunningIndicator, runningIndicatorDetails } from '../running-indicator';
-import { isSessionRunActive } from '../session-run-state';
+import { isSessionRunActive, reconcileModeRunningSessions } from '../session-run-state';
 import { pendingRuntimeApprovals } from '../session-runtime-selection';
 import { message, statusLabels } from '../utils/session-format';
 import { mergeEvents, mergeRendererEvents, rendererEvents, timeline } from '../utils/timeline';
@@ -44,10 +44,45 @@ export function useSessionStream(options: {
   const [events, setEvents] = useState<Record<string, AgentEvent[]>>({});
   const [statuses, setStatuses] = useState<Record<string, SessionStatus>>({});
   const [sendingSessions, setSendingSessions] = useState<ReadonlySet<string>>(new Set());
+  const [runningSessionIds, setRunningSessionIds] = useState<ReadonlySet<string>>(new Set());
   const [workingExpanded, setWorkingExpanded] = useState(false);
   const pendingSendCounts = useRef(new Map<string, number>());
   const runningSessions = useRef(new Set<string>());
   const sendingSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
+
+  const commitRunningSessions = useCallback((next: Set<string>) => {
+    const prev = runningSessions.current;
+    if (prev.size === next.size && [...prev].every(id => next.has(id))) return;
+    runningSessions.current = next;
+    setRunningSessionIds(next);
+  }, []);
+
+  const markSessionRunning = useCallback((id: string) => {
+    if (!id || runningSessions.current.has(id)) return;
+    const next = new Set(runningSessions.current);
+    next.add(id);
+    runningSessions.current = next;
+    setRunningSessionIds(next);
+  }, []);
+
+  const clearSessionRunning = useCallback((id: string): boolean => {
+    if (!id || !runningSessions.current.has(id)) return false;
+    const next = new Set(runningSessions.current);
+    next.delete(id);
+    runningSessions.current = next;
+    setRunningSessionIds(next);
+    return true;
+  }, []);
+
+  const reconcileRunningSessions = useCallback((snapshot: Bootstrap, observedRunStatuses?: ReadonlySet<string>) => {
+    const next = reconcileModeRunningSessions(
+      runningSessions.current,
+      snapshot.sessions.map(item => item.id),
+      snapshot.activeSessionIds ?? [],
+      { observedRunStatuses, sendingSessionIds: sendingSessionIdsRef.current },
+    );
+    commitRunningSessions(next);
+  }, [commitRunningSessions]);
   const attentionNotifiedSessions = useRef(new Set<string>());
   const uiRenderMarkedSessions = useRef(new Set<string>());
   const pendingUiRenderSessions = useRef(new Set<string>());
@@ -97,9 +132,7 @@ export function useSessionStream(options: {
     loadModeSnapshot(mode).then(snapshot => {
       if (!alive || snapshot.mode !== mode) return;
       const next = mergeRuntimeSnapshot(snapshot, healthVersion);
-      for (const id of next.activeSessionIds ?? []) {
-        if (!observedRunStatuses.has(id)) runningSessions.current.add(id);
-      }
+      reconcileRunningSessions(next, observedRunStatuses);
       bootstrapping = false;
       modeSnapshots.current[mode] = next;
       applyModeSnapshot(next, mode);
@@ -146,18 +179,23 @@ export function useSessionStream(options: {
           playCompletionSound('bright');
         }
       }
+      let wasRunning = false;
+      if (event.type === 'status' && ['running', 'waiting-approval'].includes(event.text)) {
+        if (bootstrapping) observedRunStatuses.add(event.sessionId);
+        if (event.text === 'running') { uiRenderMarkedSessions.current.delete(event.sessionId); pendingUiRenderSessions.current.delete(event.sessionId); }
+        markSessionRunning(event.sessionId);
+      } else if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) {
+        if (bootstrapping) observedRunStatuses.add(event.sessionId);
+        wasRunning = clearSessionRunning(event.sessionId);
+      }
       if (!visibleSessionIds.current.has(event.sessionId)) return;
       pendingEvents.push(event);
       if (event.type === 'status' && event.text in statusLabels) {
         setStatuses(current => ({ ...current, [event.sessionId]: event.text as SessionStatus }));
-        if (bootstrapping && ['running', 'waiting-approval', 'completed', 'failed', 'interrupted'].includes(event.text)) observedRunStatuses.add(event.sessionId);
       }
       if (event.type === 'status' && ['running', 'waiting-approval'].includes(event.text)) {
-        if (event.text === 'running') { uiRenderMarkedSessions.current.delete(event.sessionId); pendingUiRenderSessions.current.delete(event.sessionId); }
-        runningSessions.current.add(event.sessionId);
         if (event.sessionId === selectedSessionRef.current) setWorkingExpanded(false);
       } else if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) {
-        const wasRunning = runningSessions.current.delete(event.sessionId);
         if (wasRunning && event.text === 'completed') {
           if (mode === 'development') void refreshDiffRef.current(event.sessionId);
           setUnread(current => ({ ...current, [event.sessionId]: event.id }));
@@ -220,7 +258,7 @@ export function useSessionStream(options: {
 
   const status = sessionId ? statuses[sessionId] || session?.status || 'idle' : 'idle';
   // status 是持久化展示状态，异常退出后可能仍为 running；输入锁定只看当前进程实际活动任务。
-  const running = isSessionRunActive(sessionId, runningSessions.current, sendingSessions);
+  const running = isSessionRunActive(sessionId, runningSessionIds, sendingSessions);
   const sessionEvents = events[sessionId] || [];
 
   const latestTurnExpert = useMemo(() => {
@@ -254,7 +292,8 @@ export function useSessionStream(options: {
 
   return {
     events, setEvents, statuses, setStatuses, sendingSessions, setSendingSessions,
-    pendingSendCounts, runningSessions, sendingSessionIdsRef, runtimeKindsRef,
+    pendingSendCounts, runningSessions, runningSessionIds, markSessionRunning, clearSessionRunning, reconcileRunningSessions,
+    sendingSessionIdsRef, runtimeKindsRef,
     selectedSessionRef, sessionNames, workingExpanded, setWorkingExpanded,
     status, running, sessionEvents, latestTurnExpert, runtimeApprovals, rows,
     workingDetails, latestWorkingInfo, activityEvents,

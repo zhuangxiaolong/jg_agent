@@ -46,6 +46,9 @@ export function useSessionActions(options: {
   setSendingSessions: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>;
   pendingSendCounts: { current: Map<string, number> };
   runningSessions: React.MutableRefObject<Set<string>>;
+  markSessionRunning: (id: string) => void;
+  clearSessionRunning: (id: string) => boolean;
+  reconcileRunningSessions: (snapshot: Bootstrap) => void;
   sendingSessionIdsRef: React.MutableRefObject<ReadonlySet<string>>;
   runtimeKindsRef: { current: Map<string, RuntimeKind> };
   selectedSessionRef: React.MutableRefObject<string>;
@@ -63,7 +66,7 @@ export function useSessionActions(options: {
     setSessionId, sessionRuntimeKind, runtimeRetired, running, busy, setBusy, setError, setNotice,
     setSessionSettingsOpen, setNewSessionMenu, setInspector, layoutRef, changeLayout, refresh,
     isCurrentMode, updateSession, modeSwitching, setEvents, setStatuses, setUnread, setBrowserStates,
-    sendingSessions, setSendingSessions, pendingSendCounts, runningSessions, sendingSessionIdsRef,
+    sendingSessions, setSendingSessions, pendingSendCounts, runningSessions, markSessionRunning, clearSessionRunning, reconcileRunningSessions, sendingSessionIdsRef,
     runtimeKindsRef, selectedSessionRef, sessionNames, runtimeApprovals, setWorkingExpanded,
     setDiffs, setSelectedFile, setDiffExpanded, setDiffError, refreshDiff,
   } = options;
@@ -450,7 +453,7 @@ export function useSessionActions(options: {
     const id = session.id;
     const wasRunning = isSessionRunActive(id, runningSessions.current, sendingSessions);
     pendingSendCounts.current.set(id, (pendingSendCounts.current.get(id) ?? 0) + 1);
-    runningSessions.current.add(id);
+    markSessionRunning(id);
     setWorkingExpanded(false); setError(''); setNotice('');
     setSendingSessions(current => new Set(current).add(id));
     setStatuses(current => ({ ...current, [id]: 'running' }));
@@ -460,12 +463,14 @@ export function useSessionActions(options: {
       if (selectedSessionRef.current === id && result?.queued) setNotice('补充任务已排队，将在当前任务结束后依次执行。');
       else if (selectedSessionRef.current === id && result?.steered) setNotice('补充任务已发送到当前运行任务。');
       const next = await refresh();
+      reconcileRunningSessions(next);
+      if (!result?.queued && !result?.steered && !(next.activeSessionIds ?? []).includes(id)) clearSessionRunning(id);
       const latest = next.sessions.find(item => item.id === id);
       if (latest) setStatuses(current => ({ ...current, [id]: latest.status }));
       const saved = await api.getEvents(id);
       setEvents(current => ({ ...current, [id]: mergeRendererEvents(saved, current[id] || [], runtimeKindsRef.current.get(id)) }));
     } catch (reason) {
-      if (!wasRunning) runningSessions.current.delete(id);
+      if (!wasRunning) clearSessionRunning(id);
       if (selectedSessionRef.current === id) setError(message(reason));
       if (!wasRunning) setStatuses(current => ({ ...current, [id]: 'failed' }));
       setSessionDrafts(current => {
@@ -482,7 +487,7 @@ export function useSessionActions(options: {
   async function sendGovernancePrompt(targetSessionId: string, text: string) {
     if (isSessionRunActive(targetSessionId, runningSessions.current, sendingSessionIdsRef.current) || pendingSendCounts.current.has(targetSessionId)) throw new Error('当前会话已有任务运行，请等待结束后再执行计划阶段');
     pendingSendCounts.current.set(targetSessionId, 1);
-    runningSessions.current.add(targetSessionId);
+    markSessionRunning(targetSessionId);
     setSendingSessions(current => new Set(current).add(targetSessionId));
     setStatuses(current => ({ ...current, [targetSessionId]: 'running' }));
     let dispatched = false;
@@ -490,12 +495,14 @@ export function useSessionActions(options: {
       await api.sendTurn(targetSessionId, text);
       dispatched = true;
       const next = await refresh();
+      reconcileRunningSessions(next);
+      if (!(next.activeSessionIds ?? []).includes(targetSessionId)) clearSessionRunning(targetSessionId);
       const latest = next.sessions.find(item => item.id === targetSessionId);
       if (latest) setStatuses(current => ({ ...current, [targetSessionId]: latest.status }));
       const saved = await api.getEvents(targetSessionId);
       setEvents(current => ({ ...current, [targetSessionId]: mergeRendererEvents(saved, current[targetSessionId] || [], runtimeKindsRef.current.get(targetSessionId)) }));
     } catch (reason) {
-      if (!dispatched) { runningSessions.current.delete(targetSessionId); setStatuses(current => ({ ...current, [targetSessionId]: 'failed' })); }
+      if (!dispatched) { clearSessionRunning(targetSessionId); setStatuses(current => ({ ...current, [targetSessionId]: 'failed' })); }
       if (selectedSessionRef.current === targetSessionId) setError(message(reason));
       throw reason;
     } finally {
@@ -534,8 +541,20 @@ export function useSessionActions(options: {
 
   async function cancel() {
     if (!sessionId) return;
-    try { await api.cancelRun(sessionId); setNotice('取消请求已发送，正在等待精工Agent引擎停止。'); }
-    catch (reason) { setError(message(reason)); }
+    const id = sessionId;
+    try {
+      await api.cancelRun(id);
+      const next = await refresh();
+      reconcileRunningSessions(next);
+      if (!(next.activeSessionIds ?? []).includes(id)) {
+        clearSessionRunning(id);
+        const latest = next.sessions.find(item => item.id === id);
+        if (latest) setStatuses(current => ({ ...current, [id]: latest.status }));
+        setNotice('当前会话已停止。');
+      } else {
+        setNotice('取消请求已发送，正在等待精工Agent引擎停止。');
+      }
+    } catch (reason) { setError(message(reason)); }
   }
 
   return {

@@ -352,7 +352,13 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     }
     if (mainTicket) await agentTaskRunner?.cancelForOrchestration(session.id, mainTicket.orchestrationId);
     else await agentTaskRunner?.cancelForSession(session.id);
-    if (!mainTicket) return;
+    if (!mainTicket) {
+      if (!ticket && (session.status === 'running' || session.status === 'waiting-approval')) {
+        store.saveSession({ ...session, status: 'interrupted' });
+        emit(session.id, 'status', 'interrupted', undefined, 'session.cancelled');
+      }
+      return;
+    }
     const candidate = runtimes.getForTicket(mainTicket);
     try { if (candidate && session.runtimeThreadId) await candidate.cancelRun(session.runtimeThreadId); }
     catch { emit(session.id, 'error', 'Runtime 中断请求失败，正在关闭任务进程'); }

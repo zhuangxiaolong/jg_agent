@@ -49,9 +49,11 @@ const jiraAttachmentSourceSchema = z.union([
 ]);
 export const jiraAttachmentPathsSchema = z.array(z.string().min(1).max(32767).refine(value => !value.includes('\0') && path.isAbsolute(value), '附件路径无效')).min(1).max(20, '每次最多选择 20 个附件');
 export const jiraAttachmentSourcesSchema = z.array(jiraAttachmentSourceSchema).min(1).max(20, '每次最多选择 20 个附件');
-interface ImageEntry { name: string; bytes: Uint8Array; mimeType: string; preview?: string; uploaded?: { scope: string; key: string; id: string; name: string } }
+interface ImageEntry { name: string; bytes: Uint8Array; mimeType: string; preview?: string; sourcePath?: string; mtimeMs?: number; uploaded?: { scope: string; key: string; id: string; name: string } }
 
 const MAX_SESSION_MARKDOWN_FILES = 20;
+const MAX_SESSION_MARKDOWN_SCAN = 200;
+const IGNORED_MARKDOWN_DIRS = new Set(['.git', 'node_modules', 'dist', 'bin', 'obj', '.vs', 'packages']);
 
 /** 只读取当前会话工作区内、会话创建后生成的 Markdown 普通文件。 */
 export async function sessionMarkdownFiles(session: Session): Promise<string[]> {
@@ -60,22 +62,22 @@ export async function sessionMarkdownFiles(session: Session): Promise<string[]> 
   if (!Number.isFinite(createdAt)) throw new Error('会话创建时间无效，无法识别 Markdown 文件');
   const results: Array<{ filename: string; mtimeMs: number }> = [];
   const visit = async (directory: string): Promise<void> => {
-    if (results.length >= MAX_SESSION_MARKDOWN_FILES) return;
+    if (results.length >= MAX_SESSION_MARKDOWN_SCAN) return;
     let entries;
     try { entries = await readdir(directory, { withFileTypes: true }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-      if (results.length >= MAX_SESSION_MARKDOWN_FILES || ['.git', 'node_modules', 'dist'].includes(entry.name.toLowerCase())) continue;
+      if (results.length >= MAX_SESSION_MARKDOWN_SCAN || IGNORED_MARKDOWN_DIRS.has(entry.name.toLowerCase())) continue;
       const filename = path.join(directory, entry.name);
       if (entry.isDirectory()) { await visit(filename); continue; }
       if (!entry.isFile() || !/\.md$/i.test(entry.name)) continue;
       const info = await lstat(filename);
-      if (!info.isFile() || info.isSymbolicLink() || info.size > 8 * 1024 * 1024 || info.mtimeMs < createdAt) continue;
+      if (!info.isFile() || info.isSymbolicLink() || info.size > 8 * 1024 * 1024 || info.mtimeMs < createdAt - 1000) continue;
       results.push({ filename, mtimeMs: info.mtimeMs });
     }
   };
   await visit(root);
-  return results.sort((left, right) => right.mtimeMs - left.mtimeMs).map(item => item.filename);
+  return results.sort((left, right) => right.mtimeMs - left.mtimeMs).slice(0, MAX_SESSION_MARKDOWN_FILES).map(item => item.filename);
 }
 
 export class JiraTestImages {
@@ -87,10 +89,10 @@ export class JiraTestImages {
     const fileTypes: Record<string, string> = { '.md': 'text/markdown', '.txt': 'text/plain', '.log': 'text/plain', '.sql': 'text/plain', '.csv': 'text/csv', '.json': 'application/json', '.xml': 'application/xml', '.pdf': 'application/pdf', '.zip': 'application/zip', '.doc': 'application/msword', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xls': 'application/vnd.ms-excel', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
     for (const item of input) {
       const source: JiraAttachmentSource = typeof item === 'string' ? { kind: 'path', path: item } : item;
-      let filename: string, bytes: Buffer, sourceMimeType = '';
+      let filename: string, bytes: Buffer, sourceMimeType = '', sourcePath: string | undefined, mtimeMs: number | undefined;
       if (source.kind === 'path') {
         const stat = await lstat(source.path); if (!stat.isFile() || stat.size > 8 * 1024 * 1024) throw new Error('附件须为不超过 8 MiB 的普通文件');
-        filename = path.basename(source.path); bytes = await readFile(source.path);
+        filename = path.basename(source.path); bytes = await readFile(source.path); sourcePath = path.resolve(source.path); mtimeMs = stat.mtimeMs;
       } else {
         filename = source.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() || '粘贴附件.bin'; bytes = Buffer.from(source.bytes); sourceMimeType = source.mimeType.toLowerCase();
       }
@@ -99,7 +101,7 @@ export class JiraTestImages {
       const extension = path.extname(filename).toLowerCase(), imageType = types[extension] ?? (Object.values(types).includes(sourceMimeType) ? sourceMimeType : undefined);
       const mimeType = imageType ? inspectJiraImage(bytes, imageType).mimeType : (sourceMimeType || fileTypes[extension] || 'application/octet-stream');
       if (imageType && !path.extname(filename)) filename += imageType.endsWith('jpeg') ? '.jpg' : `.${imageType.slice(imageType.indexOf('/') + 1)}`;
-      staged.push([randomUUID(), { name: filename, bytes, mimeType, ...(imageType ? { preview: `data:${mimeType};base64,${Buffer.from(bytes).toString('base64')}` } : {}) }]);
+      staged.push([randomUUID(), { name: filename, bytes, mimeType, ...(sourcePath ? { sourcePath, mtimeMs } : {}), ...(imageType ? { preview: `data:${mimeType};base64,${Buffer.from(bytes).toString('base64')}` } : {}) }]);
     }
     if ([...this.images.values()].reduce((sum, image) => sum + image.bytes.length, 0) + total > 64 * 1024 * 1024) throw new Error('待上传附件过多，请先提交或重启清理');
     for (const [id, value] of staged) this.images.set(id, value);
@@ -107,13 +109,20 @@ export class JiraTestImages {
   }
 
   async addSessionMarkdown(session: Session): Promise<JiraTestImage[]> {
-    const remaining = 20 - this.images.size;
-    if (remaining <= 0) return [];
     const files = await sessionMarkdownFiles(session);
     if (!files.length) return [];
-    const available = files.filter(filename => ![...this.images.values()].some(image => image.name === path.basename(filename)));
-    if (!available.length) return [];
-    return this.add(available.slice(0, Math.min(remaining, MAX_SESSION_MARKDOWN_FILES)));
+    const reused: JiraTestImage[] = [];
+    const toAdd: string[] = [];
+    for (const filename of files.slice(0, MAX_SESSION_MARKDOWN_FILES)) {
+      const resolved = path.resolve(filename);
+      const stat = await lstat(resolved).catch(() => undefined);
+      if (!stat || !stat.isFile()) continue;
+      const existing = [...this.images.entries()].find(([, entry]) => entry.sourcePath === resolved && entry.mtimeMs === stat.mtimeMs);
+      if (existing) reused.push({ id: existing[0], name: existing[1].name, ...(existing[1].preview ? { preview: existing[1].preview } : {}) });
+      else toAdd.push(resolved);
+    }
+    const added = toAdd.length ? await this.add(toAdd) : [];
+    return [...reused, ...added];
   }
   async submit(connector: JiraConnector, scope: string, input: JiraFlowInput): Promise<string> {
     const selected = input.imageIds.map(id => { const image = this.images.get(id); if (!image) throw new Error('附件已失效，请重新选择'); return image; });
