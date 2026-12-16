@@ -6,6 +6,7 @@ import { SessionRow } from '../SessionRow';
 import { isSessionRunActive } from '../session-run-state';
 import type { ResizeKind } from '../state/use-panel-layout';
 import { Icon, Mark } from '../ui';
+import { WorkModeSwitch } from './WorkModeSwitch';
 
 export interface SidebarNavProps {
   api: DesktopApi;
@@ -23,6 +24,7 @@ export interface SidebarNavProps {
   running: boolean;
   statuses: Record<string, SessionStatus>;
   unread: Record<string, string>;
+  modeUnread: Record<WorkMode, number>;
   runningSessions: ReadonlySet<string>;
   sendingSessions: ReadonlySet<string>;
   newSessionButtonRef: React.RefObject<HTMLButtonElement | null>;
@@ -55,7 +57,7 @@ export interface SidebarNavProps {
 export function SidebarNav(props: SidebarNavProps) {
   const {
     api, mode, data, layout, showSettings, projectId, sessionId, session, showSchedules, diagnosticsOpen, usageOpen,
-    busy, running, statuses, unread, runningSessions, sendingSessions, newSessionButtonRef, newSessionMenuRef,
+    busy, running, statuses, unread, modeUnread, runningSessions, sendingSessions, newSessionButtonRef, newSessionMenuRef,
     newSessionMenu, setNewSessionMenu, onSwitchWorkMode, onOpenCreateSession, onOpenIndependentSession,
     onOpenWorkbench, onOpenSchedules, onOpenDiagnostics, onOpenUsage, onAddProject, onOpenDeliveryProjectDialog,
     onToggleProject, onToggleDeliveryProject, onSelectProject, onSelectSession, onRefresh,
@@ -83,7 +85,7 @@ export function SidebarNav(props: SidebarNavProps) {
     const expanded = !!expandedProjectSessions[item.id];
     const visibleSessions = expanded ? projectSessions : projectSessions.slice(0, 3);
     return <section className="project-group delivery-project-group" key={item.id} aria-label={`交付项目 ${item.name}`}>
-      <DeliveryProjectRow project={item} selected={item.id === projectId} disabled={!!busy || running} onSelect={() => { onSelectProject(item.id); onToggleDeliveryProject(item.id); }} onCreateSession={() => onOpenCreateSession(item.id)} onDeleted={async () => { const next = await onRefresh(); onDeliveryProjectDeleted(item.id, next); }} />
+      <DeliveryProjectRow project={item} selected={item.id === projectId} disabled={!!busy || running} unread={data?.sessions.some(candidate => candidate.deliveryProjectId === item.id && !!unread[candidate.id]) ?? false} onSelect={() => { onSelectProject(item.id); onToggleDeliveryProject(item.id); }} onCreateSession={() => onOpenCreateSession(item.id)} onDeleted={async () => { const next = await onRefresh(); onDeliveryProjectDeleted(item.id, next); }} />
       <div id={`delivery-project-sessions-${item.id}`} hidden={item.collapsed !== false}>
         {visibleSessions.map(sessionItem => <SessionRow key={sessionItem.id} session={sessionItem} status={statuses[sessionItem.id] || sessionItem.status} running={isSessionRunActive(sessionItem.id, runningSessions, sendingSessions)} selected={sessionItem.id === sessionId} disabled={!!busy || running} unread={!!unread[sessionItem.id]} onSelect={() => onSelectSession(sessionItem, item.id)} onRenamed={async () => { await onRefresh(); }} onDeleted={async () => { const next = await onRefresh(); onSessionDeleted(sessionItem.id, item.id, next, true); }} />)}
         {projectSessions.length > 3 && <button type="button" className="project-more-sessions text-button" onClick={() => setExpandedProjectSessions(current => ({ ...current, [item.id]: !expanded }))}>{expanded ? '收起会话' : `… 还有 ${projectSessions.length - 3} 个会话`}</button>}
@@ -93,7 +95,7 @@ export function SidebarNav(props: SidebarNavProps) {
 
   return <aside id="project-sidebar" className="sidebar" aria-label="项目和会话" hidden={!layout.leftVisible} inert={showSettings} aria-hidden={showSettings || undefined}>
     <div className="brand"><Mark /><div><strong>精工Agent</strong><span>{mode === 'delivery' ? '交付助手' : '研发助手'}</span></div><span className="version">v{data?.settings.appVersion?.split('-')[0] || '…'}</span></div>
-    <div className="work-mode-switch" role="group" aria-label="工作模式"><button type="button" className={mode === 'delivery' ? 'active' : ''} aria-pressed={mode === 'delivery'} onClick={() => onSwitchWorkMode('delivery')}>交付模式</button><button type="button" className={mode === 'development' ? 'active' : ''} aria-pressed={mode === 'development'} onClick={() => onSwitchWorkMode('development')}>开发模式</button></div>
+    <WorkModeSwitch mode={mode} unreadCounts={modeUnread} onSwitch={onSwitchWorkMode} />
     <div className="sidebar-section top-nav">
       <button ref={newSessionButtonRef} className="nav-item" disabled={!data || !!busy} onContextMenu={(event: ReactMouseEvent<HTMLButtonElement>) => { event.preventDefault(); event.stopPropagation(); setNewSessionMenu({ x: event.clientX, y: event.clientY }); }} onClick={() => onOpenCreateSession()} title="新建会话 (Ctrl+N)" aria-keyshortcuts="Control+N"><Icon name="plus" />新建会话</button>
       <button type="button" className={`nav-item ${!session && !showSchedules && !diagnosticsOpen && !usageOpen ? 'active' : ''}`} disabled={!data || !!busy} onClick={onOpenWorkbench}><Icon name="layers" />{mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</button>

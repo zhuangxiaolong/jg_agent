@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { WorkMode } from '../../../../packages/domain/src';
 import type { DiagnosticAnalysisPreview, DiagnosticApi, DiagnosticCase, DiagnosticCaseDetails, DiagnosticCaseStatus, DiagnosticCategory, DiagnosticKnowledgeCase, DiagnosticPriority, DiagnosticProduct, DiagnosticRunKind, DiagnosticStep, DiagnosticStepStatus, DiagnosticTriageConfirmation } from '../../../../packages/domain/src/diagnostics';
 import { Icon } from './ui';
+import { WorkModeSwitch } from './components/WorkModeSwitch';
 import './diagnostics.css';
 
 type View = 'overview' | 'cases' | 'knowledge';
@@ -24,7 +25,7 @@ const dateLabel = (value: string) => new Date(value).toLocaleString();
 const byteLabel = (value: number) => value >= 1024 * 1024 ? `${(value / 1024 / 1024).toFixed(1)} MiB` : `${Math.max(1, Math.round(value / 1024))} KiB`;
 const errorText = (reason: unknown) => reason instanceof Error ? reason.message : '操作失败，请重试';
 
-export function DiagnosticsPage({ api, mode, onModeChange, transitioning = false, onClose }: { api: DiagnosticApi; mode: WorkMode; onModeChange: (mode: WorkMode) => void; transitioning?: boolean; onClose: () => void }) {
+export function DiagnosticsPage({ api, mode, modeUnread, onModeChange, transitioning = false, onClose }: { api: DiagnosticApi; mode: WorkMode; modeUnread?: Record<WorkMode, number>; onModeChange: (mode: WorkMode) => void; transitioning?: boolean; onClose: () => void }) {
   const [view, setView] = useState<View>('overview');
   const [overview, setOverview] = useState<Awaited<ReturnType<DiagnosticApi['overview']>> | null>(null);
   const [cases, setCases] = useState<DiagnosticCase[]>([]);
@@ -203,7 +204,7 @@ export function DiagnosticsPage({ api, mode, onModeChange, transitioning = false
 
   return <main className={`diagnostics-page ${transitioning ? 'mode-transitioning' : ''}`}>
     <header className="diagnostics-header">
-      <div className="work-mode-switch" role="group" aria-label="工作模式"><button type="button" className={mode === 'delivery' ? 'active' : ''} aria-pressed={mode === 'delivery'} onClick={() => onModeChange('delivery')}>交付模式</button><button type="button" className={mode === 'development' ? 'active' : ''} aria-pressed={mode === 'development'} onClick={() => onModeChange('development')}>开发模式</button></div>
+      <WorkModeSwitch mode={mode} unreadCounts={modeUnread} onSwitch={onModeChange} />
       <div className="diagnostics-brand"><button type="button" className="diagnostics-icon-button" onClick={onClose} title="返回工作台" aria-label="返回工作台"><Icon name="arrow" /></button><span className="diagnostics-mark"><Icon name="shield" /></span><div><strong>现场问题诊断中心</strong><span>MES · WMS · 现场交付问题</span></div></div>
       <nav className="diagnostics-nav" aria-label="诊断中心视图">
         <button className={view === 'overview' ? 'active' : ''} onClick={() => setView('overview')}>总览</button>

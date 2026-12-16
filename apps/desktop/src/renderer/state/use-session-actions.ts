@@ -40,7 +40,7 @@ export function useSessionActions(options: {
   modeSwitching: React.MutableRefObject<boolean>;
   setEvents: React.Dispatch<React.SetStateAction<Record<string, AgentEvent[]>>>;
   setStatuses: React.Dispatch<React.SetStateAction<Record<string, SessionStatus>>>;
-  setUnread: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  clearUnreadSession: (id: string, targetMode?: WorkMode) => void;
   setBrowserStates: React.Dispatch<React.SetStateAction<Record<string, BrowserPanelState>>>;
   sendingSessions: ReadonlySet<string>;
   setSendingSessions: React.Dispatch<React.SetStateAction<ReadonlySet<string>>>;
@@ -65,7 +65,7 @@ export function useSessionActions(options: {
     api, mode, data, setData, projectId, setProjectId, jiraAssociationId, session, sessionId,
     setSessionId, sessionRuntimeKind, runtimeRetired, running, busy, setBusy, setError, setNotice,
     setSessionSettingsOpen, setNewSessionMenu, setInspector, layoutRef, changeLayout, refresh,
-    isCurrentMode, updateSession, modeSwitching, setEvents, setStatuses, setUnread, setBrowserStates,
+    isCurrentMode, updateSession, modeSwitching, setEvents, setStatuses, clearUnreadSession, setBrowserStates,
     sendingSessions, setSendingSessions, pendingSendCounts, runningSessions, markSessionRunning, clearSessionRunning, reconcileRunningSessions, sendingSessionIdsRef,
     runtimeKindsRef, selectedSessionRef, sessionNames, runtimeApprovals, setWorkingExpanded,
     setDiffs, setSelectedFile, setDiffExpanded, setDiffError, refreshDiff,
@@ -162,7 +162,7 @@ export function useSessionActions(options: {
       setData(current => current?.mode === targetMode ? { ...current, sessions: current.sessions.filter(item => item.id !== id) } : current);
       setEvents(current => { const next = { ...current }; delete next[id]; return next; });
       setSessionDrafts(current => { const next = { ...current }; delete next[id]; return next; });
-      setUnread(current => { const next = { ...current }; delete next[id]; return next; });
+      clearUnreadSession(id, targetMode);
       setStatuses(current => { const next = { ...current }; delete next[id]; return next; });
       setBrowserStates(current => { const next = { ...current }; delete next[id]; return next; });
       sessionNames.current.delete(id);

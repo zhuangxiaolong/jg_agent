@@ -7,6 +7,7 @@ import { isSessionRunActive, reconcileModeRunningSessions } from '../session-run
 import { pendingRuntimeApprovals } from '../session-runtime-selection';
 import { message, statusLabels } from '../utils/session-format';
 import { mergeEvents, mergeRendererEvents, rendererEvents, timeline } from '../utils/timeline';
+import { updateCachedModeSession } from './work-mode-unread';
 
 export function useSessionStream(options: {
   api: DesktopApi;
@@ -25,7 +26,8 @@ export function useSessionStream(options: {
   applyModeSnapshot: (next: Bootstrap, targetMode: WorkMode) => void;
   mergeRuntimeSnapshot: (next: Bootstrap, healthVersion: number) => Bootstrap;
   runtimeChecked: (kind: RuntimeKind, health: RuntimeHealth) => void;
-  setUnread: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+  markUnreadSession: (targetMode: WorkMode, id: string, completionId: string) => void;
+  clearUnreadSession: (id: string, targetMode?: WorkMode) => void;
   setUpdateAvailableVersion: (value: string) => void;
   setUpdateDownloadedVersion: (value: string) => void;
   setError: (text: string) => void;
@@ -37,7 +39,7 @@ export function useSessionStream(options: {
     api, mode, data, setData, session, sessionId, sessionRuntimeKind, activityTab,
     modeSnapshots, alternateModePrefetched, runtimeHealthUpdates, visibleSessionIds,
     loadModeSnapshot, applyModeSnapshot, mergeRuntimeSnapshot, runtimeChecked,
-    setUnread, setUpdateAvailableVersion, setUpdateDownloadedVersion, setError, setNotice,
+    markUnreadSession, clearUnreadSession, setUpdateAvailableVersion, setUpdateDownloadedVersion, setError, setNotice,
     refreshDiffRef, onSessionReset,
   } = options;
 
@@ -167,28 +169,57 @@ export function useSessionStream(options: {
 
     const off = api.onEvent(event => {
       if (!alive) return;
+      const otherMode: WorkMode = mode === 'delivery' ? 'development' : 'delivery';
+      const otherModeLabel = otherMode === 'delivery' ? '交付模式' : '开发模式';
       if (event.type === 'status' && event.text in statusLabels) {
         if (event.text !== 'waiting-approval') attentionNotifiedSessions.current.delete(event.sessionId);
         else if (!attentionNotifiedSessions.current.has(event.sessionId)) {
           attentionNotifiedSessions.current.add(event.sessionId);
-          const otherMode = mode === 'delivery' ? 'development' : 'delivery';
           const otherSession = modeSnapshots.current[otherMode]?.sessions.find(item => item.id === event.sessionId);
+          const inOtherMode = !visibleSessionIds.current.has(event.sessionId);
           const name = sessionNames.current.get(event.sessionId) || (otherSession ? sessionDisplayName(otherSession) : '后台会话');
-          setNotice(`会话「${name}」等待您选择或输入。`);
-          void api.notifyActionRequired(name.slice(0, 120)).catch(() => {});
+          setNotice(inOtherMode ? `${otherModeLabel}会话「${name}」等待您选择或输入。` : `会话「${name}」等待您选择或输入。`);
+          void api.notifyActionRequired((inOtherMode ? `${otherModeLabel}：${name}` : name).slice(0, 120)).catch(() => {});
           playCompletionSound('bright');
         }
       }
       let wasRunning = false;
       if (event.type === 'status' && ['running', 'waiting-approval'].includes(event.text)) {
         if (bootstrapping) observedRunStatuses.add(event.sessionId);
-        if (event.text === 'running') { uiRenderMarkedSessions.current.delete(event.sessionId); pendingUiRenderSessions.current.delete(event.sessionId); }
+        if (event.text === 'running') {
+          uiRenderMarkedSessions.current.delete(event.sessionId);
+          pendingUiRenderSessions.current.delete(event.sessionId);
+          clearUnreadSession(event.sessionId);
+          if (!visibleSessionIds.current.has(event.sessionId)) {
+            modeSnapshots.current[otherMode] = updateCachedModeSession(modeSnapshots.current[otherMode], event.sessionId, { status: 'running', unreadCompletionId: undefined });
+          }
+        }
         markSessionRunning(event.sessionId);
       } else if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) {
         if (bootstrapping) observedRunStatuses.add(event.sessionId);
         wasRunning = clearSessionRunning(event.sessionId);
       }
-      if (!visibleSessionIds.current.has(event.sessionId)) return;
+      if (!visibleSessionIds.current.has(event.sessionId)) {
+        if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) {
+          const otherSnapshot = modeSnapshots.current[otherMode];
+          const otherSession = otherSnapshot?.sessions.find(item => item.id === event.sessionId);
+          if (event.text === 'completed') {
+            modeSnapshots.current[otherMode] = updateCachedModeSession(otherSnapshot, event.sessionId, { status: 'completed', unreadCompletionId: event.id });
+            markUnreadSession(otherMode, event.sessionId, event.id);
+            if (!otherSession) void loadModeSnapshot(otherMode).catch(() => undefined);
+            if (wasRunning) {
+              const name = otherSession ? sessionDisplayName(otherSession) : '后台会话';
+              const notifyName = `${otherModeLabel}：${name}`;
+              setNotice(`${otherModeLabel}会话「${name}」已完成。`);
+              void api.notifyCompletion(notifyName.length > 120 ? `${notifyName.slice(0, 119)}…` : notifyName).catch(() => {});
+              playCompletionSound(completionSoundRef.current);
+            }
+          } else {
+            modeSnapshots.current[otherMode] = updateCachedModeSession(otherSnapshot, event.sessionId, { status: event.text as SessionStatus });
+          }
+        }
+        return;
+      }
       pendingEvents.push(event);
       if (event.type === 'status' && event.text in statusLabels) {
         setStatuses(current => ({ ...current, [event.sessionId]: event.text as SessionStatus }));
@@ -198,7 +229,7 @@ export function useSessionStream(options: {
       } else if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) {
         if (wasRunning && event.text === 'completed') {
           if (mode === 'development') void refreshDiffRef.current(event.sessionId);
-          setUnread(current => ({ ...current, [event.sessionId]: event.id }));
+          markUnreadSession(mode, event.sessionId, event.id);
           setData(current => current?.mode === mode ? { ...current, sessions: current.sessions.map(item => item.id === event.sessionId ? { ...item, status: 'completed', unreadCompletionId: event.id } : item) } : current);
           void api.getSettings(mode).then(settings => {
             if (!alive) return;
@@ -219,7 +250,12 @@ export function useSessionStream(options: {
       setData(current => current?.mode === mode ? { ...current, sessions: current.sessions.map(item => item.id === updated.id ? { ...item, title: updated.title, titleSource: updated.titleSource } : item) } : current);
     });
     const offScheduledSession = api.onScheduledDeliverySession?.(created => {
-      if (!alive || mode !== 'delivery') return;
+      if (!alive) return;
+      const deliverySnapshot = modeSnapshots.current.delivery;
+      if (deliverySnapshot && !deliverySnapshot.sessions.some(item => item.id === created.id)) {
+        modeSnapshots.current.delivery = { ...deliverySnapshot, sessions: [created, ...deliverySnapshot.sessions] };
+      }
+      if (mode !== 'delivery') return;
       visibleSessionIds.current.add(created.id);
       setData(current => current?.mode === 'delivery' && !current.sessions.some(item => item.id === created.id)
         ? { ...current, sessions: [created, ...current.sessions] } : current);

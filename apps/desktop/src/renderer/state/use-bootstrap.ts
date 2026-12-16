@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Bootstrap, DesktopApi, LayoutPreferences, RuntimeHealth, RuntimeKind, Session, SettingsSnapshot, WorkMode } from '../../../../../packages/domain/src';
 import type { InspectorTab } from '../components/RightInspectorDock';
 import { message } from '../utils/session-format';
 import { canApplyModeData, mergeModeSettingsSnapshot, sanitizeModeSnapshot, updateModeScopedSession } from './work-mode-guard';
+import { clearModeSessionUnread, emptyModeUnread, markModeSessionUnread, modeUnreadCounts, syncModeUnreadFromSnapshot, type ModeUnreadMap } from './work-mode-unread';
 
 export interface ModeSelection { projectId: string; sessionId: string }
 
@@ -42,7 +43,9 @@ export function useBootstrap(options: {
   const [schedulesOpen, setSchedulesOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(() => Boolean(api.usage));
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
-  const [unread, setUnread] = useState<Record<string, string>>({});
+  const [unreadByMode, setUnreadByMode] = useState<ModeUnreadMap>(emptyModeUnread);
+  const unread = unreadByMode[mode];
+  const modeUnread = useMemo(() => modeUnreadCounts(unreadByMode), [unreadByMode]);
   const [updateDownloadedVersion, setUpdateDownloadedVersion] = useState('');
   const [updateAvailableVersion, setUpdateAvailableVersion] = useState('');
 
@@ -75,6 +78,7 @@ export function useBootstrap(options: {
       const next = sanitizeModeSnapshot(merged, targetMode);
       if (!next) throw new Error(`工作模式快照不匹配：期望 ${targetMode}，实际 ${merged.mode}`);
       modeSnapshots.current[targetMode] = next;
+      setUnreadByMode(current => syncModeUnreadFromSnapshot(current, targetMode, next));
       return next;
     }).finally(() => {
       if (modeBootstrapRequests.current[targetMode] === request) delete modeBootstrapRequests.current[targetMode];
@@ -89,7 +93,7 @@ export function useBootstrap(options: {
     if (!sanitized) return;
     visibleSessionIds.current = new Set(sanitized.sessions.map(item => item.id));
     setData(sanitized);
-    setUnread(Object.fromEntries(sanitized.sessions.filter(item => item.unreadCompletionId).map(item => [item.id, item.unreadCompletionId!])));
+    setUnreadByMode(current => syncModeUnreadFromSnapshot(current, targetMode, sanitized));
     resetLayout(sanitized.layout);
     const remembered = modeSelections.current[targetMode];
     const rememberedSession = sanitized.sessions.find(item => item.id === remembered?.sessionId);
@@ -120,6 +124,7 @@ export function useBootstrap(options: {
       const next = sanitizeModeSnapshot(mergeRuntimeSnapshot(snapshot, healthVersion), mode);
       if (!next) return;
       modeSnapshots.current[mode] = next;
+      setUnreadByMode(current => syncModeUnreadFromSnapshot(current, mode, next));
       setData(current => mergeModeSettingsSnapshot(current, next, mode, activeModeRef.current));
     }).catch(reason => { if (activeModeRef.current === mode) setError(message(reason)); });
   }, [api, mergeRuntimeSnapshot, mode, setError]);
@@ -128,13 +133,21 @@ export function useBootstrap(options: {
     setData(current => updateModeScopedSession(current, updated, activeModeRef.current));
   }, []);
 
+  const markUnreadSession = useCallback((targetMode: WorkMode, id: string, completionId: string) => {
+    setUnreadByMode(current => markModeSessionUnread(current, targetMode, id, completionId));
+  }, []);
+
+  const clearUnreadSession = useCallback((id: string, targetMode?: WorkMode) => {
+    setUnreadByMode(current => clearModeSessionUnread(current, id, targetMode));
+  }, []);
+
   const readSession = useCallback((id: string) => {
-    const completionId = unread[id];
+    const completionId = unreadByMode[mode][id];
     if (!completionId) return;
-    setUnread(current => { const next = { ...current }; delete next[id]; return next; });
+    setUnreadByMode(current => clearModeSessionUnread(current, id, mode));
     setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === id ? { ...item, unreadCompletionId: undefined } : item) } : current);
     void api.markSessionRead(id, completionId).catch(reason => setError(message(reason)));
-  }, [api, setError, unread]);
+  }, [api, mode, setError, unreadByMode]);
 
   const toggleProject = useCallback(async (id: string) => {
     const item = data?.mode === 'development' ? data.projects.find(candidate => candidate.id === id) : undefined;
@@ -222,7 +235,7 @@ export function useBootstrap(options: {
     modeTransitioning, runtimeHealthUpdates, visibleSessionIds,
     projectId, setProjectId, jiraLocalProjectId, setJiraLocalProjectId,
     sessionId, setSessionId, schedulesOpen, setSchedulesOpen, usageOpen, setUsageOpen, diagnosticsOpen, setDiagnosticsOpen,
-    unread, setUnread, updateDownloadedVersion, setUpdateDownloadedVersion,
+    unread, modeUnread, markUnreadSession, clearUnreadSession, updateDownloadedVersion, setUpdateDownloadedVersion,
     updateAvailableVersion, setUpdateAvailableVersion,
     mergeRuntimeSnapshot, loadModeSnapshot, applyModeSnapshot, isCurrentMode, refresh, runtimeChecked,
     settingsChanged, updateSession, readSession, toggleProject, toggleDeliveryProject, switchWorkMode,
