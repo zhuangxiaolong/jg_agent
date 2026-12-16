@@ -74,7 +74,7 @@ export function SettingsPanel({ settings, sessions, projects, currentProjectId, 
     <div className="settings-body"><nav className="settings-navigation" aria-label="设置分类">{visibleTabs.map(item => <button key={item.id} className={item.id === tab ? 'selected' : ''} onClick={() => setTab(item.id)} disabled={pending}><Icon name={item.icon} />{item.name}</button>)}</nav>
       <div className="settings-content">
         {feedback && <div className={`settings-feedback ${feedback.kind === 'error' ? 'form-error' : 'settings-notice'}`} role={feedback.kind === 'error' ? 'alert' : 'status'}><Icon name={feedback.kind === 'error' ? 'alert' : 'check'} /><span>{feedback.text}</span><button type="button" className="icon-button" aria-label="关闭设置提示" title="关闭提示" onClick={() => setFeedback(null)}><Icon name="close" /></button></div>}
-        {tab === 'providers' && <Providers profiles={snapshot.providers} sessionModelDefaults={snapshot.sessionModelDefaults} pending={pending} act={act} api={api} onSaved={onClose} />}
+        {tab === 'providers' && <Providers profiles={snapshot.providers} sessionModelDefaults={snapshot.sessionModelDefaults} pending={pending} act={act} api={api} />}
         {tab === 'usage' && <UsagePanel onOpenDashboard={onOpenUsageDashboard ? () => { onClose(); onOpenUsageDashboard(); } : undefined} />}
         {tab === 'appearance' && <Appearance preferences={snapshot.preferences} pending={pending} act={act} api={api} />}
         {tab === 'profile' && <ProfileSettings preferences={snapshot.preferences} pending={pending} act={act} api={api} />}
@@ -261,7 +261,7 @@ const REASONING_EFFORT_OPTIONS: Array<{ value: '' | ReasoningEffort; label: stri
   { value: 'xhigh', label: '超高' },
 ];
 
-function Providers({ profiles, sessionModelDefaults, pending, act, api, onSaved }: Operations & { profiles: ProviderProfile[]; sessionModelDefaults?: SessionModelDefaults; onSaved: () => void }) {
+function Providers({ profiles, sessionModelDefaults, pending, act, api }: Operations & { profiles: ProviderProfile[]; sessionModelDefaults?: SessionModelDefaults }) {
   const validDefaults = sessionModelDefaults && profiles.some(item => item.id === sessionModelDefaults.providerId && item.models.includes(sessionModelDefaults.model))
     ? sessionModelDefaults
     : undefined;
@@ -280,54 +280,57 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api, onSaved 
   const [keyRevealError, setKeyRevealError] = useState('');
   const keyRevealVersion = useRef(0);
   const [deleting, setDeleting] = useState(false);
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const isSelectedDefaultProvider = !!initial && validDefaults?.providerId === initial.id;
+  const [useAsDefault, setUseAsDefault] = useState(isSelectedDefaultProvider || !validDefaults);
   const [defaultModel, setDefaultModel] = useState(isSelectedDefaultProvider ? validDefaults.model : initial?.models[0] || '');
   const [defaultReasoning, setDefaultReasoning] = useState<'' | ReasoningEffort>(isSelectedDefaultProvider ? validDefaults.reasoningEffort ?? '' : '');
   useEffect(() => () => { keyRevealVersion.current++; }, []);
-  const initialModelsKey = initial?.models.join('\n') || '';
+  useEffect(() => {
+    if (deleting) deleteCancelRef.current?.focus();
+  }, [deleting]);
   useEffect(() => {
     if (!initial) {
+      setUseAsDefault(!validDefaults);
       setDefaultModel('');
       setDefaultReasoning('');
       return;
     }
     if (validDefaults && validDefaults.providerId === initial.id && initial.models.includes(validDefaults.model)) {
+      setUseAsDefault(true);
       setDefaultModel(validDefaults.model);
       setDefaultReasoning(validDefaults.reasoningEffort ?? '');
       return;
     }
+    setUseAsDefault(!validDefaults);
     setDefaultModel(initial.models[0] || '');
     setDefaultReasoning('');
-  }, [initial?.id, initialModelsKey, validDefaults?.providerId, validDefaults?.model, validDefaults?.reasoningEffort]);
-  const defaultModelOptions = initial?.models.map(id => ({
+  }, [initial?.id, validDefaults?.providerId, validDefaults?.model, validDefaults?.reasoningEffort]);
+  const parsedModelIds = [...new Set(models.split(/[\r\n,]+/).map(value => value.trim()).filter(Boolean))];
+  const selectedModelIds = new Set(parsedModelIds);
+  const defaultModelOptions = parsedModelIds.map(id => ({
     id,
-    name: initial.modelCatalog?.find(item => item.id === id)?.name || id,
-  })) ?? [];
-  const defaultsChanged = !!initial && !!defaultModel && (
-    !validDefaults
-    || validDefaults.providerId !== initial.id
-    || defaultModel !== validDefaults.model
-    || defaultReasoning !== (validDefaults.reasoningEffort ?? '')
-  );
-  async function saveDefaults(event: FormEvent) {
-    event.preventDefault();
-    if (!initial || !defaultModel) return;
-    await act(
-      () => api.saveSessionModelDefaults({
-        providerId: initial.id,
-        model: defaultModel,
-        ...(defaultReasoning ? { reasoningEffort: defaultReasoning } : {}),
-      }),
-      `已将“${initial.name}”的默认模型与推理强度设为全局默认，新会话将默认沿用此配置。`
-    );
-  }
-  const selectedModelIds = new Set(models.split(/[\r\n,]+/).map(value => value.trim()).filter(Boolean));
+    name: catalog.find(item => item.id === id)?.name || id,
+  }));
+  const effectiveDefaultModel = parsedModelIds.includes(defaultModel) ? defaultModel : parsedModelIds[0] || '';
   const searchTerm = modelSearch.trim().toLocaleLowerCase();
   const visibleCatalog = searchTerm ? catalog.filter(item => `${item.id} ${item.name}`.toLocaleLowerCase().includes(searchTerm)) : catalog;
   let canFetchModels = false;
   try { const url = validateUrl(baseUrl); canFetchModels = !!key.trim() || (!!initial?.hasKey && url === initial.baseUrl.replace(/\/$/, '')); } catch { /* 地址填写完整后再启用获取。 */ }
   function resetKeyState() { keyRevealVersion.current++; setKey(''); setSavedKey(''); setKeyVisible(false); setRevealingKey(false); setKeyRevealError(''); }
-  function choose(profile?: ProviderProfile) { setSelected(profile?.id || ''); setName(profile?.name || ''); setBaseUrl(profile?.baseUrl || ''); setModels(profile?.models.join('\n') || ''); setCatalog(profile?.modelCatalog || profile?.models.map(id => ({ id, name: id })) || []); resetKeyState(); setDeleting(false); }
+  function choose(profile?: ProviderProfile) {
+    setSelected(profile?.id || '');
+    setName(profile?.name || '');
+    setBaseUrl(profile?.baseUrl || '');
+    setModels(profile?.models.join('\n') || '');
+    setCatalog(profile?.modelCatalog || profile?.models.map(id => ({ id, name: id })) || []);
+    const isDefault = !!profile && validDefaults?.providerId === profile.id;
+    setUseAsDefault(isDefault || !validDefaults);
+    setDefaultModel(isDefault && profile.models.includes(validDefaults!.model) ? validDefaults!.model : profile?.models[0] || '');
+    setDefaultReasoning(isDefault ? validDefaults!.reasoningEffort ?? '' : '');
+    resetKeyState();
+    setDeleting(false);
+  }
   async function toggleKeyVisibility() {
     if (keyVisible) { keyRevealVersion.current++; setKeyVisible(false); setSavedKey(''); setKeyRevealError(''); return; }
     setKeyRevealError('');
@@ -352,26 +355,62 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api, onSaved 
   }
   async function save(event: FormEvent) {
     event.preventDefault();
+    let savedProfile: ProviderProfile | undefined;
+    let savedDefaults = false;
     const ok = await act(async () => {
       const url = validateUrl(baseUrl);
       const ids = [...new Set(models.split(/[\r\n,]+/).map(item => item.trim()).filter(Boolean))];
       if (!name.trim()) throw new Error('请填写中转站名称。');
       if (!ids.length) throw new Error('请至少填写一个模型 ID。');
       if ((!initial?.hasKey || url !== initial.baseUrl.replace(/\/$/, '')) && !key.trim()) throw new Error('新增或更换中转站地址时，请填写独立 API Key。');
-      await api.saveModelProvider({ ...(selected ? { id: selected } : {}), name: name.trim(), baseUrl: url, models: ids, modelCatalog: catalog.filter(item => ids.includes(item.id)), ...(key.trim() ? { apiKey: key.trim() } : {}) });
-    }, '模型配置已保存。');
-    if (ok) { resetKeyState(); onSaved(); }
+      savedProfile = await api.saveModelProvider({ ...(selected ? { id: selected } : {}), name: name.trim(), baseUrl: url, models: ids, modelCatalog: catalog.filter(item => ids.includes(item.id)), ...(key.trim() ? { apiKey: key.trim() } : {}) });
+      const nextDefaultModel = ids.includes(defaultModel) ? defaultModel : ids[0];
+      if ((useAsDefault || isSelectedDefaultProvider) && nextDefaultModel) {
+        await api.saveSessionModelDefaults({
+          providerId: savedProfile.id,
+          model: nextDefaultModel,
+          ...(defaultReasoning ? { reasoningEffort: defaultReasoning } : {}),
+        });
+        savedDefaults = true;
+      }
+    }, () => savedDefaults ? '模型配置与默认模型、推理强度已保存。' : '模型配置已保存。');
+    if (ok) {
+      if (savedProfile) {
+        setSelected(savedProfile.id);
+        setModels(savedProfile.models.join('\n'));
+        setCatalog(savedProfile.modelCatalog || savedProfile.models.map(id => ({ id, name: id })));
+      }
+      resetKeyState();
+    }
+  }
+  async function confirmDelete() {
+    if (!selected) return;
+    const remaining = profiles.filter(item => item.id !== selected);
+    const ok = await act(() => api.deleteModelProvider(selected), '中转站已删除。');
+    if (ok) {
+      setDeleting(false);
+      choose(remaining[0]);
+    }
   }
   return <section aria-label="模型中转站管理"><div className="section-heading"><div><h3>连接您的模型</h3><p>为不同中转站分别配置模型与加密凭据。</p></div><button className="secondary-button" onClick={() => choose()} disabled={pending}><Icon name="plus" />新增中转站</button></div>
     {profiles.length > 0 && <div className="provider-pills" aria-label="已配置中转站">{profiles.map(profile => <button key={profile.id} className={selected === profile.id ? 'selected' : ''} onClick={() => choose(profile)} disabled={pending}>{profile.name}<span>{profile.models.length} 个模型{validDefaults?.providerId === profile.id ? ' · 默认' : ''}</span></button>)}</div>}
-    <form className="settings-form provider-defaults-card" onSubmit={saveDefaults} aria-label="默认模型与推理配置">
-      <div className="provider-defaults-header"><div><h4>默认模型与推理{initial ? `（${initial.name}）` : ''}</h4><p className="field-hint">{initial ? (isSelectedDefaultProvider ? '当前中转站已设为全局默认，新建会话将默认沿用此处配置的模型与推理强度。' : '新建会话时可将当前选中的中转站、模型和推理强度设为全局默认。') : '新建会话时默认使用此处配置的模型和推理强度。'}</p></div><button className="primary-button" type="submit" disabled={pending || !initial || !defaultModel || !defaultsChanged}>{pending ? '正在保存…' : isSelectedDefaultProvider ? '保存默认配置' : '设为全局默认'}<Icon name="check" /></button></div>
-      {initial ? <div className="provider-defaults-grid">
-        <div className="provider-defaults-field"><label htmlFor="default-model">默认模型</label><select id="default-model" value={defaultModel} disabled={pending || !defaultModelOptions.length} onChange={event => setDefaultModel(event.target.value)}>{defaultModelOptions.map(item => <option key={item.id} value={item.id}>{item.name === item.id ? item.id : `${item.name}（${item.id}）`}</option>)}</select></div>
-        <div className="provider-defaults-field"><label htmlFor="default-reasoning">默认推理强度</label><select id="default-reasoning" value={defaultReasoning} disabled={pending} onChange={event => setDefaultReasoning(event.target.value as '' | ReasoningEffort)}>{REASONING_EFFORT_OPTIONS.map(option => <option key={option.value || 'default'} value={option.value}>{option.label}</option>)}</select></div>
-      </div> : <p className="provider-defaults-empty">{profiles.length > 0 ? '请先点击上方已保存的中转站，或保存当前新增中转站后再配置默认模型与推理强度。' : '请先在下方添加一个模型中转站，再配置默认模型与推理强度。'}</p>}
-    </form>
-    <form className="settings-form" onSubmit={save}><label htmlFor="provider-name">中转站名称</label><input id="provider-name" value={name} onChange={e => setName(e.target.value)} required maxLength={80} disabled={pending} autoComplete="off" placeholder="例如：研发主中转" />
+    <form className="settings-form" onSubmit={save}>
+      <div className="provider-defaults-card" role="group" aria-label="默认模型与推理配置">
+        <div className="provider-defaults-header">
+          <div>
+            <h4>默认模型与推理{name.trim() ? `（${name.trim()}）` : ''}</h4>
+            <p className="field-hint">{isSelectedDefaultProvider ? '当前中转站已设为全局默认，点击下方“保存配置”会一并保存默认模型与推理强度。' : useAsDefault ? '点击下方“保存配置”时，将一并把当前中转站、默认模型与推理强度设为全局默认。' : '勾选“设为全局默认”或调整下方选项后，点击“保存配置”将一并更新全局默认配置。'}</p>
+          </div>
+          {isSelectedDefaultProvider
+            ? <span className="provider-defaults-badge"><Icon name="check" />当前全局默认</span>
+            : <label className="checkbox-row provider-defaults-toggle"><input type="checkbox" checked={useAsDefault} disabled={pending || !defaultModelOptions.length} onChange={event => setUseAsDefault(event.target.checked)} />设为全局默认</label>}
+        </div>
+        {defaultModelOptions.length > 0 ? <div className="provider-defaults-grid">
+          <div className="provider-defaults-field"><label htmlFor="default-model">默认模型</label><select id="default-model" value={effectiveDefaultModel} disabled={pending} onChange={event => { setDefaultModel(event.target.value); if (!isSelectedDefaultProvider) setUseAsDefault(true); }}>{defaultModelOptions.map(item => <option key={item.id} value={item.id}>{item.name === item.id ? item.id : `${item.name}（${item.id}）`}</option>)}</select></div>
+          <div className="provider-defaults-field"><label htmlFor="default-reasoning">默认推理强度</label><select id="default-reasoning" value={defaultReasoning} disabled={pending} onChange={event => { setDefaultReasoning(event.target.value as '' | ReasoningEffort); if (!isSelectedDefaultProvider) setUseAsDefault(true); }}>{REASONING_EFFORT_OPTIONS.map(option => <option key={option.value || 'default'} value={option.value}>{option.label}</option>)}</select></div>
+        </div> : <p className="provider-defaults-empty">请先在下方填写或获取至少一个模型 ID，再选择默认模型与推理强度。</p>}
+      </div>
+      <label htmlFor="provider-name">中转站名称</label><input id="provider-name" value={name} onChange={e => setName(e.target.value)} required maxLength={80} disabled={pending} autoComplete="off" placeholder="例如：研发主中转" />
       <label htmlFor="provider-url">API Base URL<span>HTTPS</span></label><input id="provider-url" type="url" value={baseUrl} onChange={e => { keyRevealVersion.current++; setBaseUrl(e.target.value); setSavedKey(''); setKeyVisible(false); setRevealingKey(false); setKeyRevealError(''); }} placeholder="https://gateway.example/v1" autoComplete="off" required disabled={pending} /><p className="field-hint">需支持 OpenAI Responses API 和流式输出。</p>
       <label htmlFor="provider-key">API Key{initial?.hasKey && <span className="saved-secret"><Icon name="check" />已加密保存</span>}</label><div className="provider-api-key-field"><input id="provider-key" type={keyVisible ? 'text' : 'password'} value={key || savedKey} onChange={e => { setKey(e.target.value); setSavedKey(''); setKeyRevealError(''); }} autoComplete="new-password" spellCheck={false} required={!initial?.hasKey} disabled={pending || revealingKey} placeholder={initial?.hasKey ? '************（留空保留；更换地址时需填写新密钥）' : '请输入独立 API Key'} /><button type="button" className="provider-api-key-toggle" aria-label={keyVisible ? '隐藏 API Key' : '显示 API Key'} title={revealingKey ? '正在读取已保存 API Key…' : keyVisible ? '隐藏 API Key' : '显示 API Key'} aria-pressed={keyVisible} disabled={pending || revealingKey || (!initial?.hasKey && !key)} onClick={() => void toggleKeyVisibility()}><Icon name={keyVisible ? 'eye-off' : 'eye'} /></button></div>{keyRevealError && <p className="field-hint provider-key-error" role="alert">{keyRevealError}</p>}
       <div className="settings-actions model-fetch-actions"><button type="button" className="secondary-button" onClick={() => void act(fetchModels, '已从中转站获取模型列表，默认已全选。')} disabled={pending || fetchingModels || !canFetchModels}>{fetchingModels ? '正在获取模型…' : '从中转站获取模型列表'}<Icon name="refresh" /></button></div>
@@ -379,8 +418,21 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api, onSaved 
       {catalog.length > 0 && <><div className="provider-model-search"><label htmlFor="provider-model-search">搜索模型</label><input id="provider-model-search" type="search" value={modelSearch} onChange={event => setModelSearch(event.target.value)} placeholder="输入模型 ID 或名称" disabled={pending || fetchingModels} /><small aria-live="polite">显示 {visibleCatalog.length} / {catalog.length}</small></div><div className="provider-model-selection" aria-label="模型批量选择"><button type="button" className="secondary-button" disabled={pending || fetchingModels} onClick={() => setModels([...new Set([...catalog.map(item => item.id), ...selectedModelIds])].join('\n'))}>全选</button><button type="button" className="secondary-button" disabled={pending || fetchingModels} onClick={() => setModels([...selectedModelIds].filter(id => !catalog.some(item => item.id === id)).concat(catalog.filter(item => !selectedModelIds.has(item.id)).map(item => item.id)).join('\n'))}>反选</button><small>已启用 {catalog.filter(item => selectedModelIds.has(item.id)).length} / {catalog.length}</small></div><div className="provider-model-table"><table aria-label="模型列表"><thead><tr><th scope="col">启用</th><th scope="col">模型 ID</th><th scope="col">模型名称</th></tr></thead><tbody>{visibleCatalog.map(item => <tr key={item.id}><td><input type="checkbox" aria-label={`启用模型 ${item.id}`} checked={selectedModelIds.has(item.id)} onChange={event => { const ids = new Set(selectedModelIds); event.target.checked ? ids.add(item.id) : ids.delete(item.id); setModels([...ids].join('\n')); }} disabled={pending || fetchingModels} /></td><td><code>{item.id}</code></td><td>{item.name}</td></tr>)}</tbody></table>{visibleCatalog.length === 0 && <p className="provider-model-empty">没有匹配的模型</p>}</div></>}
       <div className="credential-note"><Icon name="shield" /><p>API Key 加密保存在本机，默认以星号遮挡；点击眼睛可查看，留空保存会保留已保存密钥。模型是否支持完整 Agent 能力，需通过真实会话验证。</p></div>
       <div className="settings-actions">{selected && <button type="button" className="danger-button" onClick={() => setDeleting(true)} disabled={pending}>删除中转站</button>}<button className="primary-button" type="submit" disabled={pending}>{pending ? '正在保存…' : '保存配置'}<Icon name="check" /></button></div>
-      {deleting && <div className="delete-confirm"><span>确认删除“{initial?.name}”？历史会话仍保留来源记录。</span><button type="button" onClick={() => setDeleting(false)} disabled={pending}>保留</button><button type="button" className="danger-button" disabled={pending} onClick={async () => { if (await act(() => api.deleteModelProvider(selected), '中转站已删除。')) choose(); }}>确认删除</button></div>}
     </form>
+    {deleting && initial && <div className="modal-backdrop provider-delete-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !pending) setDeleting(false); }} onKeyDown={event => { if (event.key === 'Escape' && !pending) { event.preventDefault(); event.stopPropagation(); setDeleting(false); } }}>
+      <div className="settings-modal provider-delete-modal" role="alertdialog" aria-modal="true" aria-labelledby="provider-delete-title" aria-describedby="provider-delete-desc">
+        <div className="modal-heading">
+          <span className="modal-icon provider-delete-icon"><Icon name="alert" /></span>
+          <div><h2 id="provider-delete-title">确认删除中转站</h2><p>删除后无法撤销</p></div>
+          <button type="button" className="icon-button" aria-label="关闭删除确认" disabled={pending} onClick={() => setDeleting(false)}><Icon name="close" /></button>
+        </div>
+        <p id="provider-delete-desc" className="provider-delete-message">确认删除中转站“{initial.name}”吗？本机加密保存的 API Key 将同步移除，历史会话仍保留来源记录。</p>
+        <div className="modal-actions">
+          <button ref={deleteCancelRef} type="button" className="secondary-button" onClick={() => setDeleting(false)} disabled={pending}>取消</button>
+          <button type="button" className="danger-button provider-delete-confirm-button" disabled={pending} onClick={() => void confirmDelete()}>{pending ? '正在删除…' : '确认删除'}</button>
+        </div>
+      </div>
+    </div>}
   </section>;
 }
 

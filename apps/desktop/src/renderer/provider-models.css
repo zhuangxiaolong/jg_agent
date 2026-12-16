@@ -29,3 +29,18 @@
 .provider-defaults-field label { margin: 0; }
 .provider-defaults-field select { width: 100%; min-width: 0; }
 .provider-defaults-empty { margin: 0; color: var(--muted); font-size: 12px; }
+.settings-form label.provider-defaults-toggle { margin: 0; flex-shrink: 0; justify-content: flex-start; gap: 6px; white-space: nowrap; cursor: pointer; }
+.provider-defaults-toggle input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+.provider-defaults-badge { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; padding: 4px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--accent-bg); color: var(--text); font-size: 10px; white-space: nowrap; }
+.provider-defaults-badge .icon { width: 12px; height: 12px; }
+.provider-delete-backdrop { z-index: 30; }
+.provider-delete-modal { width: min(420px, calc(100vw - 32px)); border-radius: 10px; padding: 22px 24px; background: var(--surface-1); border-color: var(--line); }
+.provider-delete-modal .modal-heading { margin-bottom: 14px; }
+.provider-delete-modal .modal-heading h2 { margin: 0; font-size: 16px; color: var(--text); }
+.provider-delete-modal .modal-heading p { margin: 4px 0 0; font-size: 11px; color: var(--muted); }
+.provider-delete-modal .modal-heading .icon-button { margin-left: auto; }
+.provider-delete-icon { background: var(--danger-bg); color: var(--danger); border: 1px solid var(--line); }
+.provider-delete-message { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.75; }
+.provider-delete-modal .modal-actions { margin-top: 20px; padding-top: 14px; border-top-color: var(--line); }
+.provider-delete-confirm-button { padding: 8px 14px; font-size: 11px; border: 1px solid var(--danger); background: var(--danger-bg); color: var(--danger); border-radius: 6px; }
+.provider-delete-confirm-button:hover:not(:disabled) { filter: brightness(1.08); }
