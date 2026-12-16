@@ -309,6 +309,7 @@ const api: DesktopApi = {
   },
   saveModelProvider: input => invoke('settings:provider-save', input),
   saveModelRouting: input => invoke('settings:model-routing-save', input),
+  saveSessionModelDefaults: input => invoke('settings:session-model-defaults-save', input),
   fetchProviderModels: input => invoke('settings:provider-models', input),
   revealModelProviderApiKey: input => invoke('settings:provider-key', input),
   deleteModelProvider: id => invoke('settings:provider-delete', id),

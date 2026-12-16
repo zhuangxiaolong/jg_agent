@@ -108,7 +108,18 @@ export function useSessionActions(options: {
   }
 
   const providerChoices = useMemo(() => sessionProviderChoices(data?.settings), [data?.settings]);
-  const defaultProvider = providerChoices.find(item => item.enabled && item.models.some(model => model.enabled));
+  const savedModelDefaults = data?.settings.sessionModelDefaults;
+  const defaultProvider = (savedModelDefaults
+    ? providerChoices.find(item => item.id === savedModelDefaults.providerId && item.enabled && item.models.some(model => model.id === savedModelDefaults.model && model.enabled))
+    : undefined)
+    || providerChoices.find(item => item.enabled && item.models.some(model => model.enabled));
+  const defaultModel = (savedModelDefaults && defaultProvider?.id === savedModelDefaults.providerId
+    ? defaultProvider.models.find(model => model.id === savedModelDefaults.model && model.enabled)
+    : undefined)
+    || defaultProvider?.models.find(model => model.enabled);
+  const defaultReasoning = savedModelDefaults && defaultProvider?.id === savedModelDefaults.providerId && defaultModel?.id === savedModelDefaults.model
+    ? savedModelDefaults.reasoningEffort || ''
+    : '';
   const configuredProvider = providerChoices.find(item => item.id === session?.providerId) || (!session?.providerId ? defaultProvider : undefined);
   const configuredModel = configuredProvider?.models.find(item => item.id === session?.model);
   const selectedProvider = providerChoices.find(item => item.id === draftProvider);
@@ -116,12 +127,12 @@ export function useSessionActions(options: {
 
   useEffect(() => {
     setDraftProvider(session?.providerId || defaultProvider?.id || '');
-    setDraftModel(session?.model || defaultProvider?.models.find(model => model.enabled)?.id || '');
+    setDraftModel(session?.model || defaultModel?.id || '');
     setDraftSystem(session?.system || '通用');
-    setDraftReasoning(session?.reasoningEffort || '');
+    setDraftReasoning(session?.reasoningEffort || (!session ? defaultReasoning : ''));
     setBindProjectId(session?.projectId || '');
     setBindDeliveryProjectId(session?.deliveryProjectId || '');
-  }, [session?.id, session?.projectId, session?.deliveryProjectId, session?.providerId, session?.model, session?.system, session?.reasoningEffort, sessionRuntimeKind, defaultProvider?.id, defaultProvider?.models.find(model => model.enabled)?.id]);
+  }, [session?.id, session?.projectId, session?.deliveryProjectId, session?.providerId, session?.model, session?.system, session?.reasoningEffort, sessionRuntimeKind, defaultProvider?.id, defaultModel?.id, defaultReasoning]);
 
   useEffect(() => {
     let alive = true;

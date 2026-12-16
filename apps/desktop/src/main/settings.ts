@@ -1,12 +1,12 @@
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { CredentialStore } from './credentials';
-import { claudeCredentialSchema, claudeRuntimeSchema, idSchema, jiraSchema, layoutSchema, memorySchema, memorySettingsSchema, memoryStatusSchema, modelApiKeySchema, modelProfileSchema, modelRoutingSchema, preferencesSchema, profileIdSchema, providerCredentialRevealSchema, providerModelsSchema, redact, requirementInputSchema, wecomTargetSchema } from './security';
+import { claudeCredentialSchema, claudeRuntimeSchema, idSchema, jiraSchema, layoutSchema, memorySchema, memorySettingsSchema, memoryStatusSchema, modelApiKeySchema, modelProfileSchema, modelRoutingSchema, preferencesSchema, profileIdSchema, providerCredentialRevealSchema, providerModelsSchema, redact, requirementInputSchema, sessionModelDefaultsSchema, wecomTargetSchema } from './security';
 import { parseJiraLocation } from '../../../../packages/jira-connector/src';
 import { parsePolicy } from '../../../../packages/policy/src';
 import { DEFAULT_UPDATE_URL, updateFeed } from '../../../../packages/domain/src/updates';
 import type { LocalStore } from '../../../../packages/storage/src';
-import type { ClaudeRuntimeSettings, ManagedDocument, Memory, MemorySettings, MemoryStatus, ProviderModel, ProviderProfile, ProviderSettings, RuntimeKind, SettingsSnapshot, UpdateStatus, WeComTargetSummary, WorkMode } from '../../../../packages/domain/src';
+import type { ClaudeRuntimeSettings, ManagedDocument, Memory, MemorySettings, MemoryStatus, ProviderModel, ProviderProfile, ProviderSettings, RuntimeKind, SessionModelDefaults, SettingsSnapshot, UpdateStatus, WeComTargetSummary, WorkMode } from '../../../../packages/domain/src';
 import type { WeComDeliveryRecord } from '../../../../packages/wecom-notification/src/desktop-service';
 import type { WeComNotificationTarget } from '../../../../packages/wecom-notification/src';
 import { normalizeMemory, normalizeMemorySettings, scanMemoryText } from '../../../../packages/memory-engine/src';
@@ -57,15 +57,32 @@ export class SettingsService {
   claudeCredential(): CredentialStore { return new CredentialStore(path.join(this.dataRoot, 'config/secrets/claude-console.dpapi')); }
   private wecomCredential(id: string): CredentialStore { return new CredentialStore(path.join(this.dataRoot, 'config/secrets', `wecom-${id}.dpapi`)); }
   profiles(): ProviderProfile[] { return this.store.listProviders().map(profile => ({ ...profile, hasKey: this.credential(profile.id).hasKey })); }
+  sessionModelDefaults(): SessionModelDefaults | undefined {
+    const saved = this.store.getSessionModelDefaults();
+    if (!saved) return undefined;
+    const profile = this.profiles().find(item => item.id === saved.providerId && item.models.includes(saved.model));
+    return profile ? saved : undefined;
+  }
+  saveSessionModelDefaults(value: unknown): SessionModelDefaults {
+    const input = sessionModelDefaultsSchema.parse(value);
+    const profile = this.profiles().find(item => item.id === input.providerId);
+    if (!profile) throw new Error('模型中转站不存在');
+    if (!profile.models.includes(input.model)) throw new Error('所选模型不在该中转站的模型列表中');
+    return this.store.saveSessionModelDefaults(input)!;
+  }
   defaultProvider(): ProviderSettings {
-    const profile = this.profiles()[0];
-    return profile ? { baseUrl: profile.baseUrl, model: profile.models[0], hasKey: profile.hasKey } : { baseUrl: '', model: '', hasKey: false };
+    const profiles = this.profiles();
+    const defaults = this.sessionModelDefaults();
+    const profile = (defaults ? profiles.find(item => item.id === defaults.providerId) : undefined) ?? profiles[0];
+    const model = defaults && profile?.id === defaults.providerId && profile.models.includes(defaults.model) ? defaults.model : profile?.models[0];
+    return profile && model ? { baseUrl: profile.baseUrl, model, hasKey: profile.hasKey } : { baseUrl: '', model: '', hasKey: false };
   }
   snapshot(update: UpdateStatus = { state: 'disabled', message: '更新检查尚未启动' }, mode: WorkMode = 'development'): SettingsSnapshot {
     const development = mode === 'development';
     const memories = this.store.listMemories().filter(memory => development || !memory.projectId).map(memory => normalizeMemory(memory));
     const memorySettings = normalizeMemorySettings(this.store.getMemorySettings());
-    return { modelRouting: this.store.getModelRouting(), runtimeAccess: this.store.getRuntimeAccess(), antigravity: this.store.getAntigravitySettings(), preferences: this.store.getPreferences(), providers: this.profiles(), jira: development ? { ...this.store.getJira(), hasPassword: this.jiraCredential().hasKey } : { baseUrl: '', account: '', hasPassword: false, projectKey: '', dateFieldId: '' }, documents: development ? this.store.listDocuments() : [], memories, memorySettings, ...(development && getLatestMemoryDiagnostics() ? { memoryDiagnostics: getLatestMemoryDiagnostics() } : {}), update, appVersion: this.appVersion, updateUrl: this.store.getUpdateUrl() ?? DEFAULT_UPDATE_URL, runtimeKind: this.store.getRuntimeKind(), ...(development ? { requirementsSync: this.store.getRequirementsSync() } : {}), claude: this.claudeRuntime(), notificationWorkspaces: development ? this.store.listProjects().map(({ id, name }) => ({ id, name })) : [], wecom: { targets: this.wecomTargets(), deliveries: this.store.listWeComDeliveries().map((record: WeComDeliveryRecord) => ({ id: record.id, kind: record.kind, status: record.status, targetId: record.targetId, targetName: record.targetName, eventType: record.eventType, content: record.content, attempts: record.attempts, createdAt: record.createdAt, updatedAt: record.updatedAt, errorCode: record.errorCode, errorSummary: record.errorSummary, retryOfId: record.retryOfId })) } };
+    const sessionModelDefaults = this.sessionModelDefaults();
+    return { modelRouting: this.store.getModelRouting(), ...(sessionModelDefaults ? { sessionModelDefaults } : {}), runtimeAccess: this.store.getRuntimeAccess(), antigravity: this.store.getAntigravitySettings(), preferences: this.store.getPreferences(), providers: this.profiles(), jira: development ? { ...this.store.getJira(), hasPassword: this.jiraCredential().hasKey } : { baseUrl: '', account: '', hasPassword: false, projectKey: '', dateFieldId: '' }, documents: development ? this.store.listDocuments() : [], memories, memorySettings, ...(development && getLatestMemoryDiagnostics() ? { memoryDiagnostics: getLatestMemoryDiagnostics() } : {}), update, appVersion: this.appVersion, updateUrl: this.store.getUpdateUrl() ?? DEFAULT_UPDATE_URL, runtimeKind: this.store.getRuntimeKind(), ...(development ? { requirementsSync: this.store.getRequirementsSync() } : {}), claude: this.claudeRuntime(), notificationWorkspaces: development ? this.store.listProjects().map(({ id, name }) => ({ id, name })) : [], wecom: { targets: this.wecomTargets(), deliveries: this.store.listWeComDeliveries().map((record: WeComDeliveryRecord) => ({ id: record.id, kind: record.kind, status: record.status, targetId: record.targetId, targetName: record.targetName, eventType: record.eventType, content: record.content, attempts: record.attempts, createdAt: record.createdAt, updatedAt: record.updatedAt, errorCode: record.errorCode, errorSummary: record.errorSummary, retryOfId: record.retryOfId })) } };
   }
   saveModelRouting(value: unknown) {
     const policy = modelRoutingSchema.parse(value);
@@ -150,6 +167,10 @@ export class SettingsService {
     const catalog = input.modelCatalog?.filter(item => input.models.includes(item.id)).map(item => ({ id: item.id, name: item.name })) as ProviderModel[] | undefined;
     const profile: ProviderProfile = { id, name: input.name, baseUrl, models: input.models, ...(catalog?.length ? { modelCatalog: catalog } : {}), hasKey: credential.hasKey };
     this.store.saveModelProvider(profile);
+    const savedDefaults = this.store.getSessionModelDefaults();
+    if (savedDefaults && savedDefaults.providerId === profile.id && !profile.models.includes(savedDefaults.model)) {
+      this.store.saveSessionModelDefaults(undefined);
+    }
     return profile;
   }
   async fetchProviderModels(value: unknown): Promise<ProviderModel[]> {
@@ -188,6 +209,9 @@ export class SettingsService {
   deleteProfile(value: unknown): void {
     const id = profileIdSchema.parse(value);
     this.store.deleteModelProvider(id); this.credential(id).delete();
+    if (this.store.getSessionModelDefaults()?.providerId === id) {
+      this.store.saveSessionModelDefaults(undefined);
+    }
   }
   saveJira(value: unknown) {
     const input = jiraSchema.parse(value); const current = this.store.getJira();

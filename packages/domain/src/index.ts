@@ -344,7 +344,8 @@ export interface BrowserAction { action: 'http_status' | 'open' | 'snapshot' | '
 export interface BrowserTabState { id: string; title: string; url: string; active: boolean; canGoBack?: boolean; canGoForward?: boolean; loading?: boolean }
 export interface BrowserPanelState { sessionId: string; visible: boolean; tabs: BrowserTabState[]; downloads: string[] }
 export interface BrowserViewport { sessionId: string; visible: boolean; bounds?: { x: number; y: number; width: number; height: number } }
-export interface SettingsSnapshot { runtimeAccess?: RuntimeAccess; antigravity?: AntigravitySettings; modelRouting?: ModelRoutingPolicy; preferences: Preferences; providers: ProviderProfile[]; jira: JiraSettings; documents: ManagedDocument[]; memories: Memory[]; memorySettings: MemorySettings; memoryDiagnostics?: MemoryDiagnostics; update: UpdateStatus; appVersion: string; updateUrl: string; runtimeKind?: RuntimeKind; requirementsSync?: RequirementsSync; wecom?: WeComNotificationSettings; claude?: ClaudeRuntimeSettings; notificationWorkspaces?: Array<{ id: string; name: string }> }
+export interface SessionModelDefaults { providerId: string; model: string; reasoningEffort?: ReasoningEffort }
+export interface SettingsSnapshot { runtimeAccess?: RuntimeAccess; antigravity?: AntigravitySettings; modelRouting?: ModelRoutingPolicy; sessionModelDefaults?: SessionModelDefaults; preferences: Preferences; providers: ProviderProfile[]; jira: JiraSettings; documents: ManagedDocument[]; memories: Memory[]; memorySettings: MemorySettings; memoryDiagnostics?: MemoryDiagnostics; update: UpdateStatus; appVersion: string; updateUrl: string; runtimeKind?: RuntimeKind; requirementsSync?: RequirementsSync; wecom?: WeComNotificationSettings; claude?: ClaudeRuntimeSettings; notificationWorkspaces?: Array<{ id: string; name: string }> }
 export interface GitCommit { hash: string; shortHash: string; author: string; date: string; message: string }
 export interface GitState { branch: string; upstream?: string; commits: GitCommit[]; remotes: string[]; dirty: boolean; changesBlockedReason?: string }
 export interface GitFileEntry { path: string; status?: string }
@@ -543,6 +544,7 @@ export interface DesktopApi {
   onUpdateStatus(listener: (status: UpdateStatus) => void): () => void;
   saveModelProvider(input: { id?: string; name: string; baseUrl: string; models: string[]; modelCatalog?: ProviderModel[]; apiKey?: string }): Promise<ProviderProfile>;
   saveModelRouting(input: ModelRoutingPolicy): Promise<ModelRoutingPolicy>;
+  saveSessionModelDefaults(input: SessionModelDefaults): Promise<SessionModelDefaults>;
   fetchProviderModels(input: ProviderModelsInput): Promise<ProviderModel[]>;
   revealModelProviderApiKey(input: { id: string; baseUrl: string }): Promise<string>;
   deleteModelProvider(id: string): Promise<void>;

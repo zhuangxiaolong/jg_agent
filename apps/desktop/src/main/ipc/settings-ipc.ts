@@ -49,6 +49,7 @@ export function registerSettingsIpc(ctx: MainIpcContext): void {
     return profile;
   });
   handle('settings:model-routing-save', (value: unknown) => settings.saveModelRouting(value));
+  handle('settings:session-model-defaults-save', (value: unknown) => settings.saveSessionModelDefaults(value));
   handle('settings:provider-models', (value: unknown) => settings.fetchProviderModels(value));
   handle('settings:provider-key', (value: unknown) => settings.revealModelProviderApiKey(value));
   handle('settings:provider-delete', (value: unknown) => settings.deleteProfile(value));

@@ -18,6 +18,7 @@ import type {
   RuntimeAccess,
   RuntimeKind,
   Session,
+  SessionModelDefaults,
 } from '../../../domain/src/index';
 import type { WeComDeliveryRecord, WeComDeliveryStatus } from '../../../wecom-notification/src/desktop-service';
 import { assertDocumentTextSize } from '../../../knowledge/src/limits';
@@ -73,10 +74,27 @@ export class SettingsRepository {
     });
   }
 
-  getSessionModelDefaults(): Pick<Session, 'providerId' | 'model' | 'reasoningEffort'> | undefined {
-    const value = this.db.rows<Pick<Session, 'providerId' | 'model' | 'reasoningEffort'>>('SELECT value FROM settings WHERE key = ?', ['session-model-defaults'])[0];
+  getSessionModelDefaults(): SessionModelDefaults | undefined {
+    const value = this.db.rows<SessionModelDefaults>('SELECT value FROM settings WHERE key = ?', ['session-model-defaults'])[0];
     if (!value || typeof value.providerId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(value.providerId) || typeof value.model !== 'string' || !/^[a-zA-Z0-9._:/-]{1,160}$/.test(value.model) || value.reasoningEffort !== undefined && !['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(value.reasoningEffort)) return undefined;
     return { providerId: value.providerId, model: value.model, ...(value.reasoningEffort !== undefined ? { reasoningEffort: value.reasoningEffort } : {}) };
+  }
+
+  saveSessionModelDefaults(defaults?: SessionModelDefaults): SessionModelDefaults | undefined {
+    if (!defaults) {
+      this.db.transaction(() => this.db.run('DELETE FROM settings WHERE key = ?', ['session-model-defaults']));
+      return undefined;
+    }
+    if (typeof defaults.providerId !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(defaults.providerId) || typeof defaults.model !== 'string' || !/^[a-zA-Z0-9._:/-]{1,160}$/.test(defaults.model) || defaults.reasoningEffort !== undefined && !['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(defaults.reasoningEffort)) {
+      throw new Error('默认模型与推理配置无效');
+    }
+    const normalized: SessionModelDefaults = {
+      providerId: defaults.providerId,
+      model: defaults.model,
+      ...(defaults.reasoningEffort !== undefined ? { reasoningEffort: defaults.reasoningEffort } : {}),
+    };
+    this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['session-model-defaults', JSON.stringify(normalized)]));
+    return normalized;
   }
 
   /** 本机所有会话共用的执行权限，从下一轮启动时读取。 */
