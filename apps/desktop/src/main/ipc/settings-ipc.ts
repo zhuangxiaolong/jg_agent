@@ -44,7 +44,7 @@ export function registerSettingsIpc(ctx: MainIpcContext): void {
   handle('settings:provider-save', (value: unknown) => {
     const profile = settings.saveProfile(value);
     for (const session of store.listSessions().filter(item => !item.providerId && !item.model)) {
-      store.saveSession({ ...session, providerId: profile.id, model: profile.models[0] });
+      store.saveSession({ ...session, providerId: profile.id, model: profile.defaultModel || profile.models[0], ...(profile.defaultReasoningEffort ? { reasoningEffort: profile.defaultReasoningEffort } : {}) });
     }
     return profile;
   });

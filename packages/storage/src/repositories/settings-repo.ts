@@ -256,12 +256,20 @@ export class SettingsRepository {
     const catalog = provider.modelCatalog
       ?.filter(item => provider.models.includes(item.id))
       .map(item => ({ id: item.id, name: item.name }));
+    const defaultModel = typeof provider.defaultModel === 'string' && provider.models.includes(provider.defaultModel)
+      ? provider.defaultModel
+      : undefined;
+    const defaultReasoningEffort = provider.defaultReasoningEffort !== undefined && ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(provider.defaultReasoningEffort)
+      ? provider.defaultReasoningEffort
+      : undefined;
     const value: ProviderProfile = {
       id: provider.id,
       name: provider.name,
       baseUrl: provider.baseUrl,
       models: [...provider.models],
       ...(catalog?.length ? { modelCatalog: catalog } : {}),
+      ...(defaultModel ? { defaultModel } : {}),
+      ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
       hasKey: provider.hasKey,
     };
     this.db.transaction(() => {

@@ -261,6 +261,17 @@ const REASONING_EFFORT_OPTIONS: Array<{ value: '' | ReasoningEffort; label: stri
   { value: 'xhigh', label: '超高' },
 ];
 
+function resolveProviderDefaults(profile?: ProviderProfile, fallbackDefaults?: SessionModelDefaults): { model: string; reasoning: '' | ReasoningEffort } {
+  if (!profile) return { model: '', reasoning: '' };
+  if (profile.defaultModel && profile.models.includes(profile.defaultModel)) {
+    return { model: profile.defaultModel, reasoning: profile.defaultReasoningEffort ?? '' };
+  }
+  if (fallbackDefaults && fallbackDefaults.providerId === profile.id && profile.models.includes(fallbackDefaults.model)) {
+    return { model: fallbackDefaults.model, reasoning: fallbackDefaults.reasoningEffort ?? '' };
+  }
+  return { model: profile.models[0] || '', reasoning: profile.defaultReasoningEffort ?? '' };
+}
+
 function Providers({ profiles, sessionModelDefaults, pending, act, api }: Operations & { profiles: ProviderProfile[]; sessionModelDefaults?: SessionModelDefaults }) {
   const validDefaults = sessionModelDefaults && profiles.some(item => item.id === sessionModelDefaults.providerId && item.models.includes(sessionModelDefaults.model))
     ? sessionModelDefaults
@@ -281,27 +292,18 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api }: Operat
   const keyRevealVersion = useRef(0);
   const [deleting, setDeleting] = useState(false);
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
-  const isSelectedDefaultProvider = !!initial && validDefaults?.providerId === initial.id;
-  const [defaultModel, setDefaultModel] = useState(isSelectedDefaultProvider ? validDefaults.model : initial?.models[0] || '');
-  const [defaultReasoning, setDefaultReasoning] = useState<'' | ReasoningEffort>(isSelectedDefaultProvider ? validDefaults.reasoningEffort ?? '' : '');
+  const initialDefaults = resolveProviderDefaults(initial, validDefaults);
+  const [defaultModel, setDefaultModel] = useState(initialDefaults.model);
+  const [defaultReasoning, setDefaultReasoning] = useState<'' | ReasoningEffort>(initialDefaults.reasoning);
   useEffect(() => () => { keyRevealVersion.current++; }, []);
   useEffect(() => {
     if (deleting) deleteCancelRef.current?.focus();
   }, [deleting]);
   useEffect(() => {
-    if (!initial) {
-      setDefaultModel('');
-      setDefaultReasoning('');
-      return;
-    }
-    if (validDefaults && validDefaults.providerId === initial.id && initial.models.includes(validDefaults.model)) {
-      setDefaultModel(validDefaults.model);
-      setDefaultReasoning(validDefaults.reasoningEffort ?? '');
-      return;
-    }
-    setDefaultModel(initial.models[0] || '');
-    setDefaultReasoning('');
-  }, [initial?.id, validDefaults?.providerId, validDefaults?.model, validDefaults?.reasoningEffort]);
+    const resolved = resolveProviderDefaults(initial, validDefaults);
+    setDefaultModel(resolved.model);
+    setDefaultReasoning(resolved.reasoning);
+  }, [initial?.id, initial?.defaultModel, initial?.defaultReasoningEffort, validDefaults?.providerId, validDefaults?.model, validDefaults?.reasoningEffort]);
   const parsedModelIds = [...new Set(models.split(/[\r\n,]+/).map(value => value.trim()).filter(Boolean))];
   const selectedModelIds = new Set(parsedModelIds);
   const defaultModelOptions = parsedModelIds.map(id => ({
@@ -320,9 +322,9 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api }: Operat
     setBaseUrl(profile?.baseUrl || '');
     setModels(profile?.models.join('\n') || '');
     setCatalog(profile?.modelCatalog || profile?.models.map(id => ({ id, name: id })) || []);
-    const isDefault = !!profile && validDefaults?.providerId === profile.id;
-    setDefaultModel(isDefault && profile.models.includes(validDefaults!.model) ? validDefaults!.model : profile?.models[0] || '');
-    setDefaultReasoning(isDefault ? validDefaults!.reasoningEffort ?? '' : '');
+    const resolved = resolveProviderDefaults(profile, validDefaults);
+    setDefaultModel(resolved.model);
+    setDefaultReasoning(resolved.reasoning);
     resetKeyState();
     setDeleting(false);
   }
@@ -358,16 +360,25 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api }: Operat
       if (!name.trim()) throw new Error('请填写中转站名称。');
       if (!ids.length) throw new Error('请至少填写一个模型 ID。');
       if ((!initial?.hasKey || url !== initial.baseUrl.replace(/\/$/, '')) && !key.trim()) throw new Error('新增或更换中转站地址时，请填写独立 API Key。');
-      savedProfile = await api.saveModelProvider({ ...(selected ? { id: selected } : {}), name: name.trim(), baseUrl: url, models: ids, modelCatalog: catalog.filter(item => ids.includes(item.id)), ...(key.trim() ? { apiKey: key.trim() } : {}) });
       const nextDefaultModel = ids.includes(defaultModel) ? defaultModel : ids[0];
-      if (nextDefaultModel) {
+      savedProfile = await api.saveModelProvider({
+        ...(selected ? { id: selected } : {}),
+        name: name.trim(),
+        baseUrl: url,
+        models: ids,
+        modelCatalog: catalog.filter(item => ids.includes(item.id)),
+        ...(nextDefaultModel ? { defaultModel: nextDefaultModel } : {}),
+        ...(defaultReasoning ? { defaultReasoningEffort: defaultReasoning } : {}),
+        ...(key.trim() ? { apiKey: key.trim() } : {}),
+      });
+      if (nextDefaultModel && (!validDefaults || validDefaults.providerId === savedProfile.id)) {
         await api.saveSessionModelDefaults({
           providerId: savedProfile.id,
           model: nextDefaultModel,
           ...(defaultReasoning ? { reasoningEffort: defaultReasoning } : {}),
         });
-        savedDefaults = true;
       }
+      savedDefaults = Boolean(nextDefaultModel);
     }, () => savedDefaults ? '模型配置与默认模型、推理强度已保存。' : '模型配置已保存。');
     if (ok) {
       if (savedProfile) {

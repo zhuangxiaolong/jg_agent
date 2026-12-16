@@ -74,7 +74,11 @@ export class SettingsService {
     const profiles = this.profiles();
     const defaults = this.sessionModelDefaults();
     const profile = (defaults ? profiles.find(item => item.id === defaults.providerId) : undefined) ?? profiles[0];
-    const model = defaults && profile?.id === defaults.providerId && profile.models.includes(defaults.model) ? defaults.model : profile?.models[0];
+    const model = defaults && profile?.id === defaults.providerId && profile.models.includes(defaults.model)
+      ? defaults.model
+      : profile?.defaultModel && profile.models.includes(profile.defaultModel)
+        ? profile.defaultModel
+        : profile?.models[0];
     return profile && model ? { baseUrl: profile.baseUrl, model, hasKey: profile.hasKey } : { baseUrl: '', model: '', hasKey: false };
   }
   snapshot(update: UpdateStatus = { state: 'disabled', message: '更新检查尚未启动' }, mode: WorkMode = 'development'): SettingsSnapshot {
@@ -164,8 +168,18 @@ export class SettingsService {
     const credential = this.credential(id);
     if (credential.hasKey && !input.apiKey && current?.baseUrl !== baseUrl) throw new Error('更换模型服务地址时请重新输入该服务的 API Key，避免把旧密钥发送到新地址');
     if (input.apiKey) credential.save(input.apiKey, baseUrl);
+    if (input.defaultModel && !input.models.includes(input.defaultModel)) throw new Error('默认模型不在该中转站的模型列表中');
     const catalog = input.modelCatalog?.filter(item => input.models.includes(item.id)).map(item => ({ id: item.id, name: item.name })) as ProviderModel[] | undefined;
-    const profile: ProviderProfile = { id, name: input.name, baseUrl, models: input.models, ...(catalog?.length ? { modelCatalog: catalog } : {}), hasKey: credential.hasKey };
+    const profile: ProviderProfile = {
+      id,
+      name: input.name,
+      baseUrl,
+      models: input.models,
+      ...(catalog?.length ? { modelCatalog: catalog } : {}),
+      ...(input.defaultModel ? { defaultModel: input.defaultModel } : {}),
+      ...(input.defaultReasoningEffort ? { defaultReasoningEffort: input.defaultReasoningEffort } : {}),
+      hasKey: credential.hasKey,
+    };
     this.store.saveModelProvider(profile);
     const savedDefaults = this.store.getSessionModelDefaults();
     if (savedDefaults && savedDefaults.providerId === profile.id && !profile.models.includes(savedDefaults.model)) {

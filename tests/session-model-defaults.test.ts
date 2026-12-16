@@ -149,3 +149,82 @@ test('全局中转站设置可保存默认模型与推理强度，并在模型�
     assert.equal(settings.defaultProvider().baseUrl, primary.baseUrl);
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('各中转站独立保存默认模型与推理强度，保存其他中转站互不影响', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'jinggong-provider-independent-defaults-'));
+  const filename = join(root, 'test.db');
+  let store = await LocalStore.open(filename);
+  try {
+    const secrets = new Map<string, string>();
+    const bindSecrets = (service: SettingsService) => {
+      t.mock.method(service, 'credential', (id: string) => ({
+        get hasKey() { return secrets.has(id); },
+        read: () => secrets.get(id),
+        save: (key: string) => { secrets.set(id, key); },
+        delete: () => { secrets.delete(id); },
+      }) as CredentialStore);
+    };
+    let settings = new SettingsService(store, root, () => undefined);
+    bindSecrets(settings);
+
+    const first = settings.saveProfile({
+      name: '中转站 A',
+      baseUrl: 'https://relay-a.example.invalid/v1',
+      apiKey: 'sk-relay-a-secret-123456',
+      models: ['gpt-5.4', 'gpt-5.4-mini'],
+      defaultModel: 'gpt-5.4-mini',
+      defaultReasoningEffort: 'high',
+    });
+    settings.saveSessionModelDefaults({ providerId: first.id, model: 'gpt-5.4-mini', reasoningEffort: 'high' });
+
+    const second = settings.saveProfile({
+      name: '中转站 B',
+      baseUrl: 'https://relay-b.example.invalid/v1',
+      apiKey: 'sk-relay-b-secret-123456',
+      models: ['claude-sonnet-4-5', 'gemini-2.5-pro'],
+      defaultModel: 'gemini-2.5-pro',
+      defaultReasoningEffort: 'low',
+    });
+
+    // 保存中转站 B 不应影响中转站 A 的独立默认配置及全局默认配置。
+    const profilesBeforeReload = settings.profiles();
+    const profileA = profilesBeforeReload.find(item => item.id === first.id);
+    const profileB = profilesBeforeReload.find(item => item.id === second.id);
+    assert.equal(profileA?.defaultModel, 'gpt-5.4-mini');
+    assert.equal(profileA?.defaultReasoningEffort, 'high');
+    assert.equal(profileB?.defaultModel, 'gemini-2.5-pro');
+    assert.equal(profileB?.defaultReasoningEffort, 'low');
+    assert.deepEqual(settings.snapshot().sessionModelDefaults, { providerId: first.id, model: 'gpt-5.4-mini', reasoningEffort: 'high' });
+
+    // 更新中转站 B 为“模型默认”推理强度且更换默认模型，不影响中转站 A。
+    settings.saveProfile({
+      id: second.id,
+      name: '中转站 B',
+      baseUrl: 'https://relay-b.example.invalid/v1',
+      models: ['claude-sonnet-4-5', 'gemini-2.5-pro'],
+      defaultModel: 'claude-sonnet-4-5',
+    });
+    assert.throws(() => settings.saveProfile({
+      id: second.id,
+      name: '中转站 B',
+      baseUrl: 'https://relay-b.example.invalid/v1',
+      models: ['claude-sonnet-4-5'],
+      defaultModel: 'not-in-list',
+    }), /默认模型不在该中转站的模型列表中/);
+
+    // 重开数据库后，各中转站独立默认配置保持不变；清空全局默认后回退使用首个中转站的默认模型。
+    store.close();
+    store = await LocalStore.open(filename);
+    settings = new SettingsService(store, root, () => undefined);
+    bindSecrets(settings);
+    const reloadedA = settings.profiles().find(item => item.id === first.id);
+    const reloadedB = settings.profiles().find(item => item.id === second.id);
+    assert.equal(reloadedA?.defaultModel, 'gpt-5.4-mini');
+    assert.equal(reloadedA?.defaultReasoningEffort, 'high');
+    assert.equal(reloadedB?.defaultModel, 'claude-sonnet-4-5');
+    assert.equal(reloadedB?.defaultReasoningEffort, undefined);
+
+    store.saveSessionModelDefaults(undefined);
+    assert.equal(settings.defaultProvider().model, 'gpt-5.4-mini');
+  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+});

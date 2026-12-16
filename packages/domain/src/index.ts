@@ -261,7 +261,7 @@ export interface ConversationAttachment { id: string; name: string; mimeType: st
 export interface FileDiff { path: string; status: string; diff: string; binary?: boolean; truncated?: boolean; staged?: boolean; readOnlyReason?: string }
 export interface ProviderSettings { baseUrl: string; model: string; hasKey: boolean }
 export interface ProviderModel { id: string; name: string }
-export interface ProviderProfile { id: string; name: string; baseUrl: string; models: string[]; modelCatalog?: ProviderModel[]; hasKey: boolean }
+export interface ProviderProfile { id: string; name: string; baseUrl: string; models: string[]; modelCatalog?: ProviderModel[]; defaultModel?: string; defaultReasoningEffort?: ReasoningEffort; hasKey: boolean }
 export type ProviderModelsInput = string | { id?: string; baseUrl: string; apiKey?: string };
 export type CompletionSound = 'chime' | 'bright' | 'soft' | 'off';
 export type UpdateMode = 'automatic' | 'manual';
@@ -541,7 +541,7 @@ export interface DesktopApi {
   downloadUpdate(): Promise<UpdateStatus>;
   saveUpdateUrl(url: string): Promise<string>;
   onUpdateStatus(listener: (status: UpdateStatus) => void): () => void;
-  saveModelProvider(input: { id?: string; name: string; baseUrl: string; models: string[]; modelCatalog?: ProviderModel[]; apiKey?: string }): Promise<ProviderProfile>;
+  saveModelProvider(input: { id?: string; name: string; baseUrl: string; models: string[]; modelCatalog?: ProviderModel[]; defaultModel?: string; defaultReasoningEffort?: ReasoningEffort; apiKey?: string }): Promise<ProviderProfile>;
   saveModelRouting(input: ModelRoutingPolicy): Promise<ModelRoutingPolicy>;
   saveSessionModelDefaults(input: SessionModelDefaults): Promise<SessionModelDefaults>;
   fetchProviderModels(input: ProviderModelsInput): Promise<ProviderModel[]>;

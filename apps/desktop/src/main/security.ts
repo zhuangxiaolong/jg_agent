@@ -35,7 +35,7 @@ export const providerSchema = z.object({
   model: modelSchema,
   apiKey: modelApiKeySchema.optional()
 }).strict();
-export const modelProfileSchema = z.object({ id: profileIdSchema.optional(), name: z.string().trim().min(1).max(80), baseUrl: httpsUrlSchema, models: z.array(modelSchema).min(1).max(50).refine(values => new Set(values).size === values.length, '模型不能重复'), modelCatalog: z.array(z.object({ id: modelSchema, name: z.string().trim().min(1).max(240) }).strict()).max(100).optional(), apiKey: modelApiKeySchema.optional() }).strict();
+export const modelProfileSchema = z.object({ id: profileIdSchema.optional(), name: z.string().trim().min(1).max(80), baseUrl: httpsUrlSchema, models: z.array(modelSchema).min(1).max(50).refine(values => new Set(values).size === values.length, '模型不能重复'), modelCatalog: z.array(z.object({ id: modelSchema, name: z.string().trim().min(1).max(240) }).strict()).max(100).optional(), defaultModel: modelSchema.optional(), defaultReasoningEffort: reasoningEffortSchema.optional(), apiKey: modelApiKeySchema.optional() }).strict();
 export const sessionModelDefaultsSchema = z.object({ providerId: profileIdSchema, model: modelSchema, reasoningEffort: reasoningEffortSchema.optional() }).strict();
 export const providerCredentialRevealSchema = z.object({ id: profileIdSchema, baseUrl: httpsUrlSchema }).strict();
 export const providerModelsSchema = z.union([profileIdSchema, z.object({ id: profileIdSchema.optional(), baseUrl: httpsUrlSchema, apiKey: modelApiKeySchema.optional() }).strict()]);

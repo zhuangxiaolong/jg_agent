@@ -544,9 +544,11 @@ export class SessionTurnService {
         : settings.profiles().filter(provider => provider.models.length > 0);
       const savedProvider = modelDefaults && providers.find(item => item.id === modelDefaults.providerId && item.models.includes(modelDefaults.model));
       const provider = savedProvider ?? providers[0];
-      const model = savedProvider ? modelDefaults!.model : provider?.models[0] ?? '';
+      const model = savedProvider
+        ? modelDefaults!.model
+        : (provider?.defaultModel && provider.models.includes(provider.defaultModel) ? provider.defaultModel : provider?.models[0]) ?? '';
       const runtimeKind = schedule ? input.runtimeKind : resolveModelRuntime(provider, model, input.runtimeKind);
-      const reasoningEffort = schedule?.reasoningEffort ?? (savedProvider ? modelDefaults?.reasoningEffort : undefined);
+      const reasoningEffort = schedule?.reasoningEffort ?? (savedProvider ? modelDefaults?.reasoningEffort : provider?.defaultReasoningEffort);
       const createdAt = new Date().toISOString();
       if (runtimeKind === 'antigravity_cli' && !store.getAntigravitySettings().antigravity_cli) throw new Error('请先在运行时设置中启用 Antigravity CLI');
       const supportsMultiAgent = runtimeKind === 'codex' || runtimeKind === 'antigravity_sdk';

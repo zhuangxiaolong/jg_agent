@@ -1,7 +1,7 @@
-import type { AgentEvent, ProviderProfile, RuntimeKind, SettingsSnapshot } from '../../../../packages/domain/src';
+import type { AgentEvent, ProviderProfile, ReasoningEffort, RuntimeKind, SettingsSnapshot } from '../../../../packages/domain/src';
 import { runtimeForModel } from '../../../../packages/domain/src/runtime-compatibility';
 
-export interface SessionProviderChoice { id: string; name: string; baseUrl: string; hasKey: boolean; enabled: boolean; models: Array<{ id: string; name: string; enabled: boolean }> }
+export interface SessionProviderChoice { id: string; name: string; baseUrl: string; hasKey: boolean; enabled: boolean; defaultModel?: string; defaultReasoningEffort?: ReasoningEffort; models: Array<{ id: string; name: string; enabled: boolean }> }
 
 export function sessionProviderChoices(settings: SettingsSnapshot | undefined): SessionProviderChoice[] {
   return (settings?.providers ?? []).map((provider: ProviderProfile) => ({

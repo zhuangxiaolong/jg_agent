@@ -115,11 +115,13 @@ export function useSessionActions(options: {
     || providerChoices.find(item => item.enabled && item.models.some(model => model.enabled));
   const defaultModel = (savedModelDefaults && defaultProvider?.id === savedModelDefaults.providerId
     ? defaultProvider.models.find(model => model.id === savedModelDefaults.model && model.enabled)
-    : undefined)
+    : defaultProvider?.defaultModel
+      ? defaultProvider.models.find(model => model.id === defaultProvider.defaultModel && model.enabled)
+      : undefined)
     || defaultProvider?.models.find(model => model.enabled);
   const defaultReasoning = savedModelDefaults && defaultProvider?.id === savedModelDefaults.providerId && defaultModel?.id === savedModelDefaults.model
     ? savedModelDefaults.reasoningEffort || ''
-    : '';
+    : defaultProvider?.defaultReasoningEffort || '';
   const configuredProvider = providerChoices.find(item => item.id === session?.providerId) || (!session?.providerId ? defaultProvider : undefined);
   const configuredModel = configuredProvider?.models.find(item => item.id === session?.model);
   const selectedProvider = providerChoices.find(item => item.id === draftProvider);
@@ -256,9 +258,23 @@ export function useSessionActions(options: {
 
   function selectSessionProvider(providerId: string) {
     const provider = providerChoices.find(item => item.id === providerId);
-    const model = provider?.models.find(item => item.id === draftModel && item.enabled) || provider?.models.find(item => item.enabled);
-    if (model) configureSelectedModel(providerId, model);
-    else setDraftProvider(providerId);
+    const model = (provider?.defaultModel ? provider.models.find(item => item.id === provider.defaultModel && item.enabled) : undefined)
+      || provider?.models.find(item => item.id === draftModel && item.enabled)
+      || provider?.models.find(item => item.enabled);
+    if (model) {
+      const preferredRuntime = runtimeForSelectedModel(model.id, model.name);
+      const runtimeKind = preferredRuntime && preferredRuntime !== sessionRuntimeKind ? preferredRuntime : undefined;
+      const reasoningEffort = provider?.defaultReasoningEffort;
+      setDraftProvider(providerId);
+      setDraftModel(model.id);
+      if (reasoningEffort !== undefined) setDraftReasoning(reasoningEffort);
+      void configure({
+        providerId,
+        model: model.id,
+        ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+        ...(runtimeKind ? { runtimeKind } : {}),
+      }, runtimeKind ? `已根据所选模型自动切换到 ${runtimeLabel(runtimeKind)}。` : undefined);
+    } else setDraftProvider(providerId);
   }
 
   async function switchSessionRuntime(kind: RuntimeKind) {
