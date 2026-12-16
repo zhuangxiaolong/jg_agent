@@ -440,7 +440,6 @@ export interface DesktopApi {
     list(sessionId: string): Promise<import('./run-lifecycle').AgentRunRecord[]>;
     events(sessionId: string, runId: string): Promise<import('./run-lifecycle').AgentRunEvent[]>;
     checkpoints(sessionId: string, runId: string): Promise<import('./run-lifecycle').AgentRunCheckpoint[]>;
-    recover(sessionId: string, runId: string, decision: import('./run-lifecycle').AgentRunRecoveryDecision): Promise<import('./run-lifecycle').AgentRunRecord>;
   };
   respondRuntimeApproval?(sessionId: string, requestId: string, decision: 'allow_once' | 'allow_always' | 'reject_once' | 'full'): Promise<void>;
   performance?: {

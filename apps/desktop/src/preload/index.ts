@@ -113,7 +113,6 @@ const api: DesktopApi = {
     list: id => invoke('run:list', id),
     events: (sessionId, runId) => invoke('run:events', sessionId, runId),
     checkpoints: (sessionId, runId) => invoke('run:checkpoints', sessionId, runId),
-    recover: (sessionId, runId, decision) => invoke('run:recover', sessionId, runId, decision),
   },
   pluginManager: {
     selectPluginPath: sourceType => invoke('plugin:select-path', sourceType),

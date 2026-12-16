@@ -404,28 +404,4 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
   };
   handle('run:events', (sessionValue: unknown, runValue: unknown) => store.listAgentRunEvents(runForSession(sessionValue, runValue).id));
   handle('run:checkpoints', (sessionValue: unknown, runValue: unknown) => store.listAgentRunCheckpoints(runForSession(sessionValue, runValue).id));
-  handle('run:recover', async (sessionValue: unknown, runValue: unknown, decisionValue: unknown) => {
-    const run = runForSession(sessionValue, runValue);
-    const runId = run.id;
-    const decision = z.enum(['continue', 'open_workspace', 'abandon']).parse(decisionValue);
-    if (decision === 'continue') {
-      if (run.status !== 'interrupted' && run.status !== 'recovery_required') throw new Error('当前运行记录不能继续');
-      const now = new Date().toISOString();
-      const next = { ...run, status: 'recovery_required' as const, recoveryReason: '用户确认从检查点重建下一轮运行，原运行记录保留用于追溯。', updatedAt: now };
-      store.updateAgentRun(next);
-      store.appendAgentRunEvent({ id: randomUUID(), runId, sessionId: run.sessionId, type: 'recovery_required', status: next.status, createdAt: now, summary: next.recoveryReason });
-      return next;
-    }
-    if (decision === 'abandon') {
-      if (run.status !== 'interrupted' && run.status !== 'recovery_required') throw new Error('当前运行记录不能放弃');
-      const now = new Date().toISOString();
-      const next = { ...run, status: 'cancelled' as const, endedAt: now, updatedAt: now, recoveryReason: '用户放弃恢复。' };
-      store.updateAgentRun(next);
-      store.appendAgentRunEvent({ id: randomUUID(), runId, sessionId: run.sessionId, type: 'cancelled', status: next.status, createdAt: now, summary: next.recoveryReason });
-      return next;
-    }
-    const error = await shell.openPath(run.workspacePath);
-    if (error) throw new Error(error);
-    return run;
-  });
 }
