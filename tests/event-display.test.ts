@@ -44,3 +44,14 @@ test('Codex、Jinggong 和 Claude 会话统一隐藏 Runtime 工具活动', () =
     for (const event of events) assert.equal(compactAgentEvent(event, runtimeKind), null);
   }
 });
+
+test('Antigravity 工具事件在主时间线隐藏只读调用并保留写入、命令和子 Agent', () => {
+  assert.equal(compactToolEvent('Antigravity 工具 · search_project_files'), '调用工具：检索项目代码');
+  assert.equal(compactToolEvent('Antigravity 工具 · write_project_file'), '调用工具：修改项目文件');
+  assert.equal(compactToolEvent('Antigravity 子 Agent（code_reviewer）已完成'), '子 Agent（code_reviewer）已完成');
+  assert.equal(compactAgentEvent({ type: 'tool', text: 'Antigravity 工具 · list_project_files' }, 'antigravity_sdk'), null);
+  assert.equal(compactAgentEvent({ type: 'tool', text: 'Antigravity 工具 · read_project_file' }, 'antigravity_sdk'), null);
+  assert.equal(compactAgentEvent({ type: 'tool', text: 'Antigravity 工具 · write_project_file' }, 'antigravity_sdk'), '调用工具：修改项目文件');
+  assert.equal(compactAgentEvent({ type: 'tool', text: 'Antigravity 工具 · execute_command' }, 'antigravity_sdk'), '调用工具：执行项目命令');
+  assert.equal(compactAgentEvent({ type: 'tool', text: 'Antigravity 子 Agent（code_reviewer）已分派 · 审查变更' }, 'antigravity_sdk'), '子 Agent（code_reviewer）已分派：审查变更');
+});

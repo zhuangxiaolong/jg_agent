@@ -52,7 +52,7 @@ export function runningIndicatorDetails(events: AgentEvent[], limit = 5, runtime
     if (event.type === 'message' && /^### (?:代码变更(?:已)?核验|构建、测试与报告核验)/.test(event.text.trim())) continue;
     // “运行中/已完成”等生命周期状态已经在会话顶部显示，避免重复占用最新进度。
     if (event.type === 'status' && event.text in statusLabels && event.text !== 'waiting-approval') continue;
-    const compact = event.type === 'tool' && /^(?:执行命令|命令执行完成|已执行项目文件工具|已执行字典工具|已拒绝项目或字典访问)：?/.test(event.text)
+    const compact = event.type === 'tool' && /^(?:执行命令|命令执行完成|已执行项目文件工具|已执行字典工具|已拒绝项目或字典访问|Antigravity 工具|Antigravity 子 Agent)/.test(event.text)
       ? /^执行命令：/.test(event.text) ? `正在执行：${event.text.slice('执行命令：'.length).replace(/\s+/g, ' ').trim().slice(0, 180)}` : compactToolEvent(event.text)
       : compactAgentEvent(event, runtimeKind);
     if (!compact) continue;

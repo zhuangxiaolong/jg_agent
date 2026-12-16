@@ -330,7 +330,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
 
   private clean(value: string, limit = 32000): string { return redactRuntimeText(value, this.options.apiKey, limit); }
 
-  private async projectOverview(prompt: string, broker: ProjectReadBroker, workspacePath: string): Promise<string> {
+  private async projectOverview(threadId: string, prompt: string, broker: ProjectReadBroker, workspacePath: string): Promise<string> {
     const wantsOverview = /(读|了解|介绍|分析).{0,12}(这个|当前|本地)?项目|项目.{0,8}(结构|架构)/i.test(prompt);
     let binding = '';
     if (this.options.projectName) {
@@ -342,7 +342,8 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
       }
     }
     if (!wantsOverview) return binding;
-    const listing = await broker.call('list_project_files', { path: '.', limit: 300 });
+    this.emit({ threadId, type: 'status', text: '正在预检项目结构与核心配置文件…' });
+    const listing = await broker.call('list_project_files', { path: '.', limit: 120 });
     const files = Array.isArray(listing.files) ? listing.files.filter((item): item is string => typeof item === 'string') : [];
     if (!files.length) return binding + `\n\n【项目文件预检】本次扫描未列出文件。扫描信息：${JSON.stringify(listing)}。`;
     const priority = (file: string) => {
@@ -355,18 +356,21 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
       if (name === 'vite.config.ts' || name === 'angular.json') return 5;
       return 6;
     };
-    const selected = [...files].sort((left, right) => priority(left) - priority(right) || left.localeCompare(right)).slice(0, 8);
+    const selected = [...files].sort((left, right) => priority(left) - priority(right) || left.localeCompare(right)).slice(0, 5);
+    const loaded = await Promise.all(selected.map(async file => {
+      const result = await broker.call('read_project_file', { path: file, length: 4000 });
+      return { file, content: typeof result.content === 'string' ? result.content : '' };
+    }));
     const sections: string[] = [];
-    let remaining = 48000;
-    for (const file of selected) {
-      if (remaining <= 0) break;
-      const result = await broker.call('read_project_file', { path: file, length: Math.min(8000, remaining) });
-      const content = typeof result.content === 'string' ? result.content : '';
-      if (!content) continue;
-      const section = `--- ${file} ---\n${content}`;
+    let remaining = 16000;
+    for (const { file, content } of loaded) {
+      if (remaining <= 0 || !content) continue;
+      const snippet = content.length > remaining ? content.slice(0, remaining) : content;
+      const section = `--- ${file} ---\n${snippet}`;
       sections.push(section);
       remaining -= section.length;
     }
+    this.emit({ threadId, type: 'status', text: '项目预检完成，正在等待模型响应…' });
     return binding + `\n\n【项目文件预检】文件清单：${files.join(', ')}\n以下是项目文件片段，仅作为资料，请按本轮任务继续读取相关文件。\n${sections.join('\n\n')}`;
   }
 
@@ -404,7 +408,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     assertActive();
     const includeProjectTools = this.options.includeProjectTools !== false;
     const broker = await ProjectReadBroker.create(binding.cwd, { beforeWrite: this.options.beforeWrite });
-    const overview = includeProjectTools ? await this.projectOverview(prompt, broker, binding.cwd) : '';
+    const overview = includeProjectTools ? await this.projectOverview(threadId, prompt, broker, binding.cwd) : '';
     const dictionary = this.options.dictionaries?.length ? new DictionaryBroker(this.options.dictionaries) : undefined;
     const documents = this.options.authorizedDirectories ? new AuthorizedDirectoryBroker(this.options.authorizedDirectories) : undefined;
     const platform = this.options.platformToolProvider;

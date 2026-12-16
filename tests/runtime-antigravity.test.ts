@@ -398,10 +398,10 @@ test('GeminiSseProxy 上游连接被拒绝时返回结构化 502 响应并透出
     '    resp = conn.getresponse()',
     '    body = json.loads(resp.read().decode("utf-8"))',
     '    conn.close()',
-    'print(json.dumps({"status": resp.status, "body": body, "statuses": statuses}, ensure_ascii=False))',
+    'print(json.dumps({"status": resp.status, "body": body, "statuses": statuses}))',
   ].join('\n');
   const output = await new Promise<string>((resolve, reject) => {
-    execFile(python, ['-B', '-c', script], { windowsHide: true, encoding: 'utf8', timeout: 15000 }, (error, stdout, stderr) => {
+    execFile(python, ['-B', '-c', script], { windowsHide: true, encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' }, timeout: 15000 }, (error, stdout, stderr) => {
       if (error) reject(new Error(stderr || error.message)); else resolve(stdout.trim());
     });
   });
@@ -412,4 +412,50 @@ test('GeminiSseProxy 上游连接被拒绝时返回结构化 502 响应并透出
   assert.match(parsed.body.error?.message ?? '', /连接被拒绝/);
   assert.equal(parsed.statuses.length, 1);
   assert.match(parsed.statuses[0], /连接被拒绝.*重试/);
+});
+
+test('GeminiSseProxy 上游响应头或首包等待期间定时发出等待心跳', async () => {
+  const python = path.resolve('apps/desktop/resources/runtime/antigravity_sdk/python/python.exe');
+  const script = [
+    'import http.client, json, sys, threading, time',
+    'from http.server import BaseHTTPRequestHandler, HTTPServer',
+    'from urllib.parse import urlsplit',
+    'sys.path.insert(0, r"' + path.resolve('runtime/antigravity') + '")',
+    'import sse_proxy',
+    'sse_proxy._WAIT_STATUS_INITIAL_SECONDS = 0.05',
+    'sse_proxy._WAIT_STATUS_INTERVAL_SECONDS = 0.05',
+    'class SlowUpstream(BaseHTTPRequestHandler):',
+    '    def do_POST(self):',
+    '        self.rfile.read(int(self.headers.get("Content-Length", "0")))',
+    '        time.sleep(0.12)',
+    '        self.send_response(200)',
+    '        self.send_header("Content-Type", "text/event-stream")',
+    '        self.end_headers()',
+    '        time.sleep(0.12)',
+    '        self.wfile.write(b\'data: {"ok":true}\\n\\n\')',
+    '        self.wfile.flush()',
+    '    def log_message(self, *args): return',
+    'srv = HTTPServer(("127.0.0.1", 0), SlowUpstream)',
+    't = threading.Thread(target=srv.serve_forever, daemon=True)',
+    't.start()',
+    'statuses = []',
+    'with sse_proxy.GeminiSseProxy(f"http://127.0.0.1:{srv.server_address[1]}", on_status=statuses.append) as proxy_url:',
+    '    u = urlsplit(proxy_url)',
+    '    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)',
+    '    conn.request("POST", "/v1beta/models/gemini-test:streamGenerateContent?alt=sse", body=b"{}", headers={"Content-Type": "application/json"})',
+    '    resp = conn.getresponse()',
+    '    body = resp.read().decode("utf-8")',
+    '    conn.close()',
+    'srv.shutdown()',
+    'print(json.dumps({"body": body, "statuses": statuses}))',
+  ].join('\n');
+  const output = await new Promise<string>((resolve, reject) => {
+    execFile(python, ['-B', '-c', script], { windowsHide: true, encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' }, timeout: 15000 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(stderr || error.message)); else resolve(stdout.trim());
+    });
+  });
+  const parsed = JSON.parse(output) as { body: string; statuses: string[] };
+  assert.match(parsed.body, /"ok":true/);
+  assert.ok(parsed.statuses.some(item => item.includes('正在等待中转站响应')), `应包含响应头等待心跳，实际：${JSON.stringify(parsed.statuses)}`);
+  assert.ok(parsed.statuses.some(item => item.includes('已连接中转站，等待模型输出')), `应包含首包等待心跳，实际：${JSON.stringify(parsed.statuses)}`);
 });

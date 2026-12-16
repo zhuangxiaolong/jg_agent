@@ -18,8 +18,8 @@ _IDLE_LIMIT = 8
 _IDLE_MAX_SECONDS = 55
 _STATS_LIMIT = 200
 _RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
-_KEEPALIVE_STATUS_MIN_SECONDS = 5.0
-_KEEPALIVE_STATUS_INTERVAL_SECONDS = 15.0
+_WAIT_STATUS_INITIAL_SECONDS = 5.0
+_WAIT_STATUS_INTERVAL_SECONDS = 15.0
 _STALE_ERRORS = (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
 
 
@@ -211,9 +211,25 @@ class GeminiSseProxy:
                     if name.lower() not in {"host", "content-length", "connection", "transfer-encoding", "keep-alive", "accept-encoding"}
                 }
                 headers["Accept-Encoding"] = "identity"
+                wait_done = threading.Event()
+                headers_received = threading.Event()
+
+                def _wait_heartbeat():
+                    delay = _WAIT_STATUS_INITIAL_SECONDS
+                    while not wait_done.wait(delay):
+                        elapsed = max(1, int(time.perf_counter() - started))
+                        if headers_received.is_set():
+                            proxy._notify_status(f"已连接中转站，等待模型输出（已等待 {elapsed} 秒）…")
+                        else:
+                            proxy._notify_status(f"正在等待中转站响应（已等待 {elapsed} 秒）…")
+                        delay = _WAIT_STATUS_INTERVAL_SECONDS
+
+                heartbeat_thread = threading.Thread(target=_wait_heartbeat, daemon=True)
+                heartbeat_thread.start()
                 try:
                     key, conn, response, reused = proxy._open("POST", self.path, body, headers)
                 except Exception as exc:
+                    wait_done.set()
                     reason = _format_upstream_error(exc)
                     retry = proxy._next_retry_count()
                     proxy._notify_status(f"中转站连接异常（{reason}），等待自动重试（第 {retry} 次）")
@@ -245,13 +261,15 @@ class GeminiSseProxy:
                     self.close_connection = True
                     return
                 headers_at = time.perf_counter()
+                headers_received.set()
                 if response.status in _RETRYABLE_STATUSES:
+                    wait_done.set()
                     retry = proxy._next_retry_count()
                     proxy._notify_status(f"中转站返回 HTTP {response.status}，等待自动重试（第 {retry} 次）")
                 elif response.status >= 400:
+                    wait_done.set()
                     proxy._notify_status(f"中转站返回 HTTP {response.status}")
                 first_data_at = None
-                last_keepalive_status_at = 0.0
                 reusable = False
                 try:
                     self.send_response(response.status)
@@ -283,11 +301,6 @@ class GeminiSseProxy:
                             for line in lines:
                                 normalized = line.rstrip(b"\r\n")
                                 if normalized.startswith(b":"):
-                                    if first_data_at is None:
-                                        now = time.perf_counter()
-                                        if now - started >= _KEEPALIVE_STATUS_MIN_SECONDS and (last_keepalive_status_at == 0.0 or now - last_keepalive_status_at >= _KEEPALIVE_STATUS_INTERVAL_SECONDS):
-                                            last_keepalive_status_at = now
-                                            proxy._notify_status(f"已连接中转站，模型处理中（已等待 {int(now - started)} 秒）…")
                                     continue
                                 if not normalized:
                                     if event_has_data:
@@ -298,6 +311,7 @@ class GeminiSseProxy:
                                     event_has_data = True
                                     if first_data_at is None:
                                         first_data_at = time.perf_counter()
+                                        wait_done.set()
                                 self.wfile.write(line)
                             self.wfile.flush()
                         except OSError:
@@ -311,6 +325,7 @@ class GeminiSseProxy:
                             stream_broken = True
                     reusable = not stream_broken and not response.will_close
                 finally:
+                    wait_done.set()
                     response.close()
                     if reusable:
                         proxy._release(key, conn)
