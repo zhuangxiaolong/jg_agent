@@ -43,8 +43,8 @@ export class SessionGitService {
   async begin(session: Session): Promise<void> {
     if (!session.projectId) return;
     const key = this.key(session);
-    if (this.active.has(key)) throw new Error('同一项目已有任务正在修改代码，请等待结束后发送，避免会话变更混入');
-    this.active.set(key, session.id);
+    if (this.active.get(session.id) === key) throw new Error('当前会话已有任务正在执行，请等待结束后发送');
+    this.active.set(session.id, key);
     try {
       const record = await this.load(session);
       if (record.active) {
@@ -64,12 +64,12 @@ export class SessionGitService {
       const before = await this.git.sessionSnapshot(session.workspacePath, `refs/jinggong/sessions/${session.id}/${token}-before`, true);
       record.active = { before, key: token };
       await this.save(session, record);
-    } catch (error) { this.active.delete(key); throw error; }
+    } catch (error) { this.active.delete(session.id); throw error; }
   }
   async finish(session: Session): Promise<void> {
     const pending = this.finishing.get(session.id);
     if (pending) return pending;
-    if (!session.projectId || this.active.get(this.key(session)) !== session.id) return;
+    if (!session.projectId || this.active.get(session.id) !== this.key(session)) return;
     const operation = (async () => { try {
       const record = await this.load(session);
       if (!record.active) return;
@@ -81,7 +81,7 @@ export class SessionGitService {
       }
       record.active = undefined;
       await this.save(session, record);
-    } finally { this.active.delete(this.key(session)); this.finishing.delete(session.id); } })();
+    } finally { this.active.delete(session.id); this.finishing.delete(session.id); } })();
     this.finishing.set(session.id, operation);
     return operation;
   }
@@ -90,7 +90,7 @@ export class SessionGitService {
     if ((await this.git.state(session.workspacePath, true)).branch !== record.branch) throw new Error('项目分支已切换，不能将其他分支差异当作本会话变更');
     const changes = [...record.changes];
     if (record.active) {
-      if (this.active.get(this.key(session)) !== session.id) throw new Error('上次任务未完成归属核验，请新建会话继续，原修改已保留');
+      if (this.active.get(session.id) !== this.key(session)) throw new Error('上次任务未完成归属核验，请新建会话继续，原修改已保留');
       const after = await this.git.sessionSnapshot(session.workspacePath, `refs/jinggong/sessions/${session.id}/live`, true);
       changes.push({ before: record.active.before, after });
     }

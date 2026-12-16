@@ -31,16 +31,17 @@ async function fixture() {
   return { root, repo, lines, connector, service, session };
 }
 
-test('没有归属记录的历史会话不会显示项目原有修改；同项目任务不能交叉采集', async () => {
+test('没有归属记录的历史会话不会显示项目原有修改；同项目允许多个会话并发执行', async () => {
   const f = await fixture();
   try {
     await writeFile(path.join(f.repo, '原有.txt'), '原有修改');
     assert.deepEqual((await f.service.prepare(f.session('a'))).diffs, []);
     await f.service.begin(f.session('a'));
-    await assert.rejects(f.service.begin(f.session('b')), /同一项目/);
+    await f.service.begin(f.session('b'));
     await f.service.finish(f.session('a'));
-    await f.service.begin(f.session('b')); await f.service.finish(f.session('b'));
+    await f.service.finish(f.session('b'));
     assert.deepEqual((await f.service.prepare(f.session('a'))).diffs, []);
+    assert.deepEqual((await f.service.prepare(f.session('b'))).diffs, []);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 
@@ -156,7 +157,8 @@ test('同会话多轮修改合并净差异，重复结束通知不重复记账�
     const prepared = await f.service.prepare(a);
     assert.equal(prepared.diffs.length, 1); assert.match(prepared.diffs[0].diff, /第二轮/); assert.doesNotMatch(prepared.diffs[0].diff, /第一轮/);
     await f.service.begin(b); await f.service.finish(a);
-    await assert.rejects(f.service.begin(a), /同一项目/);
+    await writeFile(path.join(f.repo, 'B.txt'), 'B 仍在执行\n');
+    assert.deepEqual((await f.service.prepare(b)).diffs.map(file => file.path), ['B.txt']);
     await f.service.finish(b);
     const hash = await f.service.commit(a, await f.service.prepare(a), { message: '合并本会话多轮净修改' });
     assert.equal(await git(f.repo, ['show', `${hash}:A.txt`]), '第二轮');

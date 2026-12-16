@@ -282,7 +282,6 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api }: Operat
   const [deleting, setDeleting] = useState(false);
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const isSelectedDefaultProvider = !!initial && validDefaults?.providerId === initial.id;
-  const [useAsDefault, setUseAsDefault] = useState(isSelectedDefaultProvider || !validDefaults);
   const [defaultModel, setDefaultModel] = useState(isSelectedDefaultProvider ? validDefaults.model : initial?.models[0] || '');
   const [defaultReasoning, setDefaultReasoning] = useState<'' | ReasoningEffort>(isSelectedDefaultProvider ? validDefaults.reasoningEffort ?? '' : '');
   useEffect(() => () => { keyRevealVersion.current++; }, []);
@@ -291,18 +290,15 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api }: Operat
   }, [deleting]);
   useEffect(() => {
     if (!initial) {
-      setUseAsDefault(!validDefaults);
       setDefaultModel('');
       setDefaultReasoning('');
       return;
     }
     if (validDefaults && validDefaults.providerId === initial.id && initial.models.includes(validDefaults.model)) {
-      setUseAsDefault(true);
       setDefaultModel(validDefaults.model);
       setDefaultReasoning(validDefaults.reasoningEffort ?? '');
       return;
     }
-    setUseAsDefault(!validDefaults);
     setDefaultModel(initial.models[0] || '');
     setDefaultReasoning('');
   }, [initial?.id, validDefaults?.providerId, validDefaults?.model, validDefaults?.reasoningEffort]);
@@ -325,7 +321,6 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api }: Operat
     setModels(profile?.models.join('\n') || '');
     setCatalog(profile?.modelCatalog || profile?.models.map(id => ({ id, name: id })) || []);
     const isDefault = !!profile && validDefaults?.providerId === profile.id;
-    setUseAsDefault(isDefault || !validDefaults);
     setDefaultModel(isDefault && profile.models.includes(validDefaults!.model) ? validDefaults!.model : profile?.models[0] || '');
     setDefaultReasoning(isDefault ? validDefaults!.reasoningEffort ?? '' : '');
     resetKeyState();
@@ -365,7 +360,7 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api }: Operat
       if ((!initial?.hasKey || url !== initial.baseUrl.replace(/\/$/, '')) && !key.trim()) throw new Error('新增或更换中转站地址时，请填写独立 API Key。');
       savedProfile = await api.saveModelProvider({ ...(selected ? { id: selected } : {}), name: name.trim(), baseUrl: url, models: ids, modelCatalog: catalog.filter(item => ids.includes(item.id)), ...(key.trim() ? { apiKey: key.trim() } : {}) });
       const nextDefaultModel = ids.includes(defaultModel) ? defaultModel : ids[0];
-      if ((useAsDefault || isSelectedDefaultProvider) && nextDefaultModel) {
+      if (nextDefaultModel) {
         await api.saveSessionModelDefaults({
           providerId: savedProfile.id,
           model: nextDefaultModel,
@@ -397,18 +392,12 @@ function Providers({ profiles, sessionModelDefaults, pending, act, api }: Operat
     <form className="settings-form" onSubmit={save}>
       <div className="provider-defaults-card" role="group" aria-label="默认模型与推理配置">
         <div className="provider-defaults-header">
-          <div>
-            <h4>默认模型与推理{name.trim() ? `（${name.trim()}）` : ''}</h4>
-            <p className="field-hint">{isSelectedDefaultProvider ? '当前中转站已设为全局默认，点击下方“保存配置”会一并保存默认模型与推理强度。' : useAsDefault ? '点击下方“保存配置”时，将一并把当前中转站、默认模型与推理强度设为全局默认。' : '勾选“设为全局默认”或调整下方选项后，点击“保存配置”将一并更新全局默认配置。'}</p>
-          </div>
-          {isSelectedDefaultProvider
-            ? <span className="provider-defaults-badge"><Icon name="check" />当前全局默认</span>
-            : <label className="checkbox-row provider-defaults-toggle"><input type="checkbox" checked={useAsDefault} disabled={pending || !defaultModelOptions.length} onChange={event => setUseAsDefault(event.target.checked)} />设为全局默认</label>}
+          <h4>默认模型与推理</h4>
         </div>
         {defaultModelOptions.length > 0 ? <div className="provider-defaults-grid">
-          <div className="provider-defaults-field"><label htmlFor="default-model">默认模型</label><select id="default-model" value={effectiveDefaultModel} disabled={pending} onChange={event => { setDefaultModel(event.target.value); if (!isSelectedDefaultProvider) setUseAsDefault(true); }}>{defaultModelOptions.map(item => <option key={item.id} value={item.id}>{item.name === item.id ? item.id : `${item.name}（${item.id}）`}</option>)}</select></div>
-          <div className="provider-defaults-field"><label htmlFor="default-reasoning">默认推理强度</label><select id="default-reasoning" value={defaultReasoning} disabled={pending} onChange={event => { setDefaultReasoning(event.target.value as '' | ReasoningEffort); if (!isSelectedDefaultProvider) setUseAsDefault(true); }}>{REASONING_EFFORT_OPTIONS.map(option => <option key={option.value || 'default'} value={option.value}>{option.label}</option>)}</select></div>
-        </div> : <p className="provider-defaults-empty">请先在下方填写或获取至少一个模型 ID，再选择默认模型与推理强度。</p>}
+          <div className="provider-defaults-field"><label htmlFor="default-model">默认模型</label><select id="default-model" value={effectiveDefaultModel} disabled={pending} onChange={event => setDefaultModel(event.target.value)}>{defaultModelOptions.map(item => <option key={item.id} value={item.id}>{item.name === item.id ? item.id : `${item.name}（${item.id}）`}</option>)}</select></div>
+          <div className="provider-defaults-field"><label htmlFor="default-reasoning">推理强度</label><select id="default-reasoning" value={defaultReasoning} disabled={pending} onChange={event => setDefaultReasoning(event.target.value as '' | ReasoningEffort)}>{REASONING_EFFORT_OPTIONS.map(option => <option key={option.value || 'default'} value={option.value}>{option.label}</option>)}</select></div>
+        </div> : <p className="provider-defaults-empty">请先在下方填写或获取至少一个模型 ID。</p>}
       </div>
       <label htmlFor="provider-name">中转站名称</label><input id="provider-name" value={name} onChange={e => setName(e.target.value)} required maxLength={80} disabled={pending} autoComplete="off" placeholder="例如：研发主中转" />
       <label htmlFor="provider-url">API Base URL<span>HTTPS</span></label><input id="provider-url" type="url" value={baseUrl} onChange={e => { keyRevealVersion.current++; setBaseUrl(e.target.value); setSavedKey(''); setKeyVisible(false); setRevealingKey(false); setKeyRevealError(''); }} placeholder="https://gateway.example/v1" autoComplete="off" required disabled={pending} /><p className="field-hint">需支持 OpenAI Responses API 和流式输出。</p>

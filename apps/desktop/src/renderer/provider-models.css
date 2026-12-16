@@ -20,19 +20,16 @@
 .provider-api-key-toggle:hover, .provider-api-key-toggle[aria-pressed="true"] { color: var(--text); background: var(--surface-2); }
 .provider-api-key-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .provider-key-error { color: var(--danger, #d19585); }
-.provider-defaults-card { margin: 14px 0 18px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
-.provider-defaults-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
-.provider-defaults-header h4 { margin: 0 0 4px; }
-.provider-defaults-header .field-hint { margin: 0; }
-.provider-defaults-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.provider-defaults-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.provider-defaults-field label { margin: 0; }
-.provider-defaults-field select { width: 100%; min-width: 0; }
-.provider-defaults-empty { margin: 0; color: var(--muted); font-size: 12px; }
-.settings-form label.provider-defaults-toggle { margin: 0; flex-shrink: 0; justify-content: flex-start; gap: 6px; white-space: nowrap; cursor: pointer; }
-.provider-defaults-toggle input[type="checkbox"] { width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
-.provider-defaults-badge { display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; padding: 4px 9px; border: 1px solid var(--line); border-radius: 999px; background: var(--accent-bg); color: var(--text); font-size: 10px; white-space: nowrap; }
-.provider-defaults-badge .icon { width: 12px; height: 12px; }
+.provider-pills { margin-bottom: 12px; }
+.provider-defaults-card { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-2); }
+.provider-defaults-card + label { margin-top: 12px; }
+.provider-defaults-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.provider-defaults-header h4 { margin: 0; font-size: 11px; font-weight: 600; color: var(--text); }
+.provider-defaults-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 10px; }
+.provider-defaults-field { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.provider-defaults-field label { margin: 0; flex: 0 0 auto; white-space: nowrap; font-size: 11px; color: var(--text-secondary); }
+.provider-defaults-field select { flex: 1; width: 100%; min-width: 0; padding: 6px 8px; font-size: 12px; line-height: 1.4; }
+.provider-defaults-empty { margin: 0; color: var(--muted); font-size: 11px; }
 .provider-delete-backdrop { z-index: 30; }
 .provider-delete-modal { width: min(420px, calc(100vw - 32px)); border-radius: 10px; padding: 22px 24px; background: var(--surface-1); border-color: var(--line); }
 .provider-delete-modal .modal-heading { margin-bottom: 14px; }
