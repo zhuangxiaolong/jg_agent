@@ -113,8 +113,10 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     gitResetRef.current();
   }, []);
 
+  const conversationVisible = Boolean(sessionId) && !showSettings && !showDiagnostics && !showSchedules && !showUsage;
+
   const stream = useSessionStream({
-    api, mode, data, setData: boot.setData, session, sessionId, sessionRuntimeKind, activityTab,
+    api, mode, data, setData: boot.setData, session, sessionId, conversationVisible, sessionRuntimeKind, activityTab,
     modeSnapshots: boot.modeSnapshots, alternateModePrefetched: boot.alternateModePrefetched,
     runtimeHealthUpdates: boot.runtimeHealthUpdates, visibleSessionIds: boot.visibleSessionIds,
     loadModeSnapshot: boot.loadModeSnapshot, applyModeSnapshot: boot.applyModeSnapshot,

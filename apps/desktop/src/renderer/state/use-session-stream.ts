@@ -7,7 +7,7 @@ import { isSessionRunActive, reconcileModeRunningSessions } from '../session-run
 import { pendingRuntimeApprovals } from '../session-runtime-selection';
 import { message, statusLabels } from '../utils/session-format';
 import { mergeEvents, mergeRendererEvents, rendererEvents, timeline } from '../utils/timeline';
-import { updateCachedModeSession } from './work-mode-unread';
+import { shouldMarkSessionCompletionUnread, updateCachedModeSession } from './work-mode-unread';
 
 export function useSessionStream(options: {
   api: DesktopApi;
@@ -16,6 +16,7 @@ export function useSessionStream(options: {
   setData: React.Dispatch<React.SetStateAction<Bootstrap | null>>;
   session?: Session;
   sessionId: string;
+  conversationVisible?: boolean;
   sessionRuntimeKind: RuntimeKind;
   activityTab: 'output' | 'tools';
   modeSnapshots: React.MutableRefObject<Partial<Record<WorkMode, Bootstrap>>>;
@@ -36,7 +37,7 @@ export function useSessionStream(options: {
   onSessionReset: () => void;
 }) {
   const {
-    api, mode, data, setData, session, sessionId, sessionRuntimeKind, activityTab,
+    api, mode, data, setData, session, sessionId, conversationVisible = true, sessionRuntimeKind, activityTab,
     modeSnapshots, alternateModePrefetched, runtimeHealthUpdates, visibleSessionIds,
     loadModeSnapshot, applyModeSnapshot, mergeRuntimeSnapshot, runtimeChecked,
     markUnreadSession, clearUnreadSession, setUpdateAvailableVersion, setUpdateDownloadedVersion, setError, setNotice,
@@ -90,6 +91,8 @@ export function useSessionStream(options: {
   const pendingUiRenderSessions = useRef(new Set<string>());
   const runtimeKindsRef = useRef(new Map<string, RuntimeKind>());
   const selectedSessionRef = useRef('');
+  const conversationVisibleRef = useRef(conversationVisible);
+  conversationVisibleRef.current = conversationVisible;
   const sessionNames = useRef(new Map<string, string>());
   const completionSoundRef = useRef<CompletionSound>('chime');
   const onSessionResetRef = useRef(onSessionReset);
@@ -229,8 +232,23 @@ export function useSessionStream(options: {
       } else if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) {
         if (wasRunning && event.text === 'completed') {
           if (mode === 'development') void refreshDiffRef.current(event.sessionId);
-          markUnreadSession(mode, event.sessionId, event.id);
-          setData(current => current?.mode === mode ? { ...current, sessions: current.sessions.map(item => item.id === event.sessionId ? { ...item, status: 'completed', unreadCompletionId: event.id } : item) } : current);
+          const markUnread = shouldMarkSessionCompletionUnread({
+            sessionId: event.sessionId,
+            activeSessionId: selectedSessionRef.current,
+            inCurrentMode: true,
+            conversationVisible: conversationVisibleRef.current,
+          });
+          if (markUnread) {
+            markUnreadSession(mode, event.sessionId, event.id);
+          } else {
+            clearUnreadSession(event.sessionId, mode);
+            void api.markSessionRead(event.sessionId, event.id).catch(() => {});
+          }
+          modeSnapshots.current[mode] = updateCachedModeSession(modeSnapshots.current[mode], event.sessionId, {
+            status: 'completed',
+            unreadCompletionId: markUnread ? event.id : undefined,
+          });
+          setData(current => current?.mode === mode ? { ...current, sessions: current.sessions.map(item => item.id === event.sessionId ? { ...item, status: 'completed', unreadCompletionId: markUnread ? event.id : undefined } : item) } : current);
           void api.getSettings(mode).then(settings => {
             if (!alive) return;
             setData(current => current?.mode === mode ? { ...current, settings } : current);

@@ -84,6 +84,20 @@ export function formatUnreadBadgeCount(count: number): string {
   return String(count);
 }
 
+export function shouldMarkSessionCompletionUnread(options: {
+  sessionId: string;
+  activeSessionId: string;
+  inCurrentMode: boolean;
+  conversationVisible?: boolean;
+}): boolean {
+  const { sessionId, activeSessionId, inCurrentMode, conversationVisible = true } = options;
+  if (!sessionId) return false;
+  if (inCurrentMode && conversationVisible && sessionId === activeSessionId) {
+    return false;
+  }
+  return true;
+}
+
 export function updateCachedModeSession(
   snapshot: Bootstrap | undefined,
   sessionId: string,

@@ -7,6 +7,7 @@ import {
   formatUnreadBadgeCount,
   markModeSessionUnread,
   modeUnreadCounts,
+  shouldMarkSessionCompletionUnread,
   syncModeUnreadFromSnapshot,
   updateCachedModeSession,
 } from '../apps/desktop/src/renderer/state/work-mode-unread';
@@ -100,4 +101,41 @@ test('updateCachedModeSession updates cached background snapshot session status 
   const restarted = updateCachedModeSession(completed, 'del-1', { status: 'running', unreadCompletionId: undefined });
   assert.equal(restarted?.sessions[0].status, 'running');
   assert.equal(restarted?.sessions[0].unreadCompletionId, undefined);
+});
+
+test('shouldMarkSessionCompletionUnread skips active visible session in current mode', () => {
+  assert.equal(shouldMarkSessionCompletionUnread({
+    sessionId: 'del-1',
+    activeSessionId: 'del-1',
+    inCurrentMode: true,
+    conversationVisible: true,
+  }), false);
+
+  assert.equal(shouldMarkSessionCompletionUnread({
+    sessionId: 'del-1',
+    activeSessionId: 'del-1',
+    inCurrentMode: true,
+    conversationVisible: false,
+  }), true);
+
+  assert.equal(shouldMarkSessionCompletionUnread({
+    sessionId: 'del-2',
+    activeSessionId: 'del-1',
+    inCurrentMode: true,
+    conversationVisible: true,
+  }), true);
+
+  assert.equal(shouldMarkSessionCompletionUnread({
+    sessionId: 'del-1',
+    activeSessionId: 'del-1',
+    inCurrentMode: false,
+    conversationVisible: true,
+  }), true);
+
+  assert.equal(shouldMarkSessionCompletionUnread({
+    sessionId: '',
+    activeSessionId: '',
+    inCurrentMode: true,
+    conversationVisible: true,
+  }), false);
 });
