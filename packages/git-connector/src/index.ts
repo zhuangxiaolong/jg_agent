@@ -869,7 +869,40 @@ export class GitConnector {
     if (current.dirty) throw new Error('会话工作区有未提交改动，请先提交或导出后再删除会话');
     const commonDirValue = (await this.run(workspace, ['rev-parse', '--git-common-dir'])).text.trim();
     const commonDir = resolve(workspace, commonDirValue);
-    await this.run(dirname(commonDir), ['worktree', 'remove', workspace]);
+    const repoRoot = dirname(commonDir);
+    await this.run(repoRoot, ['worktree', 'remove', workspace]);
+    if (current.branch && current.branch.startsWith('agent/')) {
+      // 仅在隔离分支没有未合并提交时顺手清理分支引用，避免丢失用户提交。
+      await this.run(repoRoot, ['branch', '-d', current.branch], { allowMissing: true }).catch(() => {});
+    }
+  }
+
+  async mergeWorkspaceToProject(workspacePath: string, projectPath: string): Promise<{ sourceBranch: string; targetBranch: string; mergedCommit: string; fastForward: boolean; commitCount: number }> {
+    const workspace = await this.workspace(workspacePath);
+    const project = await this.register(projectPath);
+    const [worktreeRepoId, projectRepoId] = await Promise.all([this.commonRepositoryIdentity(workspace), this.commonRepositoryIdentity(project.path)]);
+    if (worktreeRepoId !== projectRepoId) throw new Error('隔离工作区与目标项目不属于同一 Git 仓库');
+    const sourceState = await this.state(workspace);
+    if (sourceState.dirty) throw new Error('隔离工作区有未提交变更，请先提交后再合并到项目分支');
+    if (!sourceState.branch || sourceState.branch === '(detached)') throw new Error('隔离工作区当前不在有效分支上');
+    const targetState = await this.projectState(project);
+    if (!targetState.branch || targetState.branch === '(detached)') throw new Error('项目主目录处于分离 HEAD 状态，请先切换到本地分支');
+    if (targetState.dirty) throw new Error('项目主目录有未提交变更，请先提交或整理后再合并隔离分支');
+    if (targetState.branch === sourceState.branch) throw new Error('项目主目录与隔离工作区处于同一分支，无需合并');
+    const sourceHead = (await this.run(workspace, ['rev-parse', '--verify', `refs/heads/${sourceState.branch}^{commit}`])).text.trim();
+    const targetHead = (await this.run(project.path, ['rev-parse', '--verify', `refs/heads/${targetState.branch}^{commit}`])).text.trim();
+    const outgoing = (await this.run(project.path, ['rev-list', `${targetHead}..${sourceHead}`])).text.trim().split(/\r?\n/).filter(Boolean);
+    if (!outgoing.length) throw new Error(`当前隔离分支（${sourceState.branch}）没有需要合并到 ${targetState.branch} 的新提交`);
+    const fastForward = (await this.run(project.path, ['merge-base', '--is-ancestor', targetHead, sourceHead], { allowMissing: true })).code === 0;
+    const overrides = [...await this.mutationOverrides(project.path), '-c', 'submodule.recurse=false', '-c', 'merge.verifySignatures=false', '-c', 'gc.auto=0'];
+    try {
+      await this.run(project.path, [...overrides, 'merge', '--no-edit', '--no-autostash', '--no-gpg-sign', '--no-overwrite-ignore', '--no-stat', '--quiet', ...(fastForward ? ['--ff-only'] : ['-m', `合并会话隔离分支 ${sourceState.branch}`]), sourceHead]);
+    } catch {
+      await this.run(project.path, [...overrides, 'merge', '--abort'], { allowMissing: true }).catch(() => {});
+      throw new Error(`合并隔离分支 ${sourceState.branch} 到 ${targetState.branch} 存在代码冲突，已中止合并并保持项目目录原样；请人工处理冲突`);
+    }
+    const mergedCommit = (await this.run(project.path, ['rev-parse', '--verify', 'HEAD^{commit}'])).text.trim();
+    return { sourceBranch: sourceState.branch, targetBranch: targetState.branch, mergedCommit, fastForward, commitCount: outgoing.length };
   }
 
   async generateCommitMessage(workspacePath: string, sessionDiffs?: FileDiff[], allowProjectRoot = false): Promise<string> {

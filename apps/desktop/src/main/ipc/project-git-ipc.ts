@@ -10,6 +10,7 @@ import type { WorkspaceAccess, WorkspaceRepositoryRole } from '../../../../../pa
 import { appendJiraCommitUrl } from '../commit-message';
 import { commitSchema, gitFileSchema, idSchema, projectIdSchema, projectNameSchema } from '../security';
 import { verificationProfile } from '../verification-service';
+import { isManagedWorktreeSession } from '../session-workspace';
 import type { MainIpcContext } from './context';
 
 const workspaceRoleSchema = z.enum(['frontend', 'backend', 'common', 'service', 'test', 'deployment', 'docs', 'other']);
@@ -185,27 +186,31 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     if (!project) throw new Error('项目未授权，请重新选择');
     return { session: undefined, project };
   };
+  const targetWorkspacePath = (value: unknown) => {
+    const target = projectGitTarget(value);
+    return target.session?.workspacePath ?? target.project.path;
+  };
   handle('git:state', async (value: unknown) => sessionGit.state(await projectDevelopmentSession(value)));
   handle('git:project-state', async (value: unknown) => git.projectState(projectGitTarget(value).project));
-  handle('git:project-files', async (value: unknown) => git.files(projectGitTarget(value).project.path, true));
-  handle('git:project-file-read', async (value: unknown, fileValue: unknown) => git.readFile(projectGitTarget(value).project.path, gitFileSchema.parse(fileValue), true));
+  handle('git:project-files', async (value: unknown) => git.files(targetWorkspacePath(value), true));
+  handle('git:project-file-read', async (value: unknown, fileValue: unknown) => git.readFile(targetWorkspacePath(value), gitFileSchema.parse(fileValue), true));
   handle('git:project-file-open', async (value: unknown, fileValue: unknown) => {
-    const { project } = projectGitTarget(value);
+    const rootPath = targetWorkspacePath(value);
     const file = gitFileSchema.parse(fileValue);
-    const filename = await git.pathForFile(project.path, file, true);
+    const filename = await git.pathForFile(rootPath, file, true);
     const stat = await lstat(filename).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return null; throw error; });
     if (!stat || !stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error('只能打开项目中的普通文件');
     const error = await shell.openPath(filename);
     if (error) throw new Error(`无法打开文件：${error}`);
   });
   handle('git:project-file-reveal', async (value: unknown, fileValue: unknown) => {
-    const { project } = projectGitTarget(value);
+    const rootPath = targetWorkspacePath(value);
     const file = gitFileSchema.parse(fileValue);
-    const filename = await git.pathForFile(project.path, file, true);
+    const filename = await git.pathForFile(rootPath, file, true);
     if (existsSync(filename)) shell.showItemInFolder(filename);
     else {
       let directory = path.dirname(filename);
-      while (!existsSync(directory) && !sameWorkspacePath(directory, project.path)) directory = path.dirname(directory);
+      while (!existsSync(directory) && !sameWorkspacePath(directory, rootPath)) directory = path.dirname(directory);
       const error = await shell.openPath(directory);
       if (error) throw new Error('无法使用资源管理器打开文件所在目录');
     }
@@ -294,6 +299,30 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     const latest = store.getSession(session.id)!;
     store.saveSession({ ...latest, runtimeThreadId: undefined, runtimeCapabilitiesVersion: undefined });
     emit(session.id, 'tool', `已从 ${remote}/${state.branch} 拉取当前分支`);
+  }));
+  handle('git:merge-to-base', (value: unknown) => gitOperation(async () => {
+    const session = await projectDevelopmentSession(value);
+    if (!isManagedWorktreeSession(session, git)) throw new Error('当前会话直接使用项目主目录，无需合并隔离分支');
+    const project = store.listProjects().find(item => item.id === session.projectId);
+    if (!project) throw new Error('该操作需要关联的本机项目');
+    const sourceState = await git.state(session.workspacePath);
+    if (sourceState.dirty) throw new Error('隔离工作区有未提交变更，请先提交后再合并到项目分支');
+    const targetState = await git.projectState(project);
+    if (!targetState.branch || targetState.branch === '(detached)') throw new Error('项目主目录处于分离 HEAD 状态，请先切换到本地分支');
+    if (targetState.dirty) throw new Error('项目主目录有未提交变更，请先提交或整理后再合并隔离分支');
+    const confirmation = await dialog.showMessageBox(getWindow(), {
+      type: 'question',
+      title: '确认合并隔离分支到项目主分支',
+      message: `将隔离分支 ${sourceState.branch} 合并到项目“${project.name}”当前分支 ${targetState.branch}？`,
+      detail: `隔离工作区：${session.workspacePath}\n项目主目录：${project.path}\n目标分支：${targetState.branch}\n\n若存在代码冲突将自动中止合并，项目主目录保持原样。`,
+      buttons: ['取消', '确认合并'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (confirmation.response !== 1) throw new Error('已取消合并');
+    const result = await git.mergeWorkspaceToProject(session.workspacePath, project.path);
+    emit(session.id, 'tool', `已将隔离分支 ${result.sourceBranch}（${result.commitCount} 个提交）${result.fastForward ? '快进' : ''}合并到项目分支 ${result.targetBranch}（${result.mergedCommit.slice(0, 12)}）`);
+    return result;
   }));
   handle('git:file-stage', (value: unknown, fileValue: unknown) => gitOperation(async () => {
     const session = await projectDevelopmentSession(value);

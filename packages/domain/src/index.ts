@@ -608,6 +608,7 @@ export interface DesktopApi {
   commitChanges(sessionId: string, input: { message: string; reviewedDocumentIds?: string[]; authorName?: string; authorEmail?: string; jiraUrl?: string }): Promise<string>
   pushChanges(sessionId: string, remote: string): Promise<void>;
   pullChanges(sessionId: string, remote: string): Promise<void>;
+  mergeSessionToBase?(sessionId: string): Promise<{ sourceBranch: string; targetBranch: string; mergedCommit: string; fastForward: boolean; commitCount: number }>;
   stageFile(sessionId: string, file: string): Promise<void>;
   unstageFile(sessionId: string, file: string): Promise<void>;
   discardFile(sessionId: string, file: string): Promise<void>;

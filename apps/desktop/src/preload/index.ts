@@ -388,6 +388,7 @@ const api: DesktopApi = {
   commitChanges: (id, input) => invoke('git:commit', id, input),
   pushChanges: (id, remote) => invoke('git:push', id, remote),
   pullChanges: (id, remote) => invoke('git:pull', id, remote),
+  mergeSessionToBase: (id) => invoke('git:merge-to-base', id),
   stageFile: (id, file) => invoke('git:file-stage', id, file),
   unstageFile: (id, file) => invoke('git:file-unstage', id, file),
   discardFile: (id, file) => invoke('git:file-discard', id, file),

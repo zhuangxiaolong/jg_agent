@@ -59,6 +59,7 @@ import { jiraProjectScopeSchema, promptSchema, sessionCreateSchema, sessionSendS
 import type { SessionFollowups } from './session-followups';
 import type { SessionGitService } from './session-git';
 import { SESSION_HISTORY_GUIDANCE, sessionHistoryCandidates, sessionHistoryContext } from './session-history';
+import { allocateProjectSessionWorkspace } from './session-workspace';
 import { sessionMemories } from './session-memory';
 import type { SessionRuntimes } from './session-runtimes';
 import type { SettingsService } from './settings';
@@ -511,6 +512,7 @@ export class SessionTurnService {
     if (this.deps.creating.has(creationKey)) throw new Error('正在创建该项目工作区');
     this.deps.creating.add(creationKey);
     let conversationWorkspace: string | undefined;
+    let createdWorktreePath: string | undefined;
     let sessionSaved = false;
     try {
       const jiraProjectKey = input.workMode === 'development' ? jiraProjectScopeSchema.parse(input.jiraProjectKey) : undefined;
@@ -528,7 +530,13 @@ export class SessionTurnService {
       let workspacePath: string;
       let branch: string | undefined;
       let baseBranch: string | undefined;
-      if (project) { workspacePath = project.path; branch = project.branch; }
+      if (project) {
+        const allocated = await allocateProjectSessionWorkspace({ git: this.deps.getGit(), store, project, sessionId, baseBranch: input.baseBranch });
+        workspacePath = allocated.workspacePath;
+        branch = allocated.branch;
+        baseBranch = allocated.baseBranch;
+        if (allocated.isolated) createdWorktreePath = allocated.workspacePath;
+      }
       else { conversationWorkspace = path.join(this.deps.dataRoot, 'sessions', sessionId); await mkdir(conversationWorkspace, { recursive: false }); workspacePath = conversationWorkspace; }
       const modelDefaults = store.getSessionModelDefaults();
       const providers = schedule?.providerId
@@ -559,6 +567,7 @@ export class SessionTurnService {
       return session;
     } finally {
       this.deps.creating.delete(creationKey);
+      if (!sessionSaved && createdWorktreePath) { try { await this.deps.getGit().removeWorkspace(createdWorktreePath); } catch { /* 清理未保存会话新建的隔离工作区 */ } }
       if (!sessionSaved && conversationWorkspace) { try { await rmdir(conversationWorkspace); } catch { /* 仅清理本次新建且仍为空的会话目录 */ } }
     }
   }

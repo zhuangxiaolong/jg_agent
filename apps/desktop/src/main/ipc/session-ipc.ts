@@ -9,6 +9,7 @@ import { isAntigravityRuntime, isRetiredRuntime, resolveModelRuntime } from '../
 import { calculateRequirementAdmission, hashRequirementSnapshot, validateRequirementResolution } from '../../../../../packages/requirements/src';
 import { detectProductSystem } from '../../../../../packages/system-detection/src';
 import { gitFileSchema, idSchema, projectIdSchema, requirementResolutionSchema, sessionAliasSchema, sessionAttachmentsSchema, sessionConversationAttachmentSchema, sessionConversationImageSchema, sessionOptionsSchema } from '../security';
+import { allocateProjectSessionWorkspace, assertCleanSessionWorktree, isManagedWorktreeSession, removeSessionWorktree } from '../session-workspace';
 import type { MainIpcContext } from './context';
 
 export function registerSessionIpc(ctx: MainIpcContext): void {
@@ -32,9 +33,9 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
 
   handle('session:create', value => createSession(value));
   handle('session:branch', async (value: unknown, branchValue: unknown) => {
-    assertIdle();
     const session = await projectDevelopmentSession(value);
-    if (session.projectId) throw new Error('项目会话直接使用项目目录，不创建或切换隔离分支；请在 Git 面板中处理项目当前分支');
+    assertSessionIdle(session.id);
+    if (!isManagedWorktreeSession(session, git)) throw new Error('当前会话直接使用项目主目录，不切换隔离分支；请在 Git 面板中处理项目当前分支');
     const baseBranch = z.string().trim().min(1).max(255).parse(branchValue);
     const switched = await git.switchWorkspaceBaseBranch(session.workspacePath, baseBranch);
     const updated: Session = { ...session, branch: switched.branch, baseBranch: switched.baseBranch, runtimeThreadId: undefined, status: 'idle' };
@@ -164,9 +165,11 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
   handle('session:delete', async (value: unknown) => {
     const session = sessionById(value);
     assertSessionIdle(session.id);
+    await assertCleanSessionWorktree(session, git);
     await runtimes.closeSession(session.id);
     await removeConversationAttachments(session);
     await sessionGit.remove(session, [...store.listProjects().map(project => project.path), session.workspacePath]);
+    await removeSessionWorktree(session, git);
     store.deleteSession(session.id);
     clearPendingConversationAttachments(session.id);
     browsers.closeSession(session.id);
@@ -279,16 +282,21 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     if (store.listAgentTasks(session.id).length) throw new Error('当前会话已有子 Agent 任务，项目绑定需要保持不变；请新建会话后选择其他项目');
     const project = projectId ? store.listProjects().find(item => item.id === projectId) : undefined;
     if (projectId && !project) throw new Error('项目未授权，请重新选择');
+    await assertCleanSessionWorktree(session, git);
     creating.add(session.id);
     let newConversationWorkspace: string | undefined;
+    let createdWorktreePath: string | undefined;
     let saved = false;
     try {
       let workspacePath: string;
       let branch: string | undefined;
       let baseBranch: string | undefined;
       if (project) {
-        workspacePath = project.path;
-        branch = project.branch;
+        const allocated = await allocateProjectSessionWorkspace({ git, store, project, sessionId: session.id, baseBranch: parsed.baseBranch });
+        workspacePath = allocated.workspacePath;
+        branch = allocated.branch;
+        baseBranch = allocated.baseBranch;
+        if (allocated.isolated) createdWorktreePath = allocated.workspacePath;
       } else {
         const sessionsRoot = await realpath(path.join(dataRoot, 'sessions'));
         workspacePath = path.join(sessionsRoot, session.id);
@@ -310,8 +318,12 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
       };
       store.saveSession(updated);
       saved = true;
+      if (isManagedWorktreeSession(session, git) && !sameWorkspacePath(session.workspacePath, workspacePath)) {
+        await removeSessionWorktree(session, git).catch(() => undefined);
+      }
       return updated;
     } catch (error) {
+      if (!saved && createdWorktreePath) await git.removeWorkspace(createdWorktreePath).catch(() => undefined);
       if (!saved && newConversationWorkspace) await rmdir(newConversationWorkspace).catch(() => undefined);
       throw error;
     } finally {
