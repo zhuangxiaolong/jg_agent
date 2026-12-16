@@ -20,11 +20,11 @@
 .provider-api-key-toggle:hover, .provider-api-key-toggle[aria-pressed="true"] { color: var(--text); background: var(--surface-2); }
 .provider-api-key-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .provider-key-error { color: var(--danger, #d19585); }
-.provider-defaults-card { margin: 0 0 18px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.provider-defaults-card { margin: 14px 0 18px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
 .provider-defaults-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .provider-defaults-header h4 { margin: 0 0 4px; }
 .provider-defaults-header .field-hint { margin: 0; }
-.provider-defaults-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.provider-defaults-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .provider-defaults-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .provider-defaults-field label { margin: 0; }
 .provider-defaults-field select { width: 100%; min-width: 0; }
