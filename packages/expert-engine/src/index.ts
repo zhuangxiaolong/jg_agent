@@ -104,7 +104,7 @@ export function buildExpertCollaborationGuidance(r: Resolution, delegationMode: 
   if (delegationMode === 'off') return `【协作模式】单 Agent。当前为${role}，由主 Agent 独立完成任务，不创建子 Agent。`;
   if (delegationMode === 'governed') return `【协作模式】精工受控任务。当前为${role}${tags}。如需拆分，只使用精工任务契约、预算、只读工具和审计路径。`;
   if (!nativeAvailable) return `【协作模式】原生 Multi-Agent 当前不可用。当前为${role}${tags}。不要编造子 Agent 调用或切换精工受控任务，本轮由主 Agent 独立完成并说明原因。`;
-  const engineLabel = runtimeKind === 'antigravity_sdk' ? 'Antigravity 原生 Subagents' : 'Codex 原生 Multi-Agent';
+  const engineLabel = runtimeKind === 'antigravity_sdk' ? 'Antigravity 原生 Subagents' : runtimeKind === 'claude_agent_sdk' ? 'Claude 原生 Subagents' : 'Codex 原生 Multi-Agent';
   return [`【协作模式】${engineLabel}。当前专家：${role}${tags}。`,
     '仅当任务存在至少两个相互独立且有并行收益的分析工作面时创建原生子 Agent，简单问题由主 Agent 处理。',
     '子 Agent 默认只读分析，不修改文件、不提交 Git、不部署；每个子 Agent 只负责一个明确工作面，并返回结论、相对路径和行号证据。',

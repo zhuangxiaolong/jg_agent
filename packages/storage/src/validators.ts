@@ -58,8 +58,8 @@ export function normalizeSession(session: Session): Session {
   const value = { ...session } as Session & { mode?: unknown };
   delete value.mode;
   value.workMode ??= 'development';
-  if (((value.runtimeKind ?? 'codex') === 'codex' || value.runtimeKind === 'antigravity_sdk') && !value.delegationMode) value.delegationMode = 'native';
-  if (value.runtimeKind !== 'codex' && value.runtimeKind !== 'antigravity_sdk') value.delegationMode = value.delegationMode === 'off' ? 'off' : undefined;
+  if (((value.runtimeKind ?? 'codex') === 'codex' || value.runtimeKind === 'claude_agent_sdk' || value.runtimeKind === 'antigravity_sdk') && !value.delegationMode) value.delegationMode = 'native';
+  if (value.runtimeKind !== 'codex' && value.runtimeKind !== 'claude_agent_sdk' && value.runtimeKind !== 'antigravity_sdk') value.delegationMode = value.delegationMode === 'off' ? 'off' : undefined;
   if (value.titleSource !== 'content') value.title = value.title.replace(/ · (?:只读分析|代码开发|隔离开发)$/, ' · 会话');
   return value;
 }

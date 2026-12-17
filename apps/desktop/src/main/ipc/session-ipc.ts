@@ -206,8 +206,8 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
       const currentProvider = settings.profiles().find(item => item.id === session.providerId);
       if (currentProvider) runtimeKind = resolveModelRuntime(currentProvider, session.model, runtimeKind);
     }
-    const supportsMultiAgent = (kind: string) => kind === 'codex' || kind === 'antigravity_sdk';
-    if (!supportsMultiAgent(runtimeKind) && options.delegationMode !== undefined && options.delegationMode !== 'off') throw new Error('只有 Codex 或 Antigravity SDK Runtime 可以配置原生或治理型 Multi-Agent');
+    const supportsMultiAgent = (kind: string) => kind === 'codex' || kind === 'claude_agent_sdk' || kind === 'antigravity_sdk';
+    if (!supportsMultiAgent(runtimeKind) && options.delegationMode !== undefined && options.delegationMode !== 'off') throw new Error('只有 Codex、Claude 或 Antigravity SDK Runtime 可以配置原生或治理型 Multi-Agent');
     if (runtimeKind === 'antigravity_cli' && options.reasoningEffort !== undefined) throw new Error('Antigravity CLI 使用模型默认推理档位');
     if (options.runtimeKind === 'antigravity_cli' && !store.getAntigravitySettings().antigravity_cli) throw new Error('请先在运行时设置中启用 Antigravity CLI');
     if (options.runtimeKind && isRetiredRuntime(runtimeKind)) throw new Error('该运行时已停用，请选择 Codex 或 Claude Runtime');
@@ -215,7 +215,7 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     creating.add(session.id);
     try {
       if (Object.keys(options).length === 1 && options.delegationMode !== undefined) {
-        if (!supportsMultiAgent(runtimeKind)) throw new Error('只有 Codex 或 Antigravity SDK Runtime 可以配置 Multi-Agent 委派模式');
+        if (!supportsMultiAgent(runtimeKind)) throw new Error('只有 Codex、Claude 或 Antigravity SDK Runtime 可以配置 Multi-Agent 委派模式');
         if (sessionDelegationMode(session) === options.delegationMode) return session;
         await runtimes.closeSession(session.id);
         const updated: Session = { ...session, delegationMode: options.delegationMode, runtimeThreadId: undefined, runtimeNativeSessionId: undefined, runtimeVersion: undefined, runtimeCapabilitiesVersion: undefined };

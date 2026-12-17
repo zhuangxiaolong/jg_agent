@@ -39,8 +39,11 @@ export function runtimeCapabilityMatrix(kind: RuntimeKind, executionMode: 'nativ
     });
   }
   if (isAntigravityRuntime(kind)) {
+    const controlled = executionMode === 'controlled_analysis';
     return Object.freeze({
-      native_subagents: capability(true, 'runtime', 'Antigravity SDK 原生 Subagents 已启用，可分派专业只读子 Agent 并行分析。'),
+      native_subagents: controlled
+        ? capability(false, 'none', '受控分析模式关闭原生子代理，由平台契约与预算编排。')
+        : capability(true, 'runtime', 'Antigravity SDK 原生 Subagents 已启用，可分派专业只读子 Agent 并行分析。'),
       independent_agent_context: capability(true, 'adapter', '每个精工会话使用独立的 Antigravity 会话绑定。'),
       pause_resume: capability(false, 'none', '可取消任务，未完成工具不会自动重放。'),
       session_recovery: capability('partial', 'adapter', '恢复已持久化的对话上下文。'),
@@ -60,8 +63,13 @@ export function runtimeCapabilityMatrix(kind: RuntimeKind, executionMode: 'nativ
   // 能力声明必须以已验证的治理边界为准，不能因为适配器存在就放行严格任务。
   const controlledGovernanceValidated = false;
   const strictControlled = controlled && controlledGovernanceValidated;
+  const nativeSubagentCapability = executionMode === 'native' && kind === 'codex'
+    ? capability(true, 'runtime', 'Codex 原生 Multi-Agent V2 已启用，可并行派生子 Agent 协作。')
+    : executionMode === 'native' && claude
+      ? capability(true, 'runtime', 'Claude Agent SDK 原生 Subagents 已启用，可分派专业只读子 Agent 并行分析。')
+      : capability(false, 'none', controlled ? '受控分析模式关闭原生子代理，由平台契约与预算编排。' : '当前 Runtime 未启用原生子代理，使用平台受控任务编排。');
   return Object.freeze({
-    native_subagents: capability(false, 'none', '当前未接入 Runtime 原生子代理；Codex/jinggong 原生多代理功能已关闭。'),
+    native_subagents: nativeSubagentCapability,
     independent_agent_context: capability(true, 'platform', '平台为每个任务创建独立 Runtime 会话，上下文由平台编排。'),
     pause_resume: capability(false, 'none', '当前只有取消/中断；不支持保存执行栈后继续，不会自动重放工具调用。'),
     session_recovery: capability(controlled ? false : 'partial', 'adapter', controlled ? '受控分析请求循环不恢复在途请求；中断后保留审计，由平台决定是否重试。' : claude ? '依赖已持久化 native session ID 及 SDK resume；不恢复在途工具执行。' : '支持 thread/resume 恢复会话上下文；不恢复在途工具执行。'),

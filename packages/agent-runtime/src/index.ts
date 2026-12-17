@@ -58,7 +58,7 @@ export type RuntimeLifecycleEvent = 'app_server_spawn_start' | 'app_server_spawn
 
 export { CodexRuntimeAdapter, JinggongRuntimeAdapter, RuntimeManager, createCodexRuntimeAdapter, createJinggongRuntimeAdapter, createRuntimeManager, JINGGONG_RUNTIME_VERSION } from './manager';
 export type { RuntimeAdapter, RuntimeAdapterFactory, RuntimeManagerOptions } from './manager';
-export { CLAUDE_AGENT_SDK_RUNTIME_KIND, CLAUDE_AGENT_SDK_RUNTIME_VERSION, ClaudeAgentSdkRuntimeAdapter, createClaudeAgentSdkRuntimeAdapter, createClaudeWorkspaceSandbox, loadOfficialClaudeAgentSdk } from './claude-adapter';
+export { CLAUDE_AGENT_SDK_RUNTIME_KIND, CLAUDE_AGENT_SDK_RUNTIME_VERSION, CLAUDE_DEFAULT_SUBAGENTS, CLAUDE_NATIVE_SUBAGENT_INSTRUCTIONS, ClaudeAgentSdkRuntimeAdapter, createClaudeAgentSdkRuntimeAdapter, createClaudeWorkspaceSandbox, loadOfficialClaudeAgentSdk } from './claude-adapter';
 export type { ClaudePermissionRequest, ClaudeRuntimeOptions, ClaudeSdkLoader, ClaudeSdkModule, ClaudeSdkQueryHandle, ClaudeSdkQueryOptions } from './claude-adapter';
 export { classifyModelRouteTask, resolveModelRoute } from './model-router';
 export type { ModelRouteClassification, ModelRouteEntrySource, ModelRouteFallback, ModelRouteResolution } from './model-router';

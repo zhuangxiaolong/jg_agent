@@ -30,7 +30,7 @@ export const RUNTIME_CAPABILITIES: Record<ActiveRuntimeKind, RuntimeCapability> 
     kind: 'claude_agent_sdk',
     displayName: 'Claude Agent SDK Runtime',
     processReuse: false,
-    nativeMultiAgent: false,
+    nativeMultiAgent: true,
     computerUse: false,
     structuredToolEvents: true,
     tokenUsageReporting: true,

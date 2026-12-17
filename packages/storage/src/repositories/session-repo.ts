@@ -100,8 +100,8 @@ export class SessionRepository {
       value.runtimeExecutionRulesVersion = session.runtimeExecutionRulesVersion;
     }
     value.runtimeKind = nextRuntime;
-    const supportsMultiAgent = nextRuntime === 'codex' || nextRuntime === 'antigravity_sdk';
-    const currentSupportsMultiAgent = current?.runtimeKind === 'codex' || current?.runtimeKind === 'antigravity_sdk';
+    const supportsMultiAgent = nextRuntime === 'codex' || nextRuntime === 'claude_agent_sdk' || nextRuntime === 'antigravity_sdk';
+    const currentSupportsMultiAgent = current?.runtimeKind === 'codex' || current?.runtimeKind === 'claude_agent_sdk' || current?.runtimeKind === 'antigravity_sdk';
     const inheritedMode = !supportsMultiAgent && currentSupportsMultiAgent && session.delegationMode === current?.delegationMode;
     const delegationMode = session.delegationMode === undefined || inheritedMode
       ? (supportsMultiAgent ? current?.delegationMode ?? 'native' : nextRuntime === 'jinggong' ? 'governed' : 'off')

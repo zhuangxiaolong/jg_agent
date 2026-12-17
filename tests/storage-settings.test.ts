@@ -426,3 +426,23 @@ test('Workspace 与企业微信通知表独立持久化，投递幂等且 SQLite
     assert.equal(bytes.includes(Buffer.from('synthetic-secret')), false);
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('Claude Runtime 会话默认持久化 delegationMode 为 native 并支持切换 governed/off', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jinggong-claude-delegation-'));
+  const filename = join(root, 'agent.db');
+  let store = await LocalStore.open(filename);
+  try {
+    const session: Session = {
+      id: 'claude-session', title: 'Claude 会话', workspacePath: root, branch: 'main',
+      status: 'completed', createdAt: '2026-12-17T00:00:00Z', model: 'claude-sonnet-4-5', runtimeKind: 'claude_agent_sdk',
+    };
+    store.saveSession(session);
+    assert.equal(store.getSession(session.id)?.delegationMode, 'native');
+    store.saveSession({ ...session, delegationMode: 'governed' });
+    assert.equal(store.getSession(session.id)?.delegationMode, 'governed');
+    store.saveSession({ ...session, delegationMode: 'off' });
+    assert.equal(store.getSession(session.id)?.delegationMode, 'off');
+    store.close(); store = await LocalStore.open(filename);
+    assert.equal(store.getSession(session.id)?.delegationMode, 'off');
+  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+});

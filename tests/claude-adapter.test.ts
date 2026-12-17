@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createSdkMcpServer, tool, type SDKUserMessage, type SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
-import { ClaudeAgentSdkRuntimeAdapter, CLAUDE_AGENT_SDK_RUNTIME_VERSION, CLAUDE_STREAM_IDLE_TIMEOUT_MS, claudeRelayBaseUrl, createClaudeWorkspaceSandbox, normalizeClaudeSdkMessage, type ClaudeSdkModule, type ClaudeSdkQueryOptions } from '../packages/agent-runtime/src/claude-adapter';
+import { ClaudeAgentSdkRuntimeAdapter, CLAUDE_AGENT_SDK_RUNTIME_VERSION, CLAUDE_DEFAULT_SUBAGENTS, CLAUDE_STREAM_IDLE_TIMEOUT_MS, claudeRelayBaseUrl, createClaudeWorkspaceSandbox, normalizeClaudeSdkMessage, type ClaudeSdkModule, type ClaudeSdkQueryOptions } from '../packages/agent-runtime/src/claude-adapter';
 import type { AuthorizedDirectoryPolicy } from '../packages/agent-runtime/src/authorized-directory-broker';
 
 async function firstPromptText(prompt: string | AsyncIterable<SDKUserMessage>): Promise<string> {
@@ -892,6 +892,61 @@ test('Claude Runtime 受控模式也支持随本轮发送图片内容块，且�
     assert.deepEqual(content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: SAMPLE_PNG.toString('base64') } });
   } finally {
     await adapter.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test('Claude Runtime 原生多 Agent 并行模式注入默认 Subagents，off/governed 模式禁用 Agent/Task 工具', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'claude-adapter-subagents-'));
+  const executablePath = join(cwd, 'claude.exe');
+  await writeFile(executablePath, 'fixture');
+  const seen: ClaudeSdkQueryOptions[] = [];
+  const sdk: ClaudeSdkModule = {
+    query({ options }) {
+      seen.push(options);
+      return { async *[Symbol.asyncIterator]() { yield { type: 'result', subtype: 'success' }; } };
+    },
+  };
+  const nativeAdapter = new ClaudeAgentSdkRuntimeAdapter({
+    model: 'claude-test', apiKey: 'sk-test', executablePath, delegationMode: 'native', sdkLoader: async () => sdk,
+  });
+  const offAdapter = new ClaudeAgentSdkRuntimeAdapter({
+    model: 'claude-test', apiKey: 'sk-test', executablePath, delegationMode: 'off', sdkLoader: async () => sdk,
+  });
+  const governedAdapter = new ClaudeAgentSdkRuntimeAdapter({
+    model: 'claude-test', apiKey: 'sk-test', executablePath, delegationMode: 'governed', sdkLoader: async () => sdk,
+  });
+  try {
+    const t1 = await nativeAdapter.startSession(cwd);
+    await nativeAdapter.sendTurn(t1, '并行分析需求与代码', cwd);
+    const t2 = await offAdapter.startSession(cwd);
+    await offAdapter.sendTurn(t2, '单 Agent 执行', cwd);
+    const t3 = await governedAdapter.startSession(cwd);
+    await governedAdapter.sendTurn(t3, '平台受控委派', cwd);
+    assert.equal(seen.length, 3);
+    // native 模式
+    assert.deepEqual(seen[0].agents, CLAUDE_DEFAULT_SUBAGENTS);
+    assert.equal(Object.keys(seen[0].agents ?? {}).length, 4);
+    assert.equal(seen[0].disallowedTools, undefined);
+    assert.match(seen[0].systemPrompt?.append ?? '', /【Claude 原生 Subagents】/);
+    // off 模式
+    assert.equal(seen[1].agents, undefined);
+    assert.deepEqual(seen[1].disallowedTools, ['Agent']);
+    for (const name of ['Agent', 'Task']) {
+      const res = await seen[1].canUseTool!(name, {}, { toolName: name, input: {}, signal: new AbortController().signal });
+      assert.equal(res.behavior, 'deny', `off 模式应拒绝 ${name}`);
+    }
+    // governed 模式
+    assert.equal(seen[2].agents, undefined);
+    assert.deepEqual(seen[2].disallowedTools, ['Agent']);
+    for (const name of ['Agent', 'Task']) {
+      const res = await seen[2].canUseTool!(name, {}, { toolName: name, input: {}, signal: new AbortController().signal });
+      assert.equal(res.behavior, 'deny', `governed 模式应拒绝 ${name}`);
+    }
+  } finally {
+    await nativeAdapter.close();
+    await offAdapter.close();
+    await governedAdapter.close();
     await rm(cwd, { recursive: true, force: true });
   }
 });

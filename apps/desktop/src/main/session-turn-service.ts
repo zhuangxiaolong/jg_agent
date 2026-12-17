@@ -325,7 +325,7 @@ export class SessionTurnService {
     if (!apiKey) return;
     const options: RuntimeOptions = {
       executable: this.deps.executable, home: path.join(this.deps.dataRoot, 'runtime', 'homes', 'codex'), baseUrl: provider.baseUrl, model: session.model, apiKey,
-      runtimeAccess: store.getRuntimeAccess(), reasoningEffort: session.reasoningEffort, shellToolEnabled: true,
+      runtimeAccess: store.getRuntimeAccess(), delegationMode: (session.workMode ?? 'development') === 'development' ? this.sessionDelegationMode(session) : 'off', reasoningEffort: session.reasoningEffort, shellToolEnabled: true,
       maxParallelDictionaryReads: performanceSettings?.enabled && performanceSettings.safeParallelEnabled ? performanceSettings.maxParallelReadOperations : 1,
     };
     await codexAppServerPrewarm.warm(options, session.workspacePath, session.id);
@@ -362,7 +362,7 @@ export class SessionTurnService {
 
   sessionDelegationMode(session: Session): AgentDelegationMode {
     const runtimeKind = session.runtimeKind ?? this.deps.getStore().getRuntimeKind();
-    return runtimeKind === 'codex' || runtimeKind === 'antigravity_sdk' ? session.delegationMode ?? 'native' : runtimeKind === 'jinggong' ? 'governed' : 'off';
+    return runtimeKind === 'codex' || runtimeKind === 'claude_agent_sdk' || runtimeKind === 'antigravity_sdk' ? session.delegationMode ?? 'native' : runtimeKind === 'jinggong' ? 'governed' : 'off';
   }
 
   agentOrchestrationAvailability(session: Session): AgentOrchestrationAvailability {
@@ -380,7 +380,7 @@ export class SessionTurnService {
     const available = delegationMode === 'governed' && supportedRuntime && !!this.deps.getAgentTaskRunner() && !!session.projectId;
     const reason = available
       ? '已取消 Runtime、Provider 和 Model 预认证门禁；子 Agent 复用当前会话配置并按任务契约和预算执行。'
-      : delegationMode === 'native' ? (runtimeKind === 'antigravity_sdk' ? '当前会话使用 Antigravity 原生 Subagents；如需精工受控多 Agent 编排，可在会话设置中切换为“精工受控任务”。' : '当前会话使用 Codex 原生 Multi-Agent V2，平台治理型子 Agent 已关闭。')
+      : delegationMode === 'native' ? (runtimeKind === 'antigravity_sdk' ? '当前会话使用 Antigravity 原生 Subagents；如需精工受控多 Agent 编排，可在会话设置中切换为“精工受控任务”。' : runtimeKind === 'claude_agent_sdk' ? '当前会话使用 Claude 原生 Subagents；如需精工受控多 Agent 编排，可在会话设置中切换为“精工受控任务”。' : '当前会话使用 Codex 原生 Multi-Agent V2，平台治理型子 Agent 已关闭。')
         : delegationMode === 'off' ? '当前会话已关闭子 Agent。'
           : !supportedRuntime ? `${runtimeKind} Runtime 暂不支持平台受控子 Agent。`
             : !session.projectId ? '当前会话未关联项目，不能启动子 Agent。' : '子 Agent 服务尚未就绪。';
@@ -551,9 +551,9 @@ export class SessionTurnService {
       const reasoningEffort = schedule?.reasoningEffort ?? (savedProvider ? modelDefaults?.reasoningEffort : provider?.defaultReasoningEffort);
       const createdAt = new Date().toISOString();
       if (runtimeKind === 'antigravity_cli' && !store.getAntigravitySettings().antigravity_cli) throw new Error('请先在运行时设置中启用 Antigravity CLI');
-      const supportsMultiAgent = runtimeKind === 'codex' || runtimeKind === 'antigravity_sdk';
+      const supportsMultiAgent = runtimeKind === 'codex' || runtimeKind === 'claude_agent_sdk' || runtimeKind === 'antigravity_sdk';
       const delegationMode = supportsMultiAgent ? input.delegationMode ?? 'native' : 'off';
-      if (!supportsMultiAgent && input.delegationMode !== undefined && input.delegationMode !== 'off') throw new Error('Multi-Agent 委派模式仅适用于 Codex 或 Antigravity SDK Runtime');
+      if (!supportsMultiAgent && input.delegationMode !== undefined && input.delegationMode !== 'off') throw new Error('Multi-Agent 委派模式仅适用于 Codex、Claude 或 Antigravity SDK Runtime');
       const session: Session = { id: sessionId, workMode: input.workMode, ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}), ...(project ? { projectId: project.id } : {}), ...(deliveryProject ? { deliveryProjectId: deliveryProject.id } : {}), title: initialSessionTitle(jiraIssue), ...(input.alias?.trim() ? { alias: input.alias.trim() } : {}), workspacePath, ...(branch ? { branch } : {}), ...(baseBranch ? { baseBranch } : {}), runtimeKind, delegationMode, status: 'idle', createdAt, model, providerId: provider?.id, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}), readAccess: { mode: 'full', directories: [] }, ...(detected ? { system: detected.system } : {}), ...(jiraIssue ? { jiraIssue, jiraProjectKey, requirementAdmission } : {}) };
       store.saveSession(session);
       sessionSaved = true;
@@ -743,7 +743,7 @@ export class SessionTurnService {
       else if (event === 'app_server_initialize_start') lifecycleSpans.set('initialize', performanceService?.telemetry.startSpan(traceId, { stage: 'runtime.initialize', operation: `${kind}.app_server_initialize` }));
       else if (event === 'app_server_initialized') performanceService?.telemetry.endSpan(lifecycleSpans.get('initialize'), 'completed');
     };
-    const orchestrationProvider = developmentMode && agentTaskRunner && provider && (kind === 'jinggong' || ((kind === 'codex' || kind === 'antigravity_sdk') && delegationMode === 'governed')) ? createAgentOrchestrationProvider({
+    const orchestrationProvider = developmentMode && agentTaskRunner && provider && (kind === 'jinggong' || ((kind === 'codex' || kind === 'claude_agent_sdk' || kind === 'antigravity_sdk') && delegationMode === 'governed')) ? createAgentOrchestrationProvider({
       store, runner: agentTaskRunner, session, orchestrationId: ticket.orchestrationId, runtimeKind: kind,
       assertCurrent: request => {
         runs.assertCurrent(ticket);
@@ -888,7 +888,7 @@ export class SessionTurnService {
       if (kind === 'claude_agent_sdk') {
         const claudeOptions: ClaudeRuntimeOptions = {
           model: session.model, reasoningEffort: session.reasoningEffort, apiKey, relayBaseUrl: provider?.baseUrl, executablePath: this.deps.claudeExecutable,
-          runtimeAccess: runtimeOptions.runtimeAccess, controlledMode: false, additionalSystemPrompt: developerInstructions,
+          runtimeAccess: runtimeOptions.runtimeAccess, delegationMode, controlledMode: false, additionalSystemPrompt: developerInstructions,
           authorizedDirectories: runtimeOptions.authorizedDirectories, requestDirectoryAccess: runtimeOptions.requestDirectoryAccess,
           beforeWrite: runtimeOptions.beforeWrite, browser: runtimeOptions.browser, toolGateway: runtimeOptions.toolGateway,
           onNativeSessionId: (platformSessionId, nativeSessionId) => {

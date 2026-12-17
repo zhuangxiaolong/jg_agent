@@ -557,6 +557,7 @@ export class AgentTaskRunner {
         relayBaseUrl: provider.baseUrl,
         executablePath: this.options.claudeExecutable,
         controlledMode: true,
+        delegationMode: 'off',
         additionalSystemPrompt: developerInstructions,
         authorizedDirectories: () => ({ mode: 'restricted', directories: [] }),
         toolGateway: runtimeOptions.toolGateway,
