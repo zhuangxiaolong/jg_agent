@@ -234,6 +234,35 @@ export class SessionGitService {
     for (const change of record.changes) change.excluded = [...new Set([...(change.excluded ?? []), file])];
     await this.save(session, record);
   }
+  /** 返回本会话归属记录中实际新增或修改过的文件（含已提交与未提交），不混入仓库既有文件。 */
+  async touchedFiles(session: Session): Promise<{ tracked: boolean; files: string[] }> {
+    if (!session.projectId) return { tracked: false, files: [] };
+    const record = await this.readRecordFile(this.filename(session));
+    if (!record) return { tracked: false, files: [] };
+    if (record.version !== 1 || path.resolve(record.workspace).toLowerCase() !== this.key(session)) return { tracked: false, files: [] };
+    const files = new Set<string>();
+    for (const commit of record.commits ?? []) {
+      const entries = await this.git.listCommitFiles(session.workspacePath, commit, true).catch(() => []);
+      for (const entry of entries) {
+        if (entry.status === 'D') files.delete(entry.path);
+        else files.add(entry.path);
+      }
+    }
+    const changes = [...(record.changes ?? [])];
+    if (record.active && this.active.get(session.id) === this.key(session)) {
+      const after = await this.git.sessionSnapshot(session.workspacePath, `refs/jinggong/sessions/${session.id}/live`, true).catch(() => undefined);
+      if (after) changes.push({ before: record.active.before, after });
+    }
+    for (const change of changes) {
+      const entries = await this.git.listTreeDiffFiles(session.workspacePath, change.before, change.after, true).catch(() => []);
+      for (const entry of entries) {
+        if (change.excluded?.includes(entry.path)) continue;
+        if (entry.status === 'D') files.delete(entry.path);
+        else files.add(entry.path);
+      }
+    }
+    return { tracked: true, files: [...files] };
+  }
   async remove(session: Session, authorizedPaths: string[]): Promise<void> {
     this.filename(session);
     const allowed = await Promise.all(authorizedPaths.map(value => realpath(value).catch(() => path.resolve(value))));

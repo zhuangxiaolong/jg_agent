@@ -511,6 +511,33 @@ export class GitConnector {
     return (await this.run(await this.workspace(workspacePath, allowProjectRoot), ['merge-base', '--is-ancestor', hash, 'HEAD'], { allowMissing: true })).code === 0;
   }
 
+  async listTreeDiffFiles(workspacePath: string, before: string, after: string, allowProjectRoot = false): Promise<{ path: string; status: string }[]> {
+    if (![before, after].every(value => /^[a-f0-9]{40,64}$/.test(value))) throw new Error('会话变更快照无效');
+    if (before === after) return [];
+    const workspace = await this.workspace(workspacePath, allowProjectRoot);
+    const listing = (await this.run(workspace, ['diff', '--no-renames', '--name-status', '-z', before, after, '--'])).text.split('\0');
+    const files: { path: string; status: string }[] = [];
+    for (let i = 0; i + 1 < listing.length; i += 2) {
+      const status = listing[i], file = listing[i + 1];
+      if (status && file) files.push({ path: file, status: status[0] });
+    }
+    return files;
+  }
+
+  async listCommitFiles(workspacePath: string, hash: string, allowProjectRoot = false): Promise<{ path: string; status: string }[]> {
+    if (!/^[a-f0-9]{40,64}$/.test(hash)) throw new Error('会话提交标识无效');
+    const workspace = await this.workspace(workspacePath, allowProjectRoot);
+    const result = await this.run(workspace, ['diff-tree', '--no-commit-id', '--name-status', '-r', '--root', '-z', hash, '--'], { allowMissing: true });
+    if (result.code !== 0) return [];
+    const listing = result.text.split('\0');
+    const files: { path: string; status: string }[] = [];
+    for (let i = 0; i + 1 < listing.length; i += 2) {
+      const status = listing[i], file = listing[i + 1];
+      if (status && file) files.push({ path: file, status: status[0] });
+    }
+    return files;
+  }
+
   async removeSessionSnapshots(workspacePath: string, sessionId: string, allowProjectRoot = false): Promise<void> {
     if (!SAFE_ID.test(sessionId)) throw new Error('会话标识无效');
     const workspace = await this.workspace(workspacePath, allowProjectRoot);

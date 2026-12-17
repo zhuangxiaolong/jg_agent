@@ -1,15 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { promisify } from 'node:util';
 import type { AgentEvent, Session } from '../packages/domain/src';
+import { GitConnector } from '../packages/git-connector/src';
 import { JiraConnector } from '../packages/jira-connector/src';
 import { JiraTestImages, jiraAttachmentPathsSchema, jiraAttachmentSourcesSchema, sessionMarkdownFiles, sessionTestResult } from '../apps/desktop/src/main/jira-workflow';
+import { SessionGitService } from '../apps/desktop/src/main/session-git';
 import { LocalStore } from '../packages/storage/src';
+
+const execFileAsync = promisify(execFile);
 
 test('拖入附件只接受有限数量的本机绝对文件路径', () => {
   const filename = path.join(tmpdir(), '中文报告.md');
@@ -83,29 +89,35 @@ test('普通附件保留数量和大小限制，伪造图片仍拒绝，目录�
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('Jira 自动带入仅识别当前会话变更中的 Markdown 文件', async () => {
+test('Jira 自动带入仅识别当前会话变更中的 Markdown 文件与图片，不混入仓库历史 MD', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'jinggong-jira-session-markdown-'));
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1sAAAAASUVORK5CYII=', 'base64');
   const session: Session = { id: randomUUID(), title: '测试报告', workspacePath: root, status: 'completed', model: '', createdAt: new Date().toISOString() };
   try {
-    const report = path.join(root, '测试报告.MD'), frontend = path.join(root, '前端对接.md'), txt = path.join(root, '说明.txt'), old = path.join(root, '历史报告.md');
+    const report = path.join(root, '测试报告.MD'), frontend = path.join(root, '前端对接.md'), shot = path.join(root, '测试截图.png'), txt = path.join(root, '说明.txt'), old = path.join(root, '历史报告.md');
     await writeFile(report, '# 测试结果\n构建通过');
     await writeFile(frontend, '# 前端对接\n接口调用示例');
+    await writeFile(shot, png);
     await writeFile(txt, '普通文本');
     await writeFile(old, '不在会话创建后修改的历史文件');
     await utimes(old, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
     if (process.platform !== 'win32') await symlink(report, path.join(root, '链接.md'));
 
     const files = await sessionMarkdownFiles(session);
-    assert.deepEqual(files.map(filename => path.basename(filename)).sort(), ['前端对接.md', '测试报告.MD'].sort());
+    assert.deepEqual(files.map(filename => path.basename(filename)).sort(), ['前端对接.md', '测试截图.png', '测试报告.MD'].sort());
 
     const manager = new JiraTestImages();
     const added = await manager.addSessionMarkdown(session);
-    assert.deepEqual(added.map(file => file.name).sort(), ['前端对接.md', '测试报告.MD'].sort());
-    assert.equal(added[0].preview, undefined);
+    assert.deepEqual(added.map(file => file.name).sort(), ['前端对接.md', '测试截图.png', '测试报告.MD'].sort());
+    const addedShot = added.find(file => file.name === '测试截图.png')!;
+    assert.match(addedShot.preview!, /^data:image\/png;base64,/);
+    assert.equal(addedShot.canReveal, true);
+    assert.equal(await manager.resolveOpenPath(addedShot.id), path.resolve(shot));
+    assert.equal(await manager.resolveRevealPath(addedShot.id), path.resolve(shot));
 
-    // 重复点击“带入最新测试结果”时，未变更的会话 MD 仍能被识别并返回（便于前端移除后重新带入）
+    // 重复点击“带入最新测试结果”时，未变更的会话 MD/图片仍能被识别并返回（便于前端移除后重新带入）
     const repeated = await manager.addSessionMarkdown(session);
-    assert.deepEqual(repeated.map(file => file.name).sort(), ['前端对接.md', '测试报告.MD'].sort());
+    assert.deepEqual(repeated.map(file => file.name).sort(), ['前端对接.md', '测试截图.png', '测试报告.MD'].sort());
 
     // 子目录（如 Doc/）中的 MD 文件也会被自动识别，且忽略 bin/obj 等构建目录
     await mkdir(path.join(root, 'Doc'), { recursive: true });
@@ -116,6 +128,64 @@ test('Jira 自动带入仅识别当前会话变更中的 Markdown 文件', async
     assert.ok(nested.some(file => path.basename(file) === 'LJMES-359接口测试报告.md'));
     assert.ok(!nested.some(file => path.basename(file) === 'ignore.md'));
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('Git 仓库与 SessionGit 归属下仅带入当前会话产生的 MD 与图片，排除仓库既有 MD 文件', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jinggong-jira-git-artifacts-'));
+  const repo = path.join(root, 'repo');
+  const sessionGitDir = path.join(root, 'session-git');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1sAAAAASUVORK5CYII=', 'base64');
+  try {
+    await mkdir(repo, { recursive: true });
+    await execFileAsync('git', ['init', '-b', 'main'], { cwd: repo, windowsHide: true });
+    await execFileAsync('git', ['config', 'user.name', 'Test User'], { cwd: repo, windowsHide: true });
+    await execFileAsync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: repo, windowsHide: true });
+    await writeFile(path.join(repo, 'README.md'), '# 历史项目文档');
+    await writeFile(path.join(repo, 'CD-535_旧任务.md'), '# 旧任务文档');
+    await execFileAsync('git', ['add', '.'], { cwd: repo, windowsHide: true });
+    await execFileAsync('git', ['commit', '-m', 'init'], { cwd: repo, windowsHide: true });
+
+    // 模拟在会话创建之前就存在的无关未跟踪 MD（例如其他会话遗留）
+    await writeFile(path.join(repo, '其他会话遗留.md'), '# 不应带入');
+    const session: Session = { id: randomUUID(), projectId: 'proj-1', title: 'CD-567', workspacePath: repo, branch: 'main', status: 'completed', model: '', createdAt: new Date().toISOString() };
+    // 模拟 worktree 检出后既有已跟踪文件 mtime 更新到会话创建时间之后
+    const future = new Date(Date.now() + 2000);
+    await utimes(path.join(repo, 'README.md'), future, future);
+    await utimes(path.join(repo, 'CD-535_旧任务.md'), future, future);
+
+    // 1) 无 SessionGit 记录时，Git 仓库仍排除未修改的既有已跟踪 MD
+    await writeFile(path.join(repo, 'CD-567_接口文档.md'), '# 本会话接口文档');
+    await writeFile(path.join(repo, 'CD-567_截图.png'), png);
+    const withoutService = await sessionMarkdownFiles(session);
+    assert.ok(withoutService.some(file => path.basename(file) === 'CD-567_接口文档.md'));
+    assert.ok(withoutService.some(file => path.basename(file) === 'CD-567_截图.png'));
+    assert.ok(!withoutService.some(file => path.basename(file) === 'README.md'));
+    assert.ok(!withoutService.some(file => path.basename(file) === 'CD-535_旧任务.md'));
+
+    // 2) 有 SessionGit 归属记录时，只带入本会话区间内修改/新增的 MD 与图片，连其他会话遗留未跟踪文件也排除
+    const workspacesDir = path.join(root, 'workspaces');
+    await mkdir(workspacesDir, { recursive: true });
+    const git = new GitConnector(workspacesDir);
+    const sessionGit = new SessionGitService(git, sessionGitDir);
+    const trackedSession: Session = { ...session, id: randomUUID() };
+    await sessionGit.begin(trackedSession);
+    await writeFile(path.join(repo, 'CD-567_仅本会话.md'), '# 仅本会话');
+    await writeFile(path.join(repo, 'CD-567_仅本会话.png'), png);
+    await sessionGit.finish(trackedSession);
+
+    const withService = await sessionMarkdownFiles(trackedSession, { sessionGit });
+    assert.deepEqual(withService.map(file => path.basename(file)).sort(), ['CD-567_仅本会话.md', 'CD-567_仅本会话.png'].sort());
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('剪贴板附件支持临时文件打开查看，右键定位文件夹返回清晰提示', async () => {
+  const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1sAAAAASUVORK5CYII=', 'base64'));
+  const manager = new JiraTestImages();
+  const [item] = await manager.add([{ kind: 'clipboard', name: '剪贴板截图.png', mimeType: 'image/png', bytes: png }]);
+  assert.equal(item.canReveal, undefined);
+  const tempPath = await manager.resolveOpenPath(item.id);
+  assert.ok(tempPath.endsWith('剪贴板截图.png'));
+  await assert.rejects(manager.resolveRevealPath(item.id), /剪贴板/);
 });
 
 test('自动带入50字内摘要限定最新一轮，不复制工具日志或声称测试通过', async () => {

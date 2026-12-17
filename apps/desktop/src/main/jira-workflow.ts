@@ -1,10 +1,16 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstat, readFile, readdir } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { z } from 'zod';
 import type { JiraFlowInput, JiraTestImage, Session } from '../../../../packages/domain/src';
 import { inspectJiraImage, type JiraConnector } from '../../../../packages/jira-connector/src';
 import type { LocalStore } from '../../../../packages/storage/src';
+import type { SessionGitService } from './session-git';
+
+const execFileAsync = promisify(execFile);
 
 const TEST_SUMMARY_LENGTH = 50;
 const VERIFICATION_TEXT = /测试|构建|验证|核验|\b(?:tests?|build|verification)\b/i;
@@ -49,35 +55,144 @@ const jiraAttachmentSourceSchema = z.union([
 ]);
 export const jiraAttachmentPathsSchema = z.array(z.string().min(1).max(32767).refine(value => !value.includes('\0') && path.isAbsolute(value), '附件路径无效')).min(1).max(20, '每次最多选择 20 个附件');
 export const jiraAttachmentSourcesSchema = z.array(jiraAttachmentSourceSchema).min(1).max(20, '每次最多选择 20 个附件');
-interface ImageEntry { name: string; bytes: Uint8Array; mimeType: string; preview?: string; sourcePath?: string; mtimeMs?: number; uploaded?: { scope: string; key: string; id: string; name: string } }
+interface ImageEntry { name: string; bytes: Uint8Array; mimeType: string; preview?: string; sourcePath?: string; mtimeMs?: number; tempPreviewPath?: string; uploaded?: { scope: string; key: string; id: string; name: string } }
+
+export interface SessionArtifactOptions {
+  sessionGit?: Pick<SessionGitService, 'touchedFiles'>;
+  store?: Pick<LocalStore, 'events'>;
+}
 
 const MAX_SESSION_MARKDOWN_FILES = 20;
 const MAX_SESSION_MARKDOWN_SCAN = 200;
 const IGNORED_MARKDOWN_DIRS = new Set(['.git', 'node_modules', 'dist', 'bin', 'obj', '.vs', 'packages']);
+const SESSION_ARTIFACT_EXT = /\.(?:md|markdown|png|jpe?g|gif|webp)$/i;
+const BLOCKED_WIN_OPEN_EXT = /\.(?:appref-ms|bat|cmd|com|cpl|exe|hta|inf|ins|isp|js|jse|lnk|msc|msi|msp|pif|ps1|ps1xml|psd1|psm1|reg|scf|scr|sct|url|vb|vbe|vbs|ws|wsc|wsf|wsh)[. ]*$/i;
 
-/** 只读取当前会话工作区内、会话创建后生成的 Markdown 普通文件。 */
-export async function sessionMarkdownFiles(session: Session): Promise<string[]> {
+async function runGitQuery(cwd: string, args: string[]): Promise<{ ok: boolean; stdout: string }> {
+  try {
+    const { stdout } = await execFileAsync('git', args, { cwd, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+    return { ok: true, stdout };
+  } catch {
+    return { ok: false, stdout: '' };
+  }
+}
+
+function parseNameStatusZ(output: string): { path: string; status: string }[] {
+  const parts = output.split('\0');
+  const result: { path: string; status: string }[] = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const status = parts[i], file = parts[i + 1];
+    if (status && file) result.push({ path: file, status: status[0] });
+  }
+  return result;
+}
+
+function isPathInside(root: string, target: string): boolean {
+  const normalizedRoot = process.platform === 'win32' ? root.toLowerCase() : root;
+  const normalizedTarget = process.platform === 'win32' ? target.toLowerCase() : target;
+  return normalizedTarget === normalizedRoot || normalizedTarget.startsWith(`${normalizedRoot}${path.sep}`);
+}
+
+function extractMentionedArtifacts(store: Pick<LocalStore, 'events'>, sessionId: string, root: string): string[] {
+  const text = store.events(sessionId)
+    .filter(event => event.type === 'message' || event.type === 'delta')
+    .map(event => event.text)
+    .join('\n');
+  if (!text) return [];
+  const found = new Set<string>();
+  const pattern = /(?:[A-Za-z]:[\\/][^\s"'<>|`()\[\]]+\.(?:md|markdown|png|jpe?g|gif|webp)|(?:\.[\\/])?[\w\u4e00-\u9fa5.+\-\\/]+\.(?:md|markdown|png|jpe?g|gif|webp))/gi;
+  for (const match of text.matchAll(pattern)) {
+    const raw = match[0].replace(/[.,;:!?。，；：！？]+$/, '');
+    if (!raw || /^https?:\/\//i.test(raw)) continue;
+    const resolved = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(root, raw);
+    if (isPathInside(root, resolved)) found.add(resolved);
+  }
+  return [...found];
+}
+
+async function isUnmodifiedTrackedGitFile(root: string, resolved: string): Promise<boolean> {
+  const relative = path.relative(root, resolved).replace(/\\/g, '/');
+  if (!relative || relative.startsWith('..')) return false;
+  const tracked = await runGitQuery(root, ['ls-files', '--error-unmatch', '--', relative]);
+  if (!tracked.ok) return false;
+  const diff = await runGitQuery(root, ['diff', '--name-only', 'HEAD', '--', relative]);
+  return diff.ok && !diff.stdout.trim();
+}
+
+/** 只读取当前会话产生的 Markdown 文件和图片，不混入仓库既有的无关历史文件。 */
+export async function sessionMarkdownFiles(session: Session, options: SessionArtifactOptions = {}): Promise<string[]> {
   const root = path.resolve(session.workspacePath);
   const createdAt = Date.parse(session.createdAt);
-  if (!Number.isFinite(createdAt)) throw new Error('会话创建时间无效，无法识别 Markdown 文件');
-  const results: Array<{ filename: string; mtimeMs: number }> = [];
+  if (!Number.isFinite(createdAt)) throw new Error('会话创建时间无效，无法识别当前会话文件');
+  const candidates = new Map<string, { filename: string; mtimeMs: number }>();
+  const addCandidate = async (filename: string, requireRecentMtime: boolean): Promise<void> => {
+    const resolved = path.resolve(filename);
+    if (!isPathInside(root, resolved) || !SESSION_ARTIFACT_EXT.test(resolved)) return;
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (candidates.has(key)) return;
+    const info = await lstat(resolved).catch(() => undefined);
+    if (!info || !info.isFile() || info.isSymbolicLink() || info.size > 8 * 1024 * 1024) return;
+    if (requireRecentMtime && info.mtimeMs < createdAt - 1000) return;
+    candidates.set(key, { filename: resolved, mtimeMs: info.mtimeMs });
+  };
+
+  const gitTracked = options.sessionGit
+    ? await options.sessionGit.touchedFiles(session).catch(() => ({ tracked: false, files: [] as string[] }))
+    : { tracked: false, files: [] as string[] };
+
+  if (gitTracked.tracked) {
+    for (const relative of gitTracked.files) {
+      await addCandidate(path.resolve(root, relative), false);
+    }
+    if (options.store) {
+      for (const mentioned of extractMentionedArtifacts(options.store, session.id, root)) {
+        if (await isUnmodifiedTrackedGitFile(root, mentioned)) continue;
+        await addCandidate(mentioned, true);
+      }
+    }
+    return [...candidates.values()].sort((left, right) => right.mtimeMs - left.mtimeMs).slice(0, MAX_SESSION_MARKDOWN_FILES).map(item => item.filename);
+  }
+
+  const insideGit = (await runGitQuery(root, ['rev-parse', '--is-inside-work-tree'])).stdout.trim() === 'true';
+  if (insideGit) {
+    const headDiff = await runGitQuery(root, ['diff', '--no-renames', '--name-status', '-z', 'HEAD', '--']);
+    for (const entry of parseNameStatusZ(headDiff.stdout)) {
+      if (entry.status !== 'D') await addCandidate(path.resolve(root, entry.path), true);
+    }
+    const untracked = await runGitQuery(root, ['ls-files', '--others', '--exclude-standard', '-z', '--']);
+    for (const relative of untracked.stdout.split('\0').filter(Boolean)) {
+      await addCandidate(path.resolve(root, relative), true);
+    }
+    if (session.branch?.startsWith('agent/') && session.baseBranch && /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,200}$/.test(session.baseBranch)) {
+      const branchDiff = await runGitQuery(root, ['diff', '--no-renames', '--name-status', '-z', `refs/heads/${session.baseBranch}...HEAD`, '--']);
+      for (const entry of parseNameStatusZ(branchDiff.stdout)) {
+        if (entry.status !== 'D') await addCandidate(path.resolve(root, entry.path), false);
+      }
+    }
+    if (options.store) {
+      for (const mentioned of extractMentionedArtifacts(options.store, session.id, root)) {
+        if (await isUnmodifiedTrackedGitFile(root, mentioned)) continue;
+        await addCandidate(mentioned, true);
+      }
+    }
+    return [...candidates.values()].sort((left, right) => right.mtimeMs - left.mtimeMs).slice(0, MAX_SESSION_MARKDOWN_FILES).map(item => item.filename);
+  }
+
   const visit = async (directory: string): Promise<void> => {
-    if (results.length >= MAX_SESSION_MARKDOWN_SCAN) return;
+    if (candidates.size >= MAX_SESSION_MARKDOWN_SCAN) return;
     let entries;
     try { entries = await readdir(directory, { withFileTypes: true }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
-      if (results.length >= MAX_SESSION_MARKDOWN_SCAN || IGNORED_MARKDOWN_DIRS.has(entry.name.toLowerCase())) continue;
+      if (candidates.size >= MAX_SESSION_MARKDOWN_SCAN || IGNORED_MARKDOWN_DIRS.has(entry.name.toLowerCase())) continue;
       const filename = path.join(directory, entry.name);
       if (entry.isDirectory()) { await visit(filename); continue; }
-      if (!entry.isFile() || !/\.md$/i.test(entry.name)) continue;
-      const info = await lstat(filename);
-      if (!info.isFile() || info.isSymbolicLink() || info.size > 8 * 1024 * 1024 || info.mtimeMs < createdAt - 1000) continue;
-      results.push({ filename, mtimeMs: info.mtimeMs });
+      if (!entry.isFile() || !SESSION_ARTIFACT_EXT.test(entry.name)) continue;
+      await addCandidate(filename, true);
     }
   };
   await visit(root);
-  return results.sort((left, right) => right.mtimeMs - left.mtimeMs).slice(0, MAX_SESSION_MARKDOWN_FILES).map(item => item.filename);
+  return [...candidates.values()].sort((left, right) => right.mtimeMs - left.mtimeMs).slice(0, MAX_SESSION_MARKDOWN_FILES).map(item => item.filename);
 }
 
 export class JiraTestImages {
@@ -105,11 +220,11 @@ export class JiraTestImages {
     }
     if ([...this.images.values()].reduce((sum, image) => sum + image.bytes.length, 0) + total > 64 * 1024 * 1024) throw new Error('待上传附件过多，请先提交或重启清理');
     for (const [id, value] of staged) this.images.set(id, value);
-    return staged.map(([id, image]) => ({ id, name: image.name, ...(image.preview ? { preview: image.preview } : {}) }));
+    return staged.map(([id, image]) => ({ id, name: image.name, ...(image.preview ? { preview: image.preview } : {}), ...(image.sourcePath ? { canReveal: true } : {}) }));
   }
 
-  async addSessionMarkdown(session: Session): Promise<JiraTestImage[]> {
-    const files = await sessionMarkdownFiles(session);
+  async addSessionMarkdown(session: Session, options: SessionArtifactOptions = {}): Promise<JiraTestImage[]> {
+    const files = await sessionMarkdownFiles(session, options);
     if (!files.length) return [];
     const reused: JiraTestImage[] = [];
     const toAdd: string[] = [];
@@ -118,11 +233,51 @@ export class JiraTestImages {
       const stat = await lstat(resolved).catch(() => undefined);
       if (!stat || !stat.isFile()) continue;
       const existing = [...this.images.entries()].find(([, entry]) => entry.sourcePath === resolved && entry.mtimeMs === stat.mtimeMs);
-      if (existing) reused.push({ id: existing[0], name: existing[1].name, ...(existing[1].preview ? { preview: existing[1].preview } : {}) });
+      if (existing) reused.push({ id: existing[0], name: existing[1].name, ...(existing[1].preview ? { preview: existing[1].preview } : {}), ...(existing[1].sourcePath ? { canReveal: true } : {}) });
       else toAdd.push(resolved);
     }
-    const added = toAdd.length ? await this.add(toAdd) : [];
+    const added: JiraTestImage[] = [];
+    for (const file of toAdd) {
+      try {
+        added.push(...await this.add([file]));
+      } catch {
+        // 自动识别跳过损坏或非合法图片，不影响其他正常会话附件带入。
+      }
+    }
     return [...reused, ...added];
+  }
+
+  async resolveOpenPath(id: string): Promise<string> {
+    const entry = this.images.get(id);
+    if (!entry) throw new Error('附件已失效，请重新选择');
+    if (entry.sourcePath) {
+      const stat = await lstat(entry.sourcePath).catch(() => undefined);
+      if (stat?.isFile() && !stat.isSymbolicLink()) {
+        if (process.platform === 'win32' && BLOCKED_WIN_OPEN_EXT.test(entry.sourcePath)) throw new Error('此类型文件请在资源管理器中定位后处理');
+        return entry.sourcePath;
+      }
+    }
+    const safeName = entry.name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim() || 'jira-attachment.bin';
+    if (process.platform === 'win32' && BLOCKED_WIN_OPEN_EXT.test(safeName)) throw new Error('此类型文件不支持直接打开');
+    if (entry.tempPreviewPath) {
+      const stat = await lstat(entry.tempPreviewPath).catch(() => undefined);
+      if (stat?.isFile()) return entry.tempPreviewPath;
+    }
+    const dir = path.join(tmpdir(), 'jinggong-jira-preview', id);
+    await mkdir(dir, { recursive: true });
+    const tempFile = path.join(dir, safeName);
+    await writeFile(tempFile, entry.bytes);
+    entry.tempPreviewPath = tempFile;
+    return tempFile;
+  }
+
+  async resolveRevealPath(id: string): Promise<string> {
+    const entry = this.images.get(id);
+    if (!entry) throw new Error('附件已失效，请重新选择');
+    if (!entry.sourcePath) throw new Error('该附件来自剪贴板，没有对应的本地文件夹');
+    const stat = await lstat(entry.sourcePath).catch(() => undefined);
+    if (!stat) throw new Error('原文件已不存在，无法定位所在文件夹');
+    return entry.sourcePath;
   }
   async submit(connector: JiraConnector, scope: string, input: JiraFlowInput): Promise<string> {
     const selected = input.imageIds.map(id => { const image = this.images.get(id); if (!image) throw new Error('附件已失效，请重新选择'); return image; });

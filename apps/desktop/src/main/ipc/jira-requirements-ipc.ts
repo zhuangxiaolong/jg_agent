@@ -8,7 +8,7 @@ import type { MainIpcContext } from './context';
 
 export function registerJiraRequirementsIpc(ctx: MainIpcContext): void {
   const {
-    handle, getWindow, store, settings, runs, images, jiraTestImages,
+    handle, getWindow, store, settings, sessionGit, runs, images, jiraTestImages,
     isJiraFlowBusy, setJiraFlowBusy, assertIdle, clean, sessionById,
     projectDevelopmentSession, requirements, jiraConnector, jiraCacheScope,
     assertJiraScope, allowedJiraKey, checkedJiraIssue, saveSessionJiraIssue,
@@ -116,7 +116,18 @@ export function registerJiraRequirementsIpc(ctx: MainIpcContext): void {
     const key = allowedJiraKey(keyValue, projectValue);
     const session = sessionById(sessionValue);
     if (session.jiraIssue?.key !== key) throw new Error('所选会话不属于此 Jira 任务');
-    return jiraTestImages.addSessionMarkdown(session);
+    return jiraTestImages.addSessionMarkdown(session, { sessionGit, store });
+  });
+  handle('jira:attachment-open', async (value: unknown) => {
+    const id = z.string().uuid().parse(value);
+    const filePath = await jiraTestImages.resolveOpenPath(id);
+    const error = await shell.openPath(filePath);
+    if (error) throw new Error(`无法打开附件：${error}`);
+  });
+  handle('jira:attachment-reveal', async (value: unknown) => {
+    const id = z.string().uuid().parse(value);
+    const filePath = await jiraTestImages.resolveRevealPath(id);
+    shell.showItemInFolder(filePath);
   });
   handle('jira:transition', async (value: unknown) => {
     if (isJiraFlowBusy()) throw new Error('正在提交 Jira 流转，请等待完成');

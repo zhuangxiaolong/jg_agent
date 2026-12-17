@@ -316,7 +316,7 @@ export interface JiraIssue { id: string; key: string; summary: string; descripti
 export interface JiraConnectionResult { displayName: string; timeZone: string; fieldName: string; fieldType: 'date' | 'datetime' }
 export interface JiraTransition { id: string; name: string; status: string }
 export interface JiraAssignee { id: string; displayName: string; field: 'name' | 'accountId' }
-export interface JiraTestImage { id: string; name: string; preview?: string }
+export interface JiraTestImage { id: string; name: string; preview?: string; canReveal?: boolean }
 export interface JiraFlowInput { key: string; projectKey?: string; transitionId: string; assignee?: JiraAssignee; comment: string; imageIds: string[]; sessionId?: string }
 export interface JiraSearchInput { date: string; startAt?: number; onlyMine?: boolean; scope?: 'daily' | 'recent'; projectKey?: string; priorityFirst?: boolean }
 export interface JiraSearchPage { issues: JiraIssue[]; startAt: number; maxResults: number; total: number; isLast: boolean; jql: string; timeZone: string; fetchedAt: string }
@@ -572,6 +572,8 @@ export interface DesktopApi {
   selectJiraTestImages(): Promise<JiraTestImage[]>;
   addJiraAttachments(files: File[]): Promise<JiraTestImage[]>;
   addJiraSessionMarkdown(key: string, sessionId: string, projectKey?: string): Promise<JiraTestImage[]>;
+  openJiraAttachment(id: string): Promise<void>;
+  revealJiraAttachment(id: string): Promise<void>;
   transitionJira(input: JiraFlowInput): Promise<{ message: string; issue?: JiraIssue }>;
   getJiraImage(issueKey: string, attachmentId: string, sessionId?: string): Promise<string>;
   importDocument(input: { kind: ManagedDocument['kind']; system: ProductSystem }): Promise<ManagedDocument | null>;

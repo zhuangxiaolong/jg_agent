@@ -137,6 +137,22 @@ try {
   checks.push('通过 Chromium 原生文件拖拽事件同时拖入磁盘 MD 和 TXT 文件，真实预加载路径与 IPC 处理成功，拖入高亮和松开复原正确，已有图片及手工反馈保留');
   await expect(page.locator('.workflow-images img')).toHaveCount(1);
   await expect(page.getByRole('button', { name: '移除附件 测试报告.md', exact: true })).toBeVisible();
+  await app.evaluate(({ shell }) => {
+    globalThis.__jiraOpenedPaths = [];
+    globalThis.__jiraRevealedPaths = [];
+    shell.openPath = async filename => { globalThis.__jiraOpenedPaths.push(filename); return ''; };
+    shell.showItemInFolder = filename => { globalThis.__jiraRevealedPaths.push(filename); };
+  });
+  const mdCard = page.locator('.workflow-images .workflow-attachment-item', { hasText: '测试报告.md' });
+  await mdCard.dblclick();
+  await expect.poll(() => app.evaluate(() => globalThis.__jiraOpenedPaths.length)).toBe(1);
+  assert.equal(await app.evaluate(() => globalThis.__jiraOpenedPaths[0]), path.resolve(markdownPath));
+  await mdCard.click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: '打开查看', exact: true })).toBeVisible();
+  await page.getByRole('menuitem', { name: '打开所在文件夹', exact: true }).click();
+  await expect.poll(() => app.evaluate(() => globalThis.__jiraRevealedPaths.length)).toBe(1);
+  assert.equal(await app.evaluate(() => globalThis.__jiraRevealedPaths[0]), path.resolve(markdownPath));
+  checks.push('待提交附件支持双击打开查看与右键打开所在文件夹');
   const filters = await app.evaluate(() => globalThis.__attachmentFilters);
   assert.ok(filters.some(item => item.extensions.includes('*')) && filters.some(item => item.extensions.includes('md')));
   await page.locator('.jira-workflow').screenshot({ path: screenshot('mixed-attachments') });

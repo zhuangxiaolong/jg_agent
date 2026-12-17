@@ -1,5 +1,5 @@
 import { useTransientError } from './use-transient-error';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { JiraAssignee, JiraIssue, JiraTestImage, JiraTransition } from '../../../../packages/domain/src';
 import { readableError } from './dictionary-index';
 import { JiraAssigneePicker } from './JiraAssigneePicker';
@@ -13,7 +13,25 @@ export function JiraWorkflow({ issue, projectKey, onUpdated }: { issue: JiraIssu
   const [unresolvedAssignee, setUnresolvedAssignee] = useState(false);
   const [images, setImages] = useState<JiraTestImage[]>([]);
   const [dragging, setDragging] = useState(false);
+  const [attachmentMenu, setAttachmentMenu] = useState<{ image: JiraTestImage; x: number; y: number } | null>(null);
   const dragDepth = useRef(0), addingAttachments = useRef(false);
+  useEffect(() => {
+    if (!attachmentMenu) return;
+    const closeOnOutside = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('.jira-attachment-context-menu')) return;
+      setAttachmentMenu(null);
+    };
+    const closeOnKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setAttachmentMenu(null); };
+    window.addEventListener('pointerdown', closeOnOutside);
+    window.addEventListener('keydown', closeOnKey);
+    return () => { window.removeEventListener('pointerdown', closeOnOutside); window.removeEventListener('keydown', closeOnKey); };
+  }, [attachmentMenu]);
+  function openAttachment(image: JiraTestImage) {
+    void window.jinggong.openJiraAttachment(image.id).catch(reason => setError(readableError(reason)));
+  }
+  function revealAttachment(image: JiraTestImage) {
+    void window.jinggong.revealJiraAttachment(image.id).catch(reason => setError(readableError(reason)));
+  }
   async function run(action: () => Promise<void>) { setPending(true); setError(''); try { await action(); } catch (error) { setError(readableError(error)); } finally { setPending(false); } }
   async function fetchWorkflow(replace = false) { const result = await window.jinggong.getJiraWorkflow(issue.key, projectKey); setTransitions(result.transitions); setUsers(result.assignees); setReporter(result.reporter); setSessionId(result.sessionId); if (!loaded || replace) setComment(result.testResult); setLoaded(true); setTransition(''); return result; }
   async function load(replace = false) {
@@ -32,7 +50,7 @@ export function JiraWorkflow({ issue, projectKey, onUpdated }: { issue: JiraIssu
           addedCount = toAppend.length;
           if (toAppend.length) setImages(current => [...current, ...toAppend]);
         }
-        setNotice(addedCount ? `已识别当前会话生成的 ${addedCount} 个 Markdown 文件，并加入待提交附件。` : selected.length ? `当前会话生成的 ${selected.length} 个 Markdown 文件已在待提交附件中。` : '当前会话没有可带入的 Markdown 文件。');
+        setNotice(addedCount ? `已识别当前会话生成的 ${addedCount} 个 Markdown / 图片文件，并加入待提交附件。` : selected.length ? `当前会话生成的 ${selected.length} 个 Markdown / 图片文件已在待提交附件中。` : '当前会话没有可带入的 Markdown 文件或图片。');
       }
     });
   }
@@ -75,8 +93,31 @@ export function JiraWorkflow({ issue, projectKey, onUpdated }: { issue: JiraIssu
       void addAttachments(Array.from(event.dataTransfer.files));
     }}>
       <div className="workflow-actions"><button className="secondary-button" disabled={pending} onClick={() => void load(true)}>带入最新测试结果</button><button className="secondary-button" disabled={pending || images.length >= 20} title="支持图片、MD 文档及其他文件" onClick={() => void addAttachments()}>上传附件</button></div>
-      <p className="workflow-attachment-hint">{dragging ? '松开以添加附件' : '将文件拖到这里，或点击“上传附件”；支持多文件、MD 文档和图片。'}</p>
-      {!!images.length && <div className="workflow-images">{images.map(image => <div key={image.id}>{image.preview ? <img src={image.preview} alt={image.name} /> : <Icon name="file" />}<span title={image.name}>{image.name}</span><button disabled={pending} aria-label={`移除附件 ${image.name}`} onClick={() => setImages(images.filter(item => item.id !== image.id))}>移除</button></div>)}</div>}
+      <p className="workflow-attachment-hint">{dragging ? '松开以添加附件' : '将文件拖到这里，或点击“上传附件”；支持多文件、MD 文档和图片。双击附件可打开查看，右键可打开所在文件夹。'}</p>
+      {!!images.length && <div className="workflow-images">{images.map(image => <div
+        key={image.id}
+        className="workflow-attachment-item"
+        title={`${image.name} · 双击打开查看，右键可打开所在文件夹`}
+        onDoubleClick={() => openAttachment(image)}
+        onContextMenu={event => {
+          event.preventDefault();
+          event.stopPropagation();
+          setAttachmentMenu({ image, x: event.clientX, y: event.clientY });
+        }}
+      ><div className="workflow-attachment-preview">{image.preview ? <img src={image.preview} alt={image.name} /> : <Icon name="file" />}</div><span title={image.name}>{image.name}</span><button type="button" disabled={pending} aria-label={`移除附件 ${image.name}`} onDoubleClick={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); setImages(current => current.filter(item => item.id !== image.id)); }}>移除</button></div>)}</div>}
+      {attachmentMenu && <div
+        className="file-context-menu jira-attachment-context-menu"
+        role="menu"
+        aria-label={`Jira 附件 ${attachmentMenu.image.name} 操作`}
+        style={{ left: Math.min(attachmentMenu.x, Math.max(8, window.innerWidth - 230)), top: Math.min(attachmentMenu.y, Math.max(8, window.innerHeight - 135)) }}
+        onPointerDown={event => event.stopPropagation()}
+        onContextMenu={event => event.preventDefault()}
+      >
+        <div className="file-context-heading">{attachmentMenu.image.name}</div>
+        <button type="button" role="menuitem" onClick={() => { const target = attachmentMenu.image; setAttachmentMenu(null); openAttachment(target); }}><Icon name="file" />打开查看</button>
+        <button type="button" role="menuitem" disabled={!attachmentMenu.image.canReveal} title={attachmentMenu.image.canReveal ? '在资源管理器中打开所在文件夹' : '剪贴板粘贴的附件没有对应的本地文件夹'} onClick={() => { const target = attachmentMenu.image; setAttachmentMenu(null); revealAttachment(target); }}><Icon name="folder" />打开所在文件夹</button>
+        <button type="button" role="menuitem" className="danger-menu-item" disabled={pending} onClick={() => { const target = attachmentMenu.image; setAttachmentMenu(null); setImages(current => current.filter(item => item.id !== target.id)); }}><Icon name="close" />移除附件</button>
+      </div>}
     </div>
     <div className="workflow-actions"><button className="text-button" disabled={pending} onClick={() => void load()}>刷新流转选项</button><button className="primary-button" disabled={pending || !transition || !comment.trim() || unresolvedAssignee} onClick={() => void submit()}>{pending ? '正在处理…' : '流转并提交反馈'}</button></div>
   </details>;
