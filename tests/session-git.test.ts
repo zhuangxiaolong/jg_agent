@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { GitConnector } from '../packages/git-connector/src';
-import { SessionGitService } from '../apps/desktop/src/main/session-git';
+import { SessionGitService, writeJsonFileSafely } from '../apps/desktop/src/main/session-git';
 import type { Session } from '../packages/domain/src';
 
 const exec = promisify(execFile);
@@ -432,4 +432,47 @@ test('远程分支与本会话提交同文件冲突时推送前拉取自动中�
     assert.equal(await git(f.repo, ['rev-parse', 'HEAD']), localCommit);
     assert.equal(await git(f.repo, ['status', '--porcelain']), '');
   } finally { await rm(f.root, { recursive: true, force: true }); }
+});
+
+test('Windows 重命名触发 EPERM 时自动重试并在持续失败时回退覆写且清理临时文件', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jinggong-session-git-eperm-'));
+  try {
+    const target = path.join(root, 'ledger.json');
+    await writeFile(target, '{"version":1,"old":true}', 'utf8');
+
+    // 场景 1：前两次 rename 报 EPERM，第三次成功
+    let transientAttempts = 0;
+    await writeJsonFileSafely(target, '{"version":1,"step":1}', {
+      delaysMs: [1, 1, 1],
+      rename: (async (src: string, dst: string) => {
+        transientAttempts += 1;
+        if (transientAttempts <= 2) {
+          const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
+          err.code = 'EPERM';
+          throw err;
+        }
+        await rename(src, dst);
+      }) as typeof rename,
+    });
+    assert.equal(transientAttempts, 3);
+    assert.equal(await readFile(target, 'utf8'), '{"version":1,"step":1}');
+    assert.deepEqual(await readdir(root), ['ledger.json']);
+
+    // 场景 2：rename 持续报 EPERM，回退直接覆写目标文件并清理 .tmp
+    let persistentAttempts = 0;
+    await writeJsonFileSafely(target, '{"version":1,"step":2}', {
+      delaysMs: [1, 1],
+      rename: (async () => {
+        persistentAttempts += 1;
+        const err = new Error('EPERM: operation not permitted') as NodeJS.ErrnoException;
+        err.code = 'EPERM';
+        throw err;
+      }) as typeof rename,
+    });
+    assert.equal(persistentAttempts, 3);
+    assert.equal(await readFile(target, 'utf8'), '{"version":1,"step":2}');
+    assert.deepEqual(await readdir(root), ['ledger.json']);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

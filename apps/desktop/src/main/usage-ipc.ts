@@ -7,6 +7,8 @@ import type { UsageTracker } from './usage-tracker';
 const amount = z.number().nonnegative().max(1_000_000).optional();
 const tokenLimit = z.number().int().nonnegative().max(1_000_000_000_000).optional();
 const currencySchema = z.enum(['CNY', 'USD']);
+const vendorSchema = z.enum(['gpt', 'claude', 'gemini', 'grok', 'deepseek', 'other']);
+const multiplierSchema = z.number().positive().max(100);
 const rangeSchema = z.enum(['cycle', 'today', '7d', '30d', 'all']);
 const runtimeKindSchema = z.enum(['codex', 'jinggong', 'claude_agent_sdk', 'antigravity_sdk', 'antigravity_cli', 'all']);
 const statusSchema = z.enum(['completed', 'failed', 'interrupted', 'cancelled', 'all']);
@@ -20,8 +22,18 @@ const settingsSchema = z.object({
       outputPerMillion: amount,
       cachedPerMillion: amount,
       currency: currencySchema.optional(),
+      vendor: vendorSchema.optional(),
     }).strict(),
   ),
+  vendorMultipliers: z.object({
+    gpt: multiplierSchema.optional(),
+    claude: multiplierSchema.optional(),
+    gemini: multiplierSchema.optional(),
+    grok: multiplierSchema.optional(),
+    deepseek: multiplierSchema.optional(),
+    other: multiplierSchema.optional(),
+  }).strict().optional(),
+  priceOrder: z.array(z.string().min(1).max(180)).max(300).optional(),
   dailyBudget: amount,
   weeklyBudget: amount,
   monthlyBudget: amount,

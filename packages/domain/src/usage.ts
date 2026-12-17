@@ -6,6 +6,18 @@ export type UsageErrorCode = 'rate_limit' | 'timeout' | 'auth' | 'network' | 'ab
 export type UsageCurrency = 'CNY' | 'USD';
 export type UsageTimeRange = 'cycle' | 'today' | '7d' | '30d' | 'all';
 export type UsageDashboardRuntimeKind = 'antigravity_sdk' | 'claude_agent_sdk' | 'codex';
+export type UsageModelVendor = 'gpt' | 'claude' | 'gemini' | 'grok' | 'deepseek' | 'other';
+
+export const USAGE_MODEL_VENDORS: ReadonlyArray<{ id: UsageModelVendor; label: string; shortLabel: string }> = [
+  { id: 'gpt', label: 'GPT (OpenAI)', shortLabel: 'GPT' },
+  { id: 'claude', label: 'Claude (Anthropic)', shortLabel: 'Claude' },
+  { id: 'gemini', label: 'Gemini (Google)', shortLabel: 'Gemini' },
+  { id: 'grok', label: 'Grok (xAI)', shortLabel: 'Grok' },
+  { id: 'deepseek', label: 'DeepSeek', shortLabel: 'DeepSeek' },
+  { id: 'other', label: '其他厂商', shortLabel: '其他' },
+];
+
+const VALID_VENDORS = new Set<UsageModelVendor>(USAGE_MODEL_VENDORS.map(item => item.id));
 
 export const USAGE_DASHBOARD_RUNTIMES: ReadonlyArray<{ kind: UsageDashboardRuntimeKind; label: string }> = [
   { kind: 'antigravity_sdk', label: 'Antigravity' },
@@ -47,10 +59,15 @@ export interface UsagePricing {
   outputPerMillion?: number;
   cachedPerMillion?: number;
   currency?: UsageCurrency;
+  vendor?: UsageModelVendor;
 }
+
+export type UsageVendorMultipliers = Partial<Record<UsageModelVendor, number>>;
 
 export interface UsageSettings {
   prices: Record<string, UsagePricing>;
+  vendorMultipliers?: UsageVendorMultipliers;
+  priceOrder?: string[];
   dailyBudget?: number;
   weeklyBudget?: number;
   monthlyBudget?: number;
@@ -237,29 +254,90 @@ export interface UsageApi {
 export const DEFAULT_USD_TO_CNY_RATE = 7.2;
 export const DEFAULT_USAGE_RETAIN_DAYS = 90;
 export const DEFAULT_WARNING_THRESHOLD_PCT = 80;
+export const DEFAULT_VENDOR_MULTIPLIER = 1;
+
+export function defaultVendorMultipliers(): Record<UsageModelVendor, number> {
+  return {
+    gpt: DEFAULT_VENDOR_MULTIPLIER,
+    claude: DEFAULT_VENDOR_MULTIPLIER,
+    gemini: DEFAULT_VENDOR_MULTIPLIER,
+    grok: DEFAULT_VENDOR_MULTIPLIER,
+    deepseek: DEFAULT_VENDOR_MULTIPLIER,
+    other: DEFAULT_VENDOR_MULTIPLIER,
+  };
+}
+
+/** 根据模型名称自动归类所属厂商（若显式配置了 vendor 则优先使用）。 */
+export function inferModelVendor(model: string, explicitVendor?: UsageModelVendor): UsageModelVendor {
+  if (explicitVendor && VALID_VENDORS.has(explicitVendor)) return explicitVendor;
+  const lower = model.trim().toLowerCase();
+  if (!lower) return 'other';
+  if (/(^|[\/_:-])(claude|anthropic)([\/_:.-]|$)/.test(lower) || lower.startsWith('claude')) return 'claude';
+  if (/(^|[\/_:-])(gemini|google)([\/_:.-]|$)/.test(lower) || lower.startsWith('gemini')) return 'gemini';
+  if (/(^|[\/_:-])(grok|xai)([\/_:.-]|$)/.test(lower) || lower.startsWith('grok')) return 'grok';
+  if (/(^|[\/_:-])deepseek([\/_:.-]|$)/.test(lower) || lower.startsWith('deepseek')) return 'deepseek';
+  if (/(^|[\/_:-])(gpt|openai|chatgpt|codex|o[134])([\/_:.-]|$)/.test(lower) || lower.startsWith('gpt') || /^o[134]([-.]|$)/.test(lower)) return 'gpt';
+  return 'other';
+}
+
+export function resolveVendorMultiplier(
+  model: string,
+  settings?: Pick<UsageSettings, 'vendorMultipliers'> | null,
+  explicitVendor?: UsageModelVendor,
+): number {
+  const vendor = inferModelVendor(model, explicitVendor);
+  const raw = settings?.vendorMultipliers?.[vendor];
+  return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw <= 100 ? raw : DEFAULT_VENDOR_MULTIPLIER;
+}
+
+export function calculateRelayUnitPrice(
+  officialUnitPrice: number | undefined,
+  priceCurrency: UsageCurrency,
+  targetCurrency: UsageCurrency,
+  multiplier: number,
+  usdToCnyRate = DEFAULT_USD_TO_CNY_RATE,
+): number | undefined {
+  if (officialUnitPrice === undefined || !Number.isFinite(officialUnitPrice)) return undefined;
+  const safeMultiplier = Number.isFinite(multiplier) && multiplier > 0 ? multiplier : DEFAULT_VENDOR_MULTIPLIER;
+  return convertCurrencyAmount(officialUnitPrice, priceCurrency, targetCurrency, usdToCnyRate) * safeMultiplier;
+}
 
 /** 常见主流模型官方参考价（USD / 百万 Token），用户可一键载入或自定义覆盖。 */
 export const BUILTIN_USAGE_PRICE_PRESETS: Record<string, UsagePricing> = {
-  'claude-opus-4-6': { inputPerMillion: 15, outputPerMillion: 75, cachedPerMillion: 1.5, currency: 'USD' },
-  'claude-sonnet-4-6': { inputPerMillion: 3, outputPerMillion: 15, cachedPerMillion: 0.3, currency: 'USD' },
-  'claude-sonnet-4-5': { inputPerMillion: 3, outputPerMillion: 15, cachedPerMillion: 0.3, currency: 'USD' },
-  'claude-haiku-4-5': { inputPerMillion: 0.8, outputPerMillion: 4, cachedPerMillion: 0.08, currency: 'USD' },
-  'gpt-5.4': { inputPerMillion: 2.5, outputPerMillion: 10, cachedPerMillion: 0.625, currency: 'USD' },
-  'gpt-5.3-codex': { inputPerMillion: 1.5, outputPerMillion: 6, cachedPerMillion: 0.375, currency: 'USD' },
-  'gpt-5': { inputPerMillion: 1.25, outputPerMillion: 10, cachedPerMillion: 0.125, currency: 'USD' },
-  'gpt-4.1': { inputPerMillion: 2, outputPerMillion: 8, cachedPerMillion: 0.5, currency: 'USD' },
-  'gpt-4o': { inputPerMillion: 2.5, outputPerMillion: 10, cachedPerMillion: 1.25, currency: 'USD' },
-  'gemini-2.5-pro': { inputPerMillion: 1.25, outputPerMillion: 10, cachedPerMillion: 0.31, currency: 'USD' },
-  'gemini-2.5-flash': { inputPerMillion: 0.3, outputPerMillion: 2.5, cachedPerMillion: 0.075, currency: 'USD' },
-  'gemini-3-flash': { inputPerMillion: 0.3, outputPerMillion: 2.5, cachedPerMillion: 0.075, currency: 'USD' },
-  'gemini-3.1-flash-lite': { inputPerMillion: 0.1, outputPerMillion: 0.4, cachedPerMillion: 0.025, currency: 'USD' },
-  'deepseek-chat': { inputPerMillion: 0.27, outputPerMillion: 1.1, cachedPerMillion: 0.07, currency: 'USD' },
-  'deepseek-reasoner': { inputPerMillion: 0.55, outputPerMillion: 2.19, cachedPerMillion: 0.14, currency: 'USD' },
+  'gpt-6.3-astra': { inputPerMillion: 2.5, outputPerMillion: 15, cachedPerMillion: 0.25, currency: 'USD', vendor: 'gpt' },
+  'gpt-6.2-sol': { inputPerMillion: 2, outputPerMillion: 12, cachedPerMillion: 0.2, currency: 'USD', vendor: 'gpt' },
+  'gpt-5.4': { inputPerMillion: 2.5, outputPerMillion: 10, cachedPerMillion: 0.625, currency: 'USD', vendor: 'gpt' },
+  'gpt-5.3-codex': { inputPerMillion: 1.5, outputPerMillion: 6, cachedPerMillion: 0.375, currency: 'USD', vendor: 'gpt' },
+  'gpt-5': { inputPerMillion: 1.25, outputPerMillion: 10, cachedPerMillion: 0.125, currency: 'USD', vendor: 'gpt' },
+  'gpt-4.1': { inputPerMillion: 2, outputPerMillion: 8, cachedPerMillion: 0.5, currency: 'USD', vendor: 'gpt' },
+  'gpt-4o': { inputPerMillion: 2.5, outputPerMillion: 10, cachedPerMillion: 1.25, currency: 'USD', vendor: 'gpt' },
+  'claude-opus-5-5': { inputPerMillion: 5, outputPerMillion: 25, cachedPerMillion: 0.5, currency: 'USD', vendor: 'claude' },
+  'claude-opus-5': { inputPerMillion: 5, outputPerMillion: 25, cachedPerMillion: 0.5, currency: 'USD', vendor: 'claude' },
+  'claude-sonnet-5-5': { inputPerMillion: 3, outputPerMillion: 15, cachedPerMillion: 0.3, currency: 'USD', vendor: 'claude' },
+  'claude-opus-4-6': { inputPerMillion: 15, outputPerMillion: 75, cachedPerMillion: 1.5, currency: 'USD', vendor: 'claude' },
+  'claude-sonnet-4-6': { inputPerMillion: 3, outputPerMillion: 15, cachedPerMillion: 0.3, currency: 'USD', vendor: 'claude' },
+  'claude-sonnet-4-5': { inputPerMillion: 3, outputPerMillion: 15, cachedPerMillion: 0.3, currency: 'USD', vendor: 'claude' },
+  'claude-haiku-4-5': { inputPerMillion: 0.8, outputPerMillion: 4, cachedPerMillion: 0.08, currency: 'USD', vendor: 'claude' },
+  'gemini-4-neon': { inputPerMillion: 2, outputPerMillion: 12, cachedPerMillion: 0.2, currency: 'USD', vendor: 'gemini' },
+  'gemini-4-hydrogen': { inputPerMillion: 1.25, outputPerMillion: 10, cachedPerMillion: 0.125, currency: 'USD', vendor: 'gemini' },
+  'gemini-4-carbon': { inputPerMillion: 0.3, outputPerMillion: 2.5, cachedPerMillion: 0.075, currency: 'USD', vendor: 'gemini' },
+  'gemini-3.1-pro': { inputPerMillion: 2, outputPerMillion: 12, cachedPerMillion: 0.2, currency: 'USD', vendor: 'gemini' },
+  'gemini-3-flash': { inputPerMillion: 0.3, outputPerMillion: 2.5, cachedPerMillion: 0.075, currency: 'USD', vendor: 'gemini' },
+  'gemini-3.1-flash-lite': { inputPerMillion: 0.1, outputPerMillion: 0.4, cachedPerMillion: 0.025, currency: 'USD', vendor: 'gemini' },
+  'gemini-2.5-pro': { inputPerMillion: 1.25, outputPerMillion: 10, cachedPerMillion: 0.31, currency: 'USD', vendor: 'gemini' },
+  'gemini-2.5-flash': { inputPerMillion: 0.3, outputPerMillion: 2.5, cachedPerMillion: 0.075, currency: 'USD', vendor: 'gemini' },
+  'grok-4': { inputPerMillion: 3, outputPerMillion: 15, cachedPerMillion: 0.75, currency: 'USD', vendor: 'grok' },
+  'grok-3': { inputPerMillion: 3, outputPerMillion: 15, cachedPerMillion: 0.75, currency: 'USD', vendor: 'grok' },
+  'grok-3-mini': { inputPerMillion: 0.3, outputPerMillion: 0.5, cachedPerMillion: 0.075, currency: 'USD', vendor: 'grok' },
+  'deepseek-chat': { inputPerMillion: 0.27, outputPerMillion: 1.1, cachedPerMillion: 0.07, currency: 'USD', vendor: 'deepseek' },
+  'deepseek-reasoner': { inputPerMillion: 0.55, outputPerMillion: 2.19, cachedPerMillion: 0.14, currency: 'USD', vendor: 'deepseek' },
 };
 
 export function defaultUsageSettings(): UsageSettings {
   return {
     prices: {},
+    vendorMultipliers: defaultVendorMultipliers(),
+    priceOrder: [],
     weekStartDay: 1,
     warningThresholdPct: DEFAULT_WARNING_THRESHOLD_PCT,
     currency: 'CNY',
@@ -295,11 +373,34 @@ export function normalizeUsageSettings(value?: Partial<UsageSettings> | null): U
         ...(positive(item.outputPerMillion) !== undefined ? { outputPerMillion: positive(item.outputPerMillion) } : {}),
         ...(positive(item.cachedPerMillion) !== undefined ? { cachedPerMillion: positive(item.cachedPerMillion) } : {}),
         ...(item.currency === 'USD' || item.currency === 'CNY' ? { currency: item.currency } : {}),
+        ...(item.vendor && VALID_VENDORS.has(item.vendor) ? { vendor: item.vendor } : {}),
       };
+    }
+  }
+  const vendorMultipliers = defaultVendorMultipliers();
+  if (raw.vendorMultipliers && typeof raw.vendorMultipliers === 'object') {
+    for (const vendor of USAGE_MODEL_VENDORS) {
+      const candidate = raw.vendorMultipliers[vendor.id];
+      if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate > 0 && candidate <= 100) {
+        vendorMultipliers[vendor.id] = candidate;
+      }
+    }
+  }
+  const priceOrder: string[] = [];
+  if (Array.isArray(raw.priceOrder)) {
+    const seen = new Set<string>();
+    for (const item of raw.priceOrder) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim();
+      if (!trimmed || !prices[trimmed] || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      priceOrder.push(trimmed);
     }
   }
   return {
     prices,
+    vendorMultipliers,
+    priceOrder,
     ...(positive(raw.dailyBudget) !== undefined ? { dailyBudget: positive(raw.dailyBudget) } : {}),
     ...(positive(raw.weeklyBudget) !== undefined ? { weeklyBudget: positive(raw.weeklyBudget) } : {}),
     ...(positive(raw.monthlyBudget) !== undefined ? { monthlyBudget: positive(raw.monthlyBudget) } : {}),
@@ -374,8 +475,9 @@ export function calculateUsageCost(
     + cachedTokens * (pricing.cachedPerMillion ?? 0)
   ) / 1_000_000;
   const priceCurrency: UsageCurrency = pricing.currency ?? 'CNY';
+  const multiplier = resolveVendorMultiplier(usage.model, settings, pricing.vendor);
   return {
-    cost: convertCurrencyAmount(rawCost, priceCurrency, targetCurrency, settings.usdToCnyRate),
+    cost: convertCurrencyAmount(rawCost * multiplier, priceCurrency, targetCurrency, settings.usdToCnyRate),
     priced: true,
     currency: targetCurrency,
   };

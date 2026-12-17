@@ -86,7 +86,7 @@ export function ContextInspector({ api, session, project, provider, running, run
         <Field label="会话类型">{session.projectId ? '项目会话' : '独立会话'}</Field>
         {bound && <><Field label="项目名称">{bound.name}</Field><Field label="Git 项目根目录"><code>{bound.path}</code></Field></>}
         <Field label="当前工作目录"><code>{session.workspacePath || '不可用'}</code></Field>
-        {session.projectId && <Field label="Worktree 隔离">{bound && session.workspacePath && session.workspacePath.toLowerCase() !== bound.path.toLowerCase() ? <><code>{session.workspacePath}</code>{session.baseBranch ? `（基准分支 ${session.baseBranch}）` : ''}</> : '未启用（使用项目主目录）'}</Field>}
+        {session.projectId && bound && session.workspacePath && session.workspacePath.toLowerCase() !== bound.path.toLowerCase() && <Field label="历史 Worktree 路径"><code>{session.workspacePath}</code>{session.baseBranch ? `（基准分支 ${session.baseBranch}）` : ''}</Field>}
         {session.branch && <Field label="会话分支">{session.branch}</Field>}
         <Field label="产品系统">{session.system ?? '通用'}</Field>
         {bound && <Field label="项目索引">{index?.status ?? (api.performance ? '正在读取…' : '不可用')}{index?.status === '可用' && ` · ${index.fileCount} 个文件`}</Field>}

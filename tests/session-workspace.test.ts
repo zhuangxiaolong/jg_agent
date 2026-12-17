@@ -35,7 +35,7 @@ async function setupFixture() {
   return { root, repo, connector, project, sessions, store, sessionGit };
 }
 
-test('同项目首个会话复用主目录，第二个并发会话自动派生独立 Worktree 且并发修改互不串味', async () => {
+test('同项目多个并发会话均直接复用项目主目录与当前分支，不再创建隔离 Worktree 与 agent 分支', async () => {
   const f = await setupFixture();
   try {
     const first = await allocateProjectSessionWorkspace({ git: f.connector, store: f.store, project: f.project, sessionId: 'sess-1' });
@@ -46,33 +46,23 @@ test('同项目首个会话复用主目录，第二个并发会话自动派生�
     f.sessions.push(session1);
 
     const second = await allocateProjectSessionWorkspace({ git: f.connector, store: f.store, project: f.project, sessionId: 'sess-2' });
-    assert.equal(second.isolated, true);
-    assert.equal(sameWorkspacePath(second.workspacePath, f.project.path), false);
-    assert.equal(second.branch, 'agent/sess-2');
+    assert.equal(second.isolated, false);
+    assert.equal(sameWorkspacePath(second.workspacePath, f.project.path), true);
+    assert.equal(second.branch, 'main');
     assert.equal(second.baseBranch, 'main');
     const session2: Session = { id: 'sess-2', projectId: f.project.id, title: 's2', workspacePath: second.workspacePath, branch: second.branch, baseBranch: second.baseBranch, status: 'idle', model: '', createdAt: new Date().toISOString() };
     f.sessions.push(session2);
 
     assert.equal(isManagedWorktreeSession(session1, f.connector), false);
-    assert.equal(isManagedWorktreeSession(session2, f.connector), true);
-
-    await f.sessionGit.begin(session1);
-    await f.sessionGit.begin(session2);
-    await writeFile(path.join(session1.workspacePath, 's1.txt'), 'from-s1\n', 'utf8');
-    await writeFile(path.join(session2.workspacePath, 's2.txt'), 'from-s2\n', 'utf8');
-    await f.sessionGit.finish(session1);
-    await f.sessionGit.finish(session2);
-
-    assert.deepEqual((await f.sessionGit.prepare(session1)).diffs.map(d => d.path), ['s1.txt']);
-    assert.deepEqual((await f.sessionGit.prepare(session2)).diffs.map(d => d.path), ['s2.txt']);
-    assert.equal(existsSync(path.join(session1.workspacePath, 's2.txt')), false);
-    assert.equal(existsSync(path.join(session2.workspacePath, 's1.txt')), false);
+    assert.equal(isManagedWorktreeSession(session2, f.connector), false);
+    const branches = await f.connector.listBranches(f.repo);
+    assert.equal(branches.some(branch => branch.startsWith('agent/')), false);
   } finally {
     await rm(f.root, { recursive: true, force: true });
   }
 });
 
-test('指定非当前基准分支时自动创建独立 Worktree，不改动主目录分支', async () => {
+test('即便传入不同基准分支，项目会话仍直接复用项目主目录且不创建隔离分支', async () => {
   const f = await setupFixture();
   try {
     await git(f.repo, ['checkout', '-b', 'feature/dev']);
@@ -83,23 +73,24 @@ test('指定非当前基准分支时自动创建独立 Worktree，不改动主�
     const project = await f.connector.register(f.repo);
 
     const allocated = await allocateProjectSessionWorkspace({ git: f.connector, store: f.store, project, sessionId: 'sess-branch', baseBranch: 'feature/dev' });
-    assert.equal(allocated.isolated, true);
-    assert.equal(allocated.branch, 'agent/sess-branch');
-    assert.equal(allocated.baseBranch, 'feature/dev');
-    assert.equal(await readFile(path.join(allocated.workspacePath, 'feat.txt'), 'utf8'), 'feature\n');
+    assert.equal(allocated.isolated, false);
+    assert.equal(sameWorkspacePath(allocated.workspacePath, f.project.path), true);
+    assert.equal(allocated.branch, 'main');
+    assert.equal(allocated.baseBranch, 'main');
     assert.equal(await git(f.repo, ['symbolic-ref', '--short', 'HEAD']), 'main');
+    const branches = await f.connector.listBranches(f.repo);
+    assert.equal(branches.includes('agent/sess-branch'), false);
   } finally {
     await rm(f.root, { recursive: true, force: true });
   }
 });
 
-test('隔离 Worktree 提交后可安全合并回项目主分支，冲突自动中止，清理会话同时回收 Worktree 与分支', async () => {
+test('历史遗留的隔离 Worktree 会话仍支持状态校验、合并与清理回收', async () => {
   const f = await setupFixture();
   try {
-    const session1: Session = { id: 'sess-main', projectId: f.project.id, title: 's1', workspacePath: f.project.path, branch: 'main', baseBranch: 'main', status: 'idle', model: '', createdAt: new Date().toISOString() };
-    f.sessions.push(session1);
-    const allocated = await allocateProjectSessionWorkspace({ git: f.connector, store: f.store, project: f.project, sessionId: 'sess-iso' });
-    const session2: Session = { id: 'sess-iso', projectId: f.project.id, title: 's2', workspacePath: allocated.workspacePath, branch: allocated.branch, baseBranch: allocated.baseBranch, status: 'idle', model: '', createdAt: new Date().toISOString() };
+    const created = await f.connector.createWorkspace(f.project, 'sess-iso');
+    const session2: Session = { id: 'sess-iso', projectId: f.project.id, title: 's2', workspacePath: created.path, branch: created.branch, baseBranch: created.baseBranch, status: 'idle', model: '', createdAt: new Date().toISOString() };
+    assert.equal(isManagedWorktreeSession(session2, f.connector), true);
 
     await f.sessionGit.begin(session2);
     await writeFile(path.join(session2.workspacePath, 'iso.txt'), 'isolated-code\n', 'utf8');
@@ -127,13 +118,11 @@ test('隔离 Worktree 提交后可安全合并回项目主分支，冲突自动�
   }
 });
 
-test('合并隔离分支存在代码冲突时自动中止并保持项目主目录干净', async () => {
+test('合并历史隔离分支存在代码冲突时自动中止并保持项目主目录干净', async () => {
   const f = await setupFixture();
   try {
-    const session1: Session = { id: 'sess-main', projectId: f.project.id, title: 's1', workspacePath: f.project.path, branch: 'main', baseBranch: 'main', status: 'idle', model: '', createdAt: new Date().toISOString() };
-    f.sessions.push(session1);
-    const allocated = await allocateProjectSessionWorkspace({ git: f.connector, store: f.store, project: f.project, sessionId: 'sess-conflict' });
-    const session2: Session = { id: 'sess-conflict', projectId: f.project.id, title: 's2', workspacePath: allocated.workspacePath, branch: allocated.branch, baseBranch: allocated.baseBranch, status: 'idle', model: '', createdAt: new Date().toISOString() };
+    const created = await f.connector.createWorkspace(f.project, 'sess-conflict');
+    const session2: Session = { id: 'sess-conflict', projectId: f.project.id, title: 's2', workspacePath: created.path, branch: created.branch, baseBranch: created.baseBranch, status: 'idle', model: '', createdAt: new Date().toISOString() };
 
     await writeFile(path.join(f.repo, 'app.txt'), 'main-change\n', 'utf8');
     await git(f.repo, ['add', 'app.txt']);

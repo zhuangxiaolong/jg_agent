@@ -9,23 +9,103 @@ interface SessionGitRecord {
   active?: { before: string; key: string }; pendingCommit?: string;
 }
 
+const TRANSIENT_FS_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const SAVE_RETRY_DELAYS_MS = [20, 40, 80, 120, 160, 200];
+const READ_RETRY_DELAYS_MS = [20, 50, 100, 150];
+
+function isTransientFsError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && TRANSIENT_FS_ERROR_CODES.has(code);
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+export async function writeJsonFileSafely(
+  filename: string,
+  payload: string,
+  ops: {
+    mkdir?: typeof mkdir;
+    writeFile?: typeof writeFile;
+    rename?: typeof rename;
+    unlink?: typeof unlink;
+    delaysMs?: number[];
+  } = {},
+): Promise<void> {
+  const mkdirFn = ops.mkdir ?? mkdir;
+  const writeFileFn = ops.writeFile ?? writeFile;
+  const renameFn = ops.rename ?? rename;
+  const unlinkFn = ops.unlink ?? unlink;
+  const delays = ops.delaysMs ?? SAVE_RETRY_DELAYS_MS;
+  await mkdirFn(path.dirname(filename), { recursive: true });
+  const temporary = `${filename}.${randomUUID()}.tmp`;
+  let renamed = false;
+  try {
+    await writeFileFn(temporary, payload, 'utf8');
+    let lastRenameError: unknown;
+    for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+      try {
+        await renameFn(temporary, filename);
+        renamed = true;
+        return;
+      } catch (error) {
+        lastRenameError = error;
+        if (!isTransientFsError(error)) throw error;
+        if (attempt < delays.length) await delay(delays[attempt]);
+      }
+    }
+    for (let attempt = 0; attempt <= delays.length; attempt += 1) {
+      try {
+        await writeFileFn(filename, payload, 'utf8');
+        return;
+      } catch (error) {
+        if (!isTransientFsError(error) || attempt === delays.length) {
+          throw error ?? lastRenameError;
+        }
+        await delay(delays[attempt]);
+      }
+    }
+  } finally {
+    if (!renamed) {
+      await unlinkFn(temporary).catch(() => {});
+    }
+  }
+}
+
 /** 归属仅采集在本会话任务执行区间内产生的补丁；历史未采集修改不推断归属。 */
 export class SessionGitService {
   private active = new Map<string, string>();
   private finishing = new Map<string, Promise<void>>();
+  private writeQueues = new Map<string, Promise<void>>();
   constructor(private git: GitConnector, private root: string) {}
   private key(session: Session): string { return path.resolve(session.workspacePath).toLowerCase(); }
   private filename(session: Session): string {
     if (!/^[a-zA-Z0-9_-]{1,80}$/.test(session.id)) throw new Error('会话标识无效');
     return path.join(this.root, `${session.id}-${createHash('sha256').update(this.key(session)).digest('hex').slice(0, 16)}.json`);
   }
+  private async readRecordFile(filename: string): Promise<SessionGitRecord | null> {
+    for (let attempt = 0; attempt <= READ_RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        return JSON.parse(await readFile(filename, 'utf8')) as SessionGitRecord;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+        const retryable = isTransientFsError(error) || error instanceof SyntaxError;
+        if (retryable && attempt < READ_RETRY_DELAYS_MS.length) {
+          await delay(READ_RETRY_DELAYS_MS[attempt]);
+          continue;
+        }
+        throw new Error('会话 Git 归属记录无法读取，已停止处理');
+      }
+    }
+    throw new Error('会话 Git 归属记录无法读取，已停止处理');
+  }
   private async load(session: Session): Promise<SessionGitRecord> {
-    let record: SessionGitRecord;
-    try { record = JSON.parse(await readFile(this.filename(session), 'utf8')); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('会话 Git 归属记录无法读取，已停止处理');
+    const loaded = await this.readRecordFile(this.filename(session));
+    if (!loaded) {
       return { version: 1, workspace: session.workspacePath, branch: (await this.git.state(session.workspacePath, true)).branch, changes: [], commits: [] };
     }
+    const record = loaded;
     if (record.version !== 1 || path.resolve(record.workspace).toLowerCase() !== this.key(session) || !Array.isArray(record.changes) || !Array.isArray(record.commits)) throw new Error('会话项目已切换或归属记录异常，请新建会话后处理该项目');
     if (record.pendingCommit) {
       if (await this.git.containsSessionCommit(session.workspacePath, record.pendingCommit, true)) record.changes = [];
@@ -35,10 +115,16 @@ export class SessionGitService {
     return record;
   }
   private async save(session: Session, record: SessionGitRecord): Promise<void> {
-    await mkdir(this.root, { recursive: true });
-    const filename = this.filename(session), temporary = `${filename}.${randomUUID()}.tmp`;
-    await writeFile(temporary, JSON.stringify(record), 'utf8');
-    await rename(temporary, filename);
+    const filename = this.filename(session);
+    const payload = JSON.stringify(record);
+    const previous = this.writeQueues.get(filename) ?? Promise.resolve();
+    const next = previous.catch(() => {}).then(() => writeJsonFileSafely(filename, payload));
+    this.writeQueues.set(filename, next);
+    try {
+      await next;
+    } finally {
+      if (this.writeQueues.get(filename) === next) this.writeQueues.delete(filename);
+    }
   }
   async begin(session: Session): Promise<void> {
     if (!session.projectId) return;
@@ -155,7 +241,10 @@ export class SessionGitService {
     for (const name of names.filter(name => name.startsWith(`${session.id}-`) && /^[a-zA-Z0-9_-]+-[a-f0-9]{16}\.json$/.test(name))) {
       const filename = path.join(this.root, name), record = JSON.parse(await readFile(filename, 'utf8')) as SessionGitRecord;
       if (allowed.some(value => path.resolve(value).toLowerCase() === path.resolve(record.workspace).toLowerCase())) await this.git.removeSessionSnapshots(record.workspace, session.id, true);
-      await unlink(filename);
+      await unlink(filename).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
+    }
+    for (const name of names.filter(name => name.startsWith(`${session.id}-`) && name.endsWith('.tmp'))) {
+      await unlink(path.join(this.root, name)).catch(() => {});
     }
   }
 }

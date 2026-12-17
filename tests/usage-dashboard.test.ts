@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { LocalStore, SCHEMA_VERSION } from '../packages/storage/src';
-import { BUILTIN_USAGE_PRICE_PRESETS, calculateUsageCost, classifyUsageError, resolveModelPricing } from '../packages/domain/src/usage';
+import { BUILTIN_USAGE_PRICE_PRESETS, calculateRelayUnitPrice, calculateUsageCost, classifyUsageError, inferModelVendor, normalizeUsageSettings, resolveModelPricing } from '../packages/domain/src/usage';
 import { UsageTracker } from '../apps/desktop/src/main/usage-tracker';
 
 test('v32 旧库升级到 v33 保留历史用量记录并补齐默认列', async () => {
@@ -287,4 +287,48 @@ test('用量看板排除 antigravity_cli 并固定返回三大 Runtime 汇总', 
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('厂商中转站倍率计价、最新主流参考价(含 gpt-6.3-astra)与自定义顺序持久化', async () => {
+  assert.ok(BUILTIN_USAGE_PRICE_PRESETS['gpt-6.3-astra']);
+  assert.ok(BUILTIN_USAGE_PRICE_PRESETS['claude-opus-5-5']);
+  assert.ok(BUILTIN_USAGE_PRICE_PRESETS['gemini-4-neon']);
+  assert.ok(BUILTIN_USAGE_PRICE_PRESETS['grok-4']);
+
+  assert.equal(inferModelVendor('gpt-6.3-astra'), 'gpt');
+  assert.equal(inferModelVendor('claude-opus-5-5'), 'claude');
+  assert.equal(inferModelVendor('gemini-4-neon'), 'gemini');
+  assert.equal(inferModelVendor('grok-4'), 'grok');
+  assert.equal(inferModelVendor('deepseek-reasoner'), 'deepseek');
+  assert.equal(inferModelVendor('custom-alias', 'claude'), 'claude');
+
+  // 原厂价 USD 2.5 / 15，汇率 7，GPT 中转站倍率 0.2 -> 中转输入 ¥3.5 / 1M，中转输出 ¥21 / 1M
+  const relayIn = calculateRelayUnitPrice(2.5, 'USD', 'CNY', 0.2, 7);
+  const relayOut = calculateRelayUnitPrice(15, 'USD', 'CNY', 0.2, 7);
+  assert.ok(Math.abs((relayIn ?? 0) - 3.5) < 0.0001);
+  assert.ok(Math.abs((relayOut ?? 0) - 21) < 0.0001);
+
+  const settings = normalizeUsageSettings({
+    prices: {
+      'gpt-6.3-astra': BUILTIN_USAGE_PRICE_PRESETS['gpt-6.3-astra'],
+      'claude-opus-5-5': BUILTIN_USAGE_PRICE_PRESETS['claude-opus-5-5'],
+    },
+    vendorMultipliers: { gpt: 0.2, claude: 0.5 },
+    priceOrder: ['claude-opus-5-5', 'gpt-6.3-astra', 'non-existent'],
+    currency: 'CNY',
+    usdToCnyRate: 7,
+  });
+  assert.deepEqual(settings.priceOrder, ['claude-opus-5-5', 'gpt-6.3-astra']);
+  assert.equal(settings.vendorMultipliers?.gpt, 0.2);
+  assert.equal(settings.vendorMultipliers?.claude, 0.5);
+  assert.equal(settings.vendorMultipliers?.gemini, 1);
+
+  // 1M input + 100k output on gpt-6.3-astra: 1*3.5 + 0.1*21 = ¥5.6
+  const gptCost = calculateUsageCost(
+    { model: 'gpt-6.3-astra', inputTokens: 1_000_000, outputTokens: 100_000 },
+    settings,
+  );
+  assert.equal(gptCost.priced, true);
+  assert.equal(gptCost.currency, 'CNY');
+  assert.ok(Math.abs((gptCost.cost ?? 0) - 5.6) < 0.0001);
 });

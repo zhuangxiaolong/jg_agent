@@ -49,9 +49,8 @@ export function isManagedWorktreeSession(session: Pick<Session, 'id' | 'projectI
 }
 
 /**
- * 为项目开发会话按需分配工作目录：
- * - 同项目首个会话且基准分支与项目当前分支一致时，直接复用项目主目录（零拷贝开销）；
- * - 同项目已有其他会话占用主目录，或显式选择了不同基准分支时，自动派生独立 Git Worktree 隔离。
+ * 为项目开发会话分配工作目录：
+ * 始终直接使用项目主目录与当前分支，不再自动创建独立 Git Worktree 或隔离分支。
  */
 export async function allocateProjectSessionWorkspace(input: {
   git: Pick<GitConnector, 'createWorkspace'>;
@@ -60,33 +59,12 @@ export async function allocateProjectSessionWorkspace(input: {
   sessionId: string;
   baseBranch?: string;
 }): Promise<AllocatedSessionWorkspace> {
-  const { git, store, project, sessionId } = input;
-  const requestedBase = input.baseBranch?.trim() || undefined;
-  const mainOccupied = store.listSessions().some(item =>
-    item.id !== sessionId
-    && item.projectId === project.id
-    && sameWorkspacePath(item.workspacePath, project.path),
-  );
-  const branchMismatch = Boolean(
-    requestedBase
-    && project.branch
-    && project.branch !== '(detached)'
-    && requestedBase !== project.branch,
-  );
-  if (!mainOccupied && !branchMismatch) {
-    return {
-      workspacePath: project.path,
-      branch: project.branch,
-      ...(project.branch && project.branch !== '(detached)' ? { baseBranch: project.branch } : {}),
-      isolated: false,
-    };
-  }
-  const created = await git.createWorkspace(project, sessionId, requestedBase);
+  const { project } = input;
   return {
-    workspacePath: created.path,
-    branch: created.branch,
-    baseBranch: created.baseBranch ?? requestedBase ?? (project.branch !== '(detached)' ? project.branch : undefined),
-    isolated: true,
+    workspacePath: project.path,
+    branch: project.branch,
+    ...(project.branch && project.branch !== '(detached)' ? { baseBranch: project.branch } : {}),
+    isolated: false,
   };
 }
 

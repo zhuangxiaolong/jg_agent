@@ -259,6 +259,25 @@ export function UsageDashboardPage({
               </section>
             </div>
 
+            <div className="usage-donut-grid">
+              <DonutDistributionChart
+                title="费用分布"
+                centerPrimary={formatCurrency(kpi.totalCost, currency)}
+                centerSecondary={`费用 (${currency})`}
+                items={summary.distribution}
+                mode="cost"
+                currency={currency}
+              />
+              <DonutDistributionChart
+                title="Token 分布"
+                centerPrimary={formatCompactTokens(kpi.totalTokens)}
+                centerSecondary="Token"
+                items={summary.distribution}
+                mode="tokens"
+                currency={currency}
+              />
+            </div>
+
             <UsageHeatmap
               dates={summary.heatmapDates}
               cells={summary.heatmap}
@@ -271,25 +290,6 @@ export function UsageDashboardPage({
               overallSuccessRate={summary.healthTimeline.overallSuccessRate}
               models={summary.healthTimeline.models}
             />
-
-            <div className="usage-donut-grid">
-              <DonutDistributionChart
-                title="Token 分布"
-                centerPrimary={formatCompactTokens(kpi.totalTokens)}
-                centerSecondary="Token"
-                items={summary.distribution}
-                mode="tokens"
-                currency={currency}
-              />
-              <DonutDistributionChart
-                title="费用分布"
-                centerPrimary={formatCurrency(kpi.totalCost, currency)}
-                centerSecondary={`费用 (${currency})`}
-                items={summary.distribution}
-                mode="cost"
-                currency={currency}
-              />
-            </div>
           </>
         )}
 
