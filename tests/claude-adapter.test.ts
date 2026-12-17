@@ -809,3 +809,91 @@ test('Claude 启动期间关闭会拒绝所有在途启动，迟到的SDK加载�
   } finally { resolve(successfulSdk()); await f.close(); }
 });
 
+const SAMPLE_PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+  'hex',
+);
+
+test('Claude Runtime 发送多张图片附件时构造 Anthropic image base64 内容块', async () => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'claude-adapter-images-')));
+  const executablePath = join(cwd, 'claude.exe');
+  const img1 = join(cwd, 'clip-1.png');
+  const img2 = join(cwd, 'clip-2.png');
+  await writeFile(executablePath, 'fixture');
+  await writeFile(img1, SAMPLE_PNG);
+  await writeFile(img2, SAMPLE_PNG);
+  const received: Array<Promise<SDKUserMessage['message']['content']>> = [];
+  const sdk: ClaudeSdkModule = {
+    query({ prompt }) {
+      received.push((async () => {
+        assert.notEqual(typeof prompt, 'string');
+        const next = await (prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]().next();
+        assert.equal(next.done, false);
+        return next.value.message.content;
+      })());
+      return { async *[Symbol.asyncIterator]() { yield { type: 'result', subtype: 'success' }; } };
+    },
+  };
+  const adapter = new ClaudeAgentSdkRuntimeAdapter({ model: 'claude-test', apiKey: 'sk-test', executablePath, sdkLoader: async () => sdk });
+  try {
+    const thread = await adapter.startSession(cwd);
+    await adapter.sendTurn(thread, '请对比这两张截图价格', cwd, [img1, img2]);
+    const content = await received[0];
+    assert.ok(Array.isArray(content), '带图片附件时 content 应为多模态块数组');
+    assert.equal(content.length, 3);
+    assert.deepEqual(content[0], { type: 'text', text: '请对比这两张截图价格' });
+    assert.deepEqual(content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: SAMPLE_PNG.toString('base64') } });
+    assert.deepEqual(content[2], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: SAMPLE_PNG.toString('base64') } });
+  } finally {
+    await adapter.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test('Claude Runtime 受控模式也支持随本轮发送图片内容块，且非法图片会在发起查询前被拒绝', async () => {
+  const cwd = await realpath(await mkdtemp(join(tmpdir(), 'claude-adapter-controlled-images-')));
+  const executablePath = join(cwd, 'claude.exe');
+  const img = join(cwd, 'shot.png');
+  const fake = join(cwd, 'fake.png');
+  await writeFile(executablePath, 'fixture');
+  await writeFile(img, SAMPLE_PNG);
+  await writeFile(fake, 'not-a-png');
+  const received: Array<Promise<SDKUserMessage['message']['content']>> = [];
+  let queryCalls = 0;
+  const sdk: ClaudeSdkModule = {
+    tool,
+    createSdkMcpServer,
+    query({ prompt }) {
+      queryCalls += 1;
+      received.push((async () => {
+        const next = await (prompt as AsyncIterable<SDKUserMessage>)[Symbol.asyncIterator]().next();
+        assert.equal(next.done, false);
+        return next.value.message.content;
+      })());
+      return { async *[Symbol.asyncIterator]() { yield { type: 'result', subtype: 'success' }; } };
+    },
+  };
+  const policy: AuthorizedDirectoryPolicy = { mode: 'restricted', directories: [] };
+  const adapter = new ClaudeAgentSdkRuntimeAdapter({
+    model: 'claude-test', apiKey: 'sk-test', executablePath, controlledMode: true,
+    authorizedDirectories: () => policy, sdkLoader: async () => sdk,
+  });
+  try {
+    const thread = await adapter.startSession(cwd);
+    await assert.rejects(adapter.sendTurn(thread, '伪装图片', cwd, [fake]), /真实签名|MIME/);
+    await assert.rejects(adapter.sendTurn(thread, '相对路径图片', cwd, ['shot.png']), /路径无效/);
+    assert.equal(queryCalls, 0, '非法图片应在发起 SDK 查询前拦截');
+    await adapter.sendTurn(thread, '受控模式看图', cwd, [img]);
+    assert.equal(queryCalls, 1);
+    const content = await received[0];
+    assert.ok(Array.isArray(content));
+    assert.equal(content.length, 2);
+    assert.deepEqual(content[0], { type: 'text', text: '受控模式看图' });
+    assert.deepEqual(content[1], { type: 'image', source: { type: 'base64', media_type: 'image/png', data: SAMPLE_PNG.toString('base64') } });
+  } finally {
+    await adapter.close();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+
