@@ -499,6 +499,9 @@ export interface DesktopApi {
   getConversationImage(sessionId: string, attachmentId: string, fullSize?: boolean): Promise<string>;
   openConversationAttachment(sessionId: string, attachmentId: string): Promise<void>;
   revealConversationAttachment(sessionId: string, attachmentId: string): Promise<void>;
+  readConversationAttachmentPreview(sessionId: string, attachmentId: string): Promise<{ name: string; mimeType: string; size: number; kind: 'markdown' | 'text'; content: string; truncated: boolean }>;
+  copyConversationAttachment(sessionId: string, attachmentId: string, mode?: 'default' | 'file' | 'text'): Promise<{ copied: 'image' | 'file' | 'text'; name: string }>;
+  saveConversationAttachment(sessionId: string, attachmentId: string): Promise<{ saved: boolean; path?: string }>;
   openMessageFile(sessionId: string, file: string, action: 'open' | 'reveal'): Promise<void>;
   openProjectFile(target: string | { projectId: string }, file: string): Promise<void>;
   authorizeSessionDirectory(sessionId: string): Promise<Session>;

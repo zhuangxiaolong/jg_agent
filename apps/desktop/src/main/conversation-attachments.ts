@@ -1,15 +1,64 @@
-import { nativeImage } from 'electron';
+import { clipboard, ClipboardItem, nativeImage } from 'electron';
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { copyFile, lstat, mkdir, readdir, readFile, realpath, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readdir, readFile, realpath, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import type { ConversationAttachment, Session } from '../../../../packages/domain/src';
 import { MAX_JIRA_IMAGE_BYTES } from '../../../../packages/jira-connector/src';
 import { readDocumentTextFile, SUPPORTED_DOCUMENT_TEXT_EXTENSIONS } from '../../../../packages/knowledge/src';
 import type { LocalStore } from '../../../../packages/storage/src';
 import type { ConversationAttachmentSource } from './ipc/context';
 
+const execFileAsync = promisify(execFile);
 const MAX_CONVERSATION_DOCUMENT_PARSE_BYTES = 100 * 1024 * 1024;
 const MAX_CONVERSATION_TEXT_CHARS = 60000;
+const MAX_CONVERSATION_PREVIEW_BYTES = 512 * 1024;
+const MAX_CLIPBOARD_TEXT_BYTES = 2 * 1024 * 1024;
+const STAGING_TTL_MS = 2 * 60 * 60 * 1000;
+const WINDOWS_BLOCKED_OPEN_EXT = /\.(?:appref-ms|bat|cmd|com|cpl|exe|hta|inf|ins|isp|js|jse|lnk|msc|msi|msp|pif|ps1|ps1xml|psd1|psm1|reg|scf|scr|sct|url|vb|vbe|vbs|ws|wsc|wsf|wsh)[. ]*$/i;
+const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown']);
+const TEXT_PREVIEW_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.json', '.csv', '.log', '.yml', '.yaml', '.xml', '.sql', '.ts', '.tsx', '.js', '.jsx', '.css', '.html', '.cs', '.py', '.java', '.go', '.sh', '.ps1']);
+
+export interface ResolvedConversationAttachment {
+  attachment: ConversationAttachment;
+  filePath: string;
+}
+
+export interface ConversationAttachmentPreview {
+  name: string;
+  mimeType: string;
+  size: number;
+  kind: 'markdown' | 'text';
+  content: string;
+  truncated: boolean;
+}
+
+export function isBlockedWindowsOpenExtension(filename: string): boolean {
+  return process.platform === 'win32' && WINDOWS_BLOCKED_OPEN_EXT.test(filename);
+}
+
+export function isMarkdownAttachmentName(filename: string): boolean {
+  return MARKDOWN_EXTENSIONS.has(path.extname(filename).toLowerCase());
+}
+
+async function writeFileToOsClipboard(filePath: string): Promise<void> {
+  if (process.platform === 'win32') {
+    await execFileAsync('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-STA',
+      '-Command',
+      'Add-Type -AssemblyName System.Windows.Forms; $c = New-Object System.Collections.Specialized.StringCollection; [void]$c.Add($env:JINGGONG_CLIPBOARD_FILE); [System.Windows.Forms.Clipboard]::SetFileDropList($c)',
+    ], {
+      env: { ...process.env, JINGGONG_CLIPBOARD_FILE: filePath },
+      windowsHide: true,
+      timeout: 10000,
+    });
+    return;
+  }
+  await clipboard.writeText(filePath);
+}
 
 export type PendingConversationImage = ConversationAttachment & { path: string };
 export type PendingConversationAttachment = ConversationAttachment & {
@@ -120,32 +169,113 @@ export class ConversationAttachmentStore {
     return 'data:image/png;base64,' + preview.toString('base64');
   }
 
-  async attachmentFilePath(sessionId: string, attachmentId: string): Promise<string> {
+  async resolveAttachmentFile(sessionId: string, attachmentId: string): Promise<ResolvedConversationAttachment> {
     const session = this.sessionById(sessionId);
-    const pending = this.pending.get(session.id)?.get(attachmentId);
+    const pendingEntries = this.pending.get(session.id);
+    const pending = pendingEntries?.get(attachmentId)
+      ?? [...(pendingEntries?.values() ?? [])].flatMap(item => item.embeddedImages ?? []).find(item => item.id === attachmentId);
     const saved = this.getStore().events(session.id).flatMap(event => event.type === 'user' ? event.attachments ?? [] : []).find(item => item.id === attachmentId);
     const attachment = pending ?? saved;
-    if (!attachment || attachment.kind !== 'file') throw new Error('文件不属于当前会话');
-    if (!Number.isSafeInteger(attachment.size) || attachment.size < 0) throw new Error('会话文件附件信息无效');
+    if (!attachment) throw new Error('附件不属于当前会话');
+    if (!Number.isSafeInteger(attachment.size) || attachment.size < 0) throw new Error('会话附件信息无效');
 
     const attachmentsRoot = path.resolve(this.dataRoot, 'attachments');
     const conversationRoot = path.join(attachmentsRoot, 'conversation');
     const directory = path.resolve(conversationRoot, session.id);
-    if (path.dirname(directory) !== conversationRoot || path.basename(directory) !== session.id) throw new Error('会话文件目录无效');
+    if (path.dirname(directory) !== conversationRoot || path.basename(directory) !== session.id) throw new Error('会话附件目录无效');
     for (const parent of [attachmentsRoot, conversationRoot, directory]) {
-      const stat = await lstat(parent);
-      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('会话文件目录身份异常');
+      const parentStat = await lstat(parent);
+      if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) throw new Error('会话附件目录身份异常');
     }
     const canonicalDirectory = await realpath(directory);
     const prefix = `${attachmentId.toLowerCase()}.`;
-    const filenames = (await readdir(directory)).filter(name => name.toLowerCase().startsWith(prefix) && /^[0-9a-f-]{36}\.[a-z0-9]{1,11}$/i.test(name));
-    if (filenames.length !== 1) throw new Error('会话文件不存在或不唯一');
+    const filenames = (await readdir(directory)).filter(name => name.toLowerCase() === attachmentId.toLowerCase() || (name.toLowerCase().startsWith(prefix) && /^[0-9a-f-]{36}\.[a-z0-9]{1,11}$/i.test(name)));
+    if (filenames.length !== 1) throw new Error('会话附件文件不存在或不唯一');
     const filename = path.join(directory, filenames[0]);
-    const stat = await lstat(filename);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size !== attachment.size) throw new Error('会话文件身份或大小校验失败');
+    const fileStat = await lstat(filename);
+    if (!fileStat.isFile() || fileStat.isSymbolicLink() || fileStat.nlink !== 1 || fileStat.size !== attachment.size) throw new Error('会话附件身份或大小校验失败');
     const canonicalFile = await realpath(filename);
-    if (!samePath(path.dirname(canonicalFile), canonicalDirectory)) throw new Error('会话文件路径校验失败');
-    return canonicalFile;
+    if (!samePath(path.dirname(canonicalFile), canonicalDirectory)) throw new Error('会话附件路径校验失败');
+    return { attachment, filePath: canonicalFile };
+  }
+
+  async attachmentFilePath(sessionId: string, attachmentId: string): Promise<string> {
+    return (await this.resolveAttachmentFile(sessionId, attachmentId)).filePath;
+  }
+
+  private async stageNamedCopy(bucket: 'open' | 'clipboard', attachment: ConversationAttachment, sourcePath: string): Promise<string> {
+    const safeName = conversationFilename(attachment.name);
+    const stagingRoot = path.join(this.dataRoot, 'tmp', `attachment-${bucket}`);
+    await mkdir(stagingRoot, { recursive: true });
+    void this.pruneStagingRoot(stagingRoot).catch(() => undefined);
+    const folder = path.join(stagingRoot, randomUUID());
+    await mkdir(folder, { recursive: true });
+    const target = path.join(folder, safeName);
+    await copyFile(sourcePath, target);
+    return target;
+  }
+
+  private async pruneStagingRoot(stagingRoot: string): Promise<void> {
+    const entries = await readdir(stagingRoot);
+    const now = Date.now();
+    for (const entry of entries) {
+      const full = path.join(stagingRoot, entry);
+      const info = await stat(full).catch(() => undefined);
+      if (info && now - info.mtimeMs > STAGING_TTL_MS) {
+        await rm(full, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  }
+
+  async prepareOpenFilePath(sessionId: string, attachmentId: string): Promise<{ attachment: ConversationAttachment; filePath: string }> {
+    const { attachment, filePath } = await this.resolveAttachmentFile(sessionId, attachmentId);
+    const safeName = conversationFilename(attachment.name);
+    if (isBlockedWindowsOpenExtension(safeName) || isBlockedWindowsOpenExtension(filePath)) {
+      throw new Error('此类型文件请在资源管理器中定位后处理');
+    }
+    const staged = await this.stageNamedCopy('open', attachment, filePath);
+    return { attachment, filePath: staged };
+  }
+
+  async readAttachmentPreview(sessionId: string, attachmentId: string): Promise<ConversationAttachmentPreview> {
+    const { attachment, filePath } = await this.resolveAttachmentFile(sessionId, attachmentId);
+    const ext = path.extname(conversationFilename(attachment.name)).toLowerCase();
+    if (!TEXT_PREVIEW_EXTENSIONS.has(ext)) {
+      throw new Error('当前附件类型不支持内置文本预览，请使用默认程序打开');
+    }
+    const raw = await readFile(filePath);
+    const truncated = raw.byteLength > MAX_CONVERSATION_PREVIEW_BYTES;
+    const slice = truncated ? raw.subarray(0, MAX_CONVERSATION_PREVIEW_BYTES) : raw;
+    return {
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      size: attachment.size,
+      kind: isMarkdownAttachmentName(attachment.name) ? 'markdown' : 'text',
+      content: slice.toString('utf8'),
+      truncated,
+    };
+  }
+
+  async copyAttachmentToClipboard(sessionId: string, attachmentId: string, mode: 'default' | 'file' | 'text' = 'default'): Promise<{ copied: 'image' | 'file' | 'text'; name: string }> {
+    const { attachment, filePath } = await this.resolveAttachmentFile(sessionId, attachmentId);
+    if (mode === 'text') {
+      if (attachment.size > MAX_CLIPBOARD_TEXT_BYTES) throw new Error('文件内容过大，请使用“复制文件”或“另存为”');
+      const text = await readFile(filePath, 'utf8');
+      await clipboard.writeText(text);
+      return { copied: 'text', name: attachment.name };
+    }
+    if (attachment.kind === 'image' && mode !== 'file') {
+      const bytes = await readFile(filePath);
+      const image = nativeImage.createFromBuffer(bytes);
+      if (!image.isEmpty()) {
+        const png = image.toPNG();
+        await clipboard.write([new ClipboardItem({ 'image/png': new Blob([new Uint8Array(png)], { type: 'image/png' }) })]);
+        return { copied: 'image', name: attachment.name };
+      }
+    }
+    const staged = await this.stageNamedCopy('clipboard', attachment, filePath);
+    await writeFileToOsClipboard(staged);
+    return { copied: 'file', name: attachment.name };
   }
 
   async addAttachments(sessionId: string, sources: ConversationAttachmentSource[]): Promise<ConversationAttachment[]> {

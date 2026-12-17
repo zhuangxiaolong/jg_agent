@@ -66,6 +66,11 @@ export interface ComposerBarProps {
   onDragOver: (event: ReactDragEvent<HTMLFormElement>) => void;
   onDrop: (event: ReactDragEvent<HTMLFormElement>) => void;
   onPickAttachments: () => void;
+  onOpenConversationAttachment: (attachment: ConversationAttachment) => void;
+  onOpenExternalConversationAttachment: (attachment: ConversationAttachment) => void;
+  onCopyConversationAttachment: (attachment: ConversationAttachment, mode?: 'default' | 'file' | 'text') => void;
+  onSaveConversationAttachment: (attachment: ConversationAttachment) => void;
+  onShowConversationAttachmentContextMenu: (attachment: ConversationAttachment, x: number, y: number) => void;
   onBindProject: (projectId: string) => void;
   onBindDeliveryProject: (projectId: string) => void;
   onSelectProvider: (providerId: string) => void;
@@ -88,7 +93,10 @@ export function ComposerBar(props: ComposerBarProps) {
     bindProjectId, bindDeliveryProjectId, projectBindingChanged, baseBranch, setBaseBranch,
     branchOptions, branchLoading, sessionSettingsOpen, setSessionSettingsOpen,
     sessionSettingsRef, sessionSettingsTriggerRef, onSend, onCancel, onInputKey, onPaste,
-    onDragOver, onDrop, onPickAttachments, onBindProject, onBindDeliveryProject,
+    onDragOver, onDrop, onPickAttachments, onOpenConversationAttachment,
+    onOpenExternalConversationAttachment, onCopyConversationAttachment,
+    onSaveConversationAttachment, onShowConversationAttachmentContextMenu,
+    onBindProject, onBindDeliveryProject,
     onSelectProvider, onConfigureSelectedModel, onConfigure, onSwitchRuntime, onOpenSettings,
     onBeginResize, onAdjustResize, onChangeLayout,
   } = props;
@@ -104,7 +112,7 @@ export function ComposerBar(props: ComposerBarProps) {
       <textarea aria-label="输入任务" placeholder={`向 ${assistantName} 描述您的任务…`} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={onInputKey} onPaste={onPaste} rows={3} maxLength={32000} />
       {(jiraDraftImageAttachments.length > 0 || conversationAttachments.length > 0) && <div className="composer-attachments" aria-label="待发送附件">
         {jiraIssue && jiraDraftImageAttachments.map(attachment => <JiraInlineImagePreview key={attachment.id} issueKey={jiraIssue.key} attachment={attachment} sessionId={sessionId} onRemove={() => setPrompt(current => removeJiraWikiImageAttachment(current, jiraIssue, attachment.id))} />)}
-        {conversationAttachments.map(attachment => attachment.kind === 'image' ? <ConversationImagePreview key={attachment.id} sessionId={sessionId} attachment={attachment} onRemove={() => setConversationAttachments(current => current.filter(item => item.id !== attachment.id))} /> : <span className="composer-attachment" key={attachment.id} title={`${attachment.name}（${attachment.size} 字节）`}><Icon name="file" /><span>{attachment.name}</span><button type="button" aria-label={`移除附件 ${attachment.name}`} title="移除附件" onClick={() => setConversationAttachments(current => current.filter(item => item.id !== attachment.id))}><Icon name="close" /></button></span>)}
+        {conversationAttachments.map(attachment => attachment.kind === 'image' ? <ConversationImagePreview key={attachment.id} sessionId={sessionId} attachment={attachment} onRemove={() => setConversationAttachments(current => current.filter(item => item.id !== attachment.id))} onContextMenu={(x, y) => onShowConversationAttachmentContextMenu(attachment, x, y)} onCopy={() => onCopyConversationAttachment(attachment, 'default')} onSaveAs={() => onSaveConversationAttachment(attachment)} onOpenExternal={() => onOpenExternalConversationAttachment(attachment)} /> : <span className="composer-attachment" key={attachment.id} title={`${attachment.name}（${attachment.size} 字节）· 点击查看，右键可复制或另存为`} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); onShowConversationAttachmentContextMenu(attachment, event.clientX, event.clientY); }}><button type="button" className="composer-attachment-open" aria-label={`查看附件 ${attachment.name}`} onClick={() => onOpenConversationAttachment(attachment)}><Icon name="file" /><span>{attachment.name}</span></button><button type="button" aria-label={`移除附件 ${attachment.name}`} title="移除附件" onClick={() => setConversationAttachments(current => current.filter(item => item.id !== attachment.id))}><Icon name="close" /></button></span>)}
       </div>}
       <div className="composer-toolbar">
         <div className="composer-context">

@@ -44,6 +44,10 @@ export interface ConversationPaneProps {
   onShowReplyContextMenu: (event: ReactMouseEvent<HTMLElement>, messageId: string) => void;
   onOpenMessageFile: (filePath: string) => void;
   onShowMessageFileContextMenu: (filePath: string, x: number, y: number) => void;
+  onOpenConversationAttachment: (attachment: ConversationAttachment) => void;
+  onOpenExternalConversationAttachment: (attachment: ConversationAttachment) => void;
+  onCopyConversationAttachment: (attachment: ConversationAttachment, mode?: 'default' | 'file' | 'text') => void;
+  onSaveConversationAttachment: (attachment: ConversationAttachment) => void;
   onShowConversationAttachmentContextMenu: (attachment: ConversationAttachment, x: number, y: number) => void;
   onRespondApproval: (requestId: string, decision: 'allow_once' | 'allow_always' | 'reject_once' | 'full') => void;
 }
@@ -55,6 +59,8 @@ export function ConversationPane(props: ConversationPaneProps) {
     workingExpanded, setWorkingExpanded, latestWorkingInfo, workingDetails, showReturnLatest,
     messagesRef, onScroll, onReturnToLatest, onSelectSuggestion, onCopyMessageMarkdown,
     onShowReplyContextMenu, onOpenMessageFile, onShowMessageFileContextMenu,
+    onOpenConversationAttachment, onOpenExternalConversationAttachment,
+    onCopyConversationAttachment, onSaveConversationAttachment,
     onShowConversationAttachmentContextMenu, onRespondApproval,
   } = props;
 
@@ -89,7 +95,7 @@ export function ConversationPane(props: ConversationPaneProps) {
             {!!row.citations.report.unverifiedParagraphs.length && <p>未验证段落 · {row.citations.report.unverifiedParagraphs.join('、')}</p>}
             {!!row.citations.report.unknownRefs.length && <p>无法核对的引用 · {row.citations.report.unknownRefs.join('、')}</p>}
           </details>}
-          {row.type === 'user' && row.attachments?.length ? <div className="message-images" aria-label="消息附件">{row.attachments.map(attachment => attachment.kind === 'image' ? <ConversationImagePreview key={attachment.id} sessionId={sessionId} attachment={attachment} /> : <ConversationFilePreview key={attachment.id} attachment={attachment} onContextMenu={(x, y) => onShowConversationAttachmentContextMenu(attachment, x, y)} />)}</div> : null}
+          {row.type === 'user' && row.attachments?.length ? <div className="message-images" aria-label="消息附件">{row.attachments.map(attachment => attachment.kind === 'image' ? <ConversationImagePreview key={attachment.id} sessionId={sessionId} attachment={attachment} onContextMenu={(x, y) => onShowConversationAttachmentContextMenu(attachment, x, y)} onCopy={() => onCopyConversationAttachment(attachment, 'default')} onSaveAs={() => onSaveConversationAttachment(attachment)} onOpenExternal={() => onOpenExternalConversationAttachment(attachment)} /> : <ConversationFilePreview key={attachment.id} attachment={attachment} onOpen={() => onOpenConversationAttachment(attachment)} onContextMenu={(x, y) => onShowConversationAttachmentContextMenu(attachment, x, y)} />)}</div> : null}
         </div>
       </article>;
     })}

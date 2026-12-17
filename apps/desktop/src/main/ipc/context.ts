@@ -131,6 +131,10 @@ export interface MainIpcContext {
   saveAgentRunCheckpoint: (ticket: RunTicket, completed: string[], pending: string[], validation: string[], knownRisks: string[]) => void;
   conversationImageDataUrl: (sessionId: string, attachmentId: string, fullSize: boolean) => Promise<string>;
   conversationAttachmentFilePath: (sessionId: string, attachmentId: string) => Promise<string>;
+  resolveConversationAttachmentFile: (sessionId: string, attachmentId: string) => Promise<{ attachment: ConversationAttachment; filePath: string }>;
+  prepareOpenConversationAttachment: (sessionId: string, attachmentId: string) => Promise<{ attachment: ConversationAttachment; filePath: string }>;
+  readConversationAttachmentPreview: (sessionId: string, attachmentId: string) => Promise<{ name: string; mimeType: string; size: number; kind: 'markdown' | 'text'; content: string; truncated: boolean }>;
+  copyConversationAttachment: (sessionId: string, attachmentId: string, mode?: 'default' | 'file' | 'text') => Promise<{ copied: 'image' | 'file' | 'text'; name: string }>;
   addConversationAttachments: (sessionId: string, sources: ConversationAttachmentSource[]) => Promise<ConversationAttachment[]>;
   addConversationAttachmentPaths: (sessionId: string, sources: string[]) => Promise<ConversationAttachment[]>;
   clearPendingConversationAttachments: (sessionId: string) => void;

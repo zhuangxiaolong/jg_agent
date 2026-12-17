@@ -1,6 +1,6 @@
 import { dialog, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, realpath, rmdir } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, realpath, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import type { AgentRunRecord, Session } from '../../../../../packages/domain/src';
@@ -8,7 +8,8 @@ import { requiresRequirementAdmission } from '../../../../../packages/domain/src
 import { isAntigravityRuntime, isRetiredRuntime, resolveModelRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
 import { calculateRequirementAdmission, hashRequirementSnapshot, validateRequirementResolution } from '../../../../../packages/requirements/src';
 import { detectProductSystem } from '../../../../../packages/system-detection/src';
-import { gitFileSchema, idSchema, projectIdSchema, requirementResolutionSchema, sessionAliasSchema, sessionAttachmentsSchema, sessionConversationAttachmentSchema, sessionConversationImageSchema, sessionOptionsSchema } from '../security';
+import { gitFileSchema, idSchema, projectIdSchema, requirementResolutionSchema, sessionAliasSchema, sessionAttachmentsSchema, sessionConversationAttachmentCopySchema, sessionConversationAttachmentSchema, sessionConversationImageSchema, sessionOptionsSchema } from '../security';
+import { conversationFilename } from '../conversation-attachments';
 import { allocateProjectSessionWorkspace, assertCleanSessionWorktree, isManagedWorktreeSession, removeSessionWorktree } from '../session-workspace';
 import type { MainIpcContext } from './context';
 
@@ -26,6 +27,8 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     markAdmissionUnavailable, requirementAdmissionFor, failedRequirementAdmission,
     createSession, sendSessionTurn, recordAgentRun, saveAgentRunCheckpoint,
     conversationImageDataUrl, conversationAttachmentFilePath,
+    resolveConversationAttachmentFile, prepareOpenConversationAttachment,
+    readConversationAttachmentPreview, copyConversationAttachment,
     addConversationAttachments, addConversationAttachmentPaths,
     clearPendingConversationAttachments, removeConversationAttachments,
     removeEmptyConversationWorkspace, emitToRenderer, images,
@@ -117,12 +120,38 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
   });
   handle('session:attachment-open', async (value: unknown) => {
     const input = sessionConversationAttachmentSchema.parse(value);
-    const error = await shell.openPath(await conversationAttachmentFilePath(input.sessionId, input.attachmentId));
+    const { filePath } = await prepareOpenConversationAttachment(input.sessionId, input.attachmentId);
+    const error = await shell.openPath(filePath);
     if (error) throw new Error(`无法打开会话文件：${error}`);
   });
   handle('session:attachment-reveal', async (value: unknown) => {
     const input = sessionConversationAttachmentSchema.parse(value);
     shell.showItemInFolder(await conversationAttachmentFilePath(input.sessionId, input.attachmentId));
+  });
+  handle('session:attachment-preview', async (value: unknown) => {
+    const input = sessionConversationAttachmentSchema.parse(value);
+    return readConversationAttachmentPreview(input.sessionId, input.attachmentId);
+  });
+  handle('session:attachment-copy', async (value: unknown) => {
+    const input = sessionConversationAttachmentCopySchema.parse(value);
+    return copyConversationAttachment(input.sessionId, input.attachmentId, input.mode);
+  });
+  handle('session:attachment-save', async (value: unknown) => {
+    const input = sessionConversationAttachmentSchema.parse(value);
+    const { attachment, filePath } = await resolveConversationAttachmentFile(input.sessionId, input.attachmentId);
+    const defaultName = conversationFilename(attachment.name);
+    const ext = path.extname(defaultName).slice(1).toLowerCase();
+    const filters = ext
+      ? [{ name: `${ext.toUpperCase()} 文件`, extensions: [ext] }, { name: '所有文件', extensions: ['*'] }]
+      : [{ name: '所有文件', extensions: ['*'] }];
+    const saved = await dialog.showSaveDialog(getWindow(), {
+      title: '另存为',
+      defaultPath: defaultName,
+      filters,
+    });
+    if (saved.canceled || !saved.filePath) return { saved: false };
+    await copyFile(filePath, saved.filePath);
+    return { saved: true, path: saved.filePath };
   });
   handle('session:message-file', async (value: unknown) => {
     const input = z.object({

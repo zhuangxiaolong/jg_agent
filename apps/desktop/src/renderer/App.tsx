@@ -7,6 +7,7 @@ import { engineText, sessionDisplayName, toolPlatformText } from './branding';
 import { BrowserPanel } from './BrowserPanel';
 import { ComposerBar } from './components/ComposerBar';
 import { ConversationPane } from './components/ConversationPane';
+import { ConversationAttachmentPreviewModal, isMarkdownAttachmentName, type ConversationAttachmentPreviewState } from './ConversationFilePreview';
 import { RightInspectorDock, type InspectorTab } from './components/RightInspectorDock';
 import { SidebarNav } from './components/SidebarNav';
 import { conversationTypographyStyle } from './conversation-typography';
@@ -62,6 +63,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const [filePreviewPath, setFilePreviewPath] = useState('');
   const [messageFileContextMenu, setMessageFileContextMenu] = useState<MessageFileContextMenu | null>(null);
   const [messageContextMenu, setMessageContextMenu] = useState<MessageContextMenu | null>(null);
+  const [attachmentPreview, setAttachmentPreview] = useState<ConversationAttachmentPreviewState | null>(null);
   const [copiedMessage, setCopiedMessage] = useState<{ id: string }>();
 
   const messagesRef = useRef<HTMLDivElement>(null);
@@ -299,21 +301,65 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     event.preventDefault(); gitDiff.setFileContextMenu(null); setMessageFileContextMenu(null); setMessageContextMenu({ sessionId, messageId, x: event.clientX, y: event.clientY });
   }
   function showConversationAttachmentContextMenu(attachment: ConversationAttachment, x: number, y: number) {
-    gitDiff.setFileContextMenu(null); setMessageFileContextMenu({ kind: 'attachment', sessionId, attachment, x, y });
+    gitDiff.setFileContextMenu(null); setMessageContextMenu(null); setMessageFileContextMenu({ kind: 'attachment', sessionId, attachment, x, y });
   }
-  function actOnMessageFile(action: 'open' | 'reveal') {
+  async function openConversationAttachmentPreview(targetSessionId: string, attachment: ConversationAttachment) {
+    setError('');
+    setAttachmentPreview({ sessionId: targetSessionId, attachment, loading: true, error: '' });
+    try {
+      const data = await api.readConversationAttachmentPreview(targetSessionId, attachment.id);
+      setAttachmentPreview(current => current && current.attachment.id === attachment.id ? { ...current, loading: false, data } : current);
+    } catch (reason) {
+      const text = message(reason);
+      setAttachmentPreview(current => current && current.attachment.id === attachment.id ? { ...current, loading: false, error: text } : current);
+    }
+  }
+  function openConversationAttachment(attachment: ConversationAttachment, targetSessionId = sessionId) {
+    setError('');
+    if (isMarkdownAttachmentName(attachment.name)) {
+      void openConversationAttachmentPreview(targetSessionId, attachment);
+      return;
+    }
+    void api.openConversationAttachment(targetSessionId, attachment.id).catch(reason => setError(message(reason)));
+  }
+  function openExternalConversationAttachment(attachment: ConversationAttachment, targetSessionId = sessionId) {
+    setError('');
+    void api.openConversationAttachment(targetSessionId, attachment.id).catch(reason => setError(message(reason)));
+  }
+  function copyConversationAttachment(attachment: ConversationAttachment, mode: 'default' | 'file' | 'text' = 'default', targetSessionId = sessionId) {
+    setError('');
+    void api.copyConversationAttachment(targetSessionId, attachment.id, mode).then(result => {
+      if (result.copied === 'image') setNotice(`已复制图片「${result.name}」到剪贴板。`);
+      else if (result.copied === 'text') setNotice(`已复制「${result.name}」文本内容到剪贴板。`);
+      else setNotice(`已复制文件「${result.name}」到剪贴板，可直接粘贴到文件夹或聊天窗口。`);
+    }).catch(reason => setError(message(reason)));
+  }
+  function saveConversationAttachment(attachment: ConversationAttachment, targetSessionId = sessionId) {
+    setError('');
+    void api.saveConversationAttachment(targetSessionId, attachment.id).then(result => {
+      if (result.saved) setNotice(`附件已另存为：${result.path || attachment.name}`);
+    }).catch(reason => setError(message(reason)));
+  }
+  function actOnMessageFile(action: 'open' | 'open-external' | 'preview' | 'reveal' | 'copy-default' | 'copy-file' | 'copy-text' | 'save') {
     const menu = messageFileContextMenu;
     setMessageFileContextMenu(null);
     if (!menu) return;
     setError('');
     if (menu.kind === 'attachment') {
-      const operation = action === 'open' ? api.openConversationAttachment : api.revealConversationAttachment;
-      void operation(menu.sessionId, menu.attachment.id).catch(reason => setError(message(reason)));
+      if (action === 'preview') { void openConversationAttachmentPreview(menu.sessionId, menu.attachment); return; }
+      if (action === 'open') { openConversationAttachment(menu.attachment, menu.sessionId); return; }
+      if (action === 'open-external') { openExternalConversationAttachment(menu.attachment, menu.sessionId); return; }
+      if (action === 'copy-default') { copyConversationAttachment(menu.attachment, 'default', menu.sessionId); return; }
+      if (action === 'copy-file') { copyConversationAttachment(menu.attachment, 'file', menu.sessionId); return; }
+      if (action === 'copy-text') { copyConversationAttachment(menu.attachment, 'text', menu.sessionId); return; }
+      if (action === 'save') { saveConversationAttachment(menu.attachment, menu.sessionId); return; }
+      void api.revealConversationAttachment(menu.sessionId, menu.attachment.id).catch(reason => setError(message(reason)));
       return;
     }
+    const pathAction = action === 'reveal' ? 'reveal' : 'open';
     const relative = messageProjectPath(menu.path);
-    const operation = action === 'open' ? api.openProjectFile : api.revealProjectFile;
-    void (relative ? operation(sessionId, relative) : api.openMessageFile(sessionId, menu.path, action)).catch(reason => setError(message(reason)));
+    const operation = pathAction === 'open' ? api.openProjectFile : api.revealProjectFile;
+    void (relative ? operation(sessionId, relative) : api.openMessageFile(sessionId, menu.path, pathAction)).catch(reason => setError(message(reason)));
   }
 
   const layoutStyle = {
@@ -344,15 +390,42 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
         <main id="agent-conversation" className="conversation" tabIndex={-1} aria-label="Agent 会话" style={conversationStyle}>
           {showUsage && api.usage ? <UsageDashboardPage api={api.usage} onOpenSession={targetId => { const target = data?.sessions.find(item => item.id === targetId); if (!target) return; setUsageOpen(false); boot.readSession(target.id); setProjectId(mode === 'delivery' ? target.deliveryProjectId || '' : target.projectId || ''); setSessionId(target.id); }} /> : showSchedules && data ? <DeliverySchedulesPage api={api} projects={data.deliveryProjects ?? []} settings={data.settings} defaultRuntime={runtimeForSelectedModel((data.settings.sessionModelDefaults && actions.defaultProvider?.id === data.settings.sessionModelDefaults.providerId ? actions.defaultProvider.models.find(m => m.id === data.settings.sessionModelDefaults?.model && m.enabled)?.id : undefined) ?? actions.defaultProvider?.models.find(m => m.enabled)?.id ?? '') ?? data.sessions[0]?.runtimeKind ?? 'claude_agent_sdk'} onOpenSession={openScheduledSession} /> : session ? <>
             {mode === 'development' && requiresRequirementAdmission(session.jiraIssue) && <RequirementAdmissionPanel admission={session.requirementAdmission} historyHint={session.imported ? '导入会话无准入快照；不会补造历史结论' : '历史任务/尚未执行需求检查'} onRefresh={() => actions.refreshRequirementAdmission()} refreshing={actions.requirementBusy} disabled={running || !!busy || actions.requirementBusy} resolveAvailable={session.requirementAdmission?.status !== 'stale' && session.requirementAdmission?.status !== 'error'} onResolve={(itemId, action, valueText, reason) => actions.resolveRequirementItem(itemId, action, valueText, reason)} />}
-            <ConversationPane api={api} session={session} sessionId={sessionId} project={project} assistantName={assistantName} userProfile={userProfile} sessionRuntimeKind={sessionRuntimeKind} rows={rows} runtimeApprovals={stream.runtimeApprovals} approvalBusy={actions.approvalBusy} approvalSubmitted={actions.approvalSubmitted} copiedMessage={copiedMessage} running={running} workingExpanded={stream.workingExpanded} setWorkingExpanded={stream.setWorkingExpanded} latestWorkingInfo={stream.latestWorkingInfo} workingDetails={stream.workingDetails} showReturnLatest={showReturnLatest} messagesRef={messagesRef} onScroll={handleMessagesScroll} onReturnToLatest={returnToLatest} onSelectSuggestion={actions.setPrompt} onCopyMessageMarkdown={(text, id) => void copyMessageMarkdown(text, id)} onShowReplyContextMenu={showReplyContextMenu} onOpenMessageFile={openMessageFile} onShowMessageFileContextMenu={showMessageFileContextMenu} onShowConversationAttachmentContextMenu={showConversationAttachmentContextMenu} onRespondApproval={(reqId, decision) => void actions.respondApproval(reqId, decision)} />
-            <ComposerBar mode={mode} data={data} session={session} sessionId={sessionId} assistantName={assistantName} layout={layout} running={running} busy={busy} showSettings={showSettings} prompt={actions.prompt} setPrompt={actions.setPrompt} conversationAttachments={actions.conversationAttachments} setConversationAttachments={actions.setConversationAttachments} jiraDraftImageAttachments={jiraDraftImageAttachments} latestTurnExpert={stream.latestTurnExpert} sessionRuntimeKind={sessionRuntimeKind} runtimeRetired={runtimeRetired} sessionRuntimeHealth={sessionRuntimeHealth} configuredProvider={actions.configuredProvider} configuredBackend={configuredBackend} providerChoices={actions.providerChoices} selectedProvider={actions.selectedProvider} draftProvider={actions.draftProvider} draftModel={actions.draftModel} draftSystem={actions.draftSystem} draftReasoning={actions.draftReasoning} setDraftModel={actions.setDraftModel} setDraftSystem={actions.setDraftSystem} setDraftReasoning={actions.setDraftReasoning} bindProjectId={actions.bindProjectId} bindDeliveryProjectId={actions.bindDeliveryProjectId} projectBindingChanged={actions.projectBindingChanged} baseBranch={actions.baseBranch} setBaseBranch={actions.setBaseBranch} branchOptions={actions.branchOptions} branchLoading={actions.branchLoading} sessionSettingsOpen={sessionSettingsOpen} setSessionSettingsOpen={setSessionSettingsOpen} sessionSettingsRef={sessionSettingsRef} sessionSettingsTriggerRef={sessionSettingsTriggerRef} onSend={actions.send} onCancel={() => void actions.cancel()} onInputKey={(event: ReactKeyboardEvent<HTMLTextAreaElement>) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void actions.send(); } }} onPaste={actions.handleComposerPaste} onDragOver={actions.handleComposerDragOver} onDrop={actions.handleComposerDrop} onPickAttachments={() => void actions.pickConversationAttachments()} onBindProject={id => void actions.bindCurrentSession(id)} onBindDeliveryProject={id => void actions.bindCurrentDeliveryProject(id)} onSelectProvider={actions.selectSessionProvider} onConfigureSelectedModel={actions.configureSelectedModel} onConfigure={(patch, text) => void actions.configure(patch, text)} onSwitchRuntime={kind => void actions.switchSessionRuntime(kind)} onOpenSettings={openSettings} onBeginResize={beginResize} onAdjustResize={adjustResize} onChangeLayout={changeLayout} />
+            <ConversationPane api={api} session={session} sessionId={sessionId} project={project} assistantName={assistantName} userProfile={userProfile} sessionRuntimeKind={sessionRuntimeKind} rows={rows} runtimeApprovals={stream.runtimeApprovals} approvalBusy={actions.approvalBusy} approvalSubmitted={actions.approvalSubmitted} copiedMessage={copiedMessage} running={running} workingExpanded={stream.workingExpanded} setWorkingExpanded={stream.setWorkingExpanded} latestWorkingInfo={stream.latestWorkingInfo} workingDetails={stream.workingDetails} showReturnLatest={showReturnLatest} messagesRef={messagesRef} onScroll={handleMessagesScroll} onReturnToLatest={returnToLatest} onSelectSuggestion={actions.setPrompt} onCopyMessageMarkdown={(text, id) => void copyMessageMarkdown(text, id)} onShowReplyContextMenu={showReplyContextMenu} onOpenMessageFile={openMessageFile} onShowMessageFileContextMenu={showMessageFileContextMenu} onOpenConversationAttachment={openConversationAttachment} onOpenExternalConversationAttachment={openExternalConversationAttachment} onCopyConversationAttachment={copyConversationAttachment} onSaveConversationAttachment={saveConversationAttachment} onShowConversationAttachmentContextMenu={showConversationAttachmentContextMenu} onRespondApproval={(reqId, decision) => void actions.respondApproval(reqId, decision)} />
+            <ComposerBar mode={mode} data={data} session={session} sessionId={sessionId} assistantName={assistantName} layout={layout} running={running} busy={busy} showSettings={showSettings} prompt={actions.prompt} setPrompt={actions.setPrompt} conversationAttachments={actions.conversationAttachments} setConversationAttachments={actions.setConversationAttachments} jiraDraftImageAttachments={jiraDraftImageAttachments} latestTurnExpert={stream.latestTurnExpert} sessionRuntimeKind={sessionRuntimeKind} runtimeRetired={runtimeRetired} sessionRuntimeHealth={sessionRuntimeHealth} configuredProvider={actions.configuredProvider} configuredBackend={configuredBackend} providerChoices={actions.providerChoices} selectedProvider={actions.selectedProvider} draftProvider={actions.draftProvider} draftModel={actions.draftModel} draftSystem={actions.draftSystem} draftReasoning={actions.draftReasoning} setDraftModel={actions.setDraftModel} setDraftSystem={actions.setDraftSystem} setDraftReasoning={actions.setDraftReasoning} bindProjectId={actions.bindProjectId} bindDeliveryProjectId={actions.bindDeliveryProjectId} projectBindingChanged={actions.projectBindingChanged} baseBranch={actions.baseBranch} setBaseBranch={actions.setBaseBranch} branchOptions={actions.branchOptions} branchLoading={actions.branchLoading} sessionSettingsOpen={sessionSettingsOpen} setSessionSettingsOpen={setSessionSettingsOpen} sessionSettingsRef={sessionSettingsRef} sessionSettingsTriggerRef={sessionSettingsTriggerRef} onSend={actions.send} onCancel={() => void actions.cancel()} onInputKey={(event: ReactKeyboardEvent<HTMLTextAreaElement>) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void actions.send(); } }} onPaste={actions.handleComposerPaste} onDragOver={actions.handleComposerDragOver} onDrop={actions.handleComposerDrop} onPickAttachments={() => void actions.pickConversationAttachments()} onOpenConversationAttachment={openConversationAttachment} onOpenExternalConversationAttachment={openExternalConversationAttachment} onCopyConversationAttachment={copyConversationAttachment} onSaveConversationAttachment={saveConversationAttachment} onShowConversationAttachmentContextMenu={showConversationAttachmentContextMenu} onBindProject={id => void actions.bindCurrentSession(id)} onBindDeliveryProject={id => void actions.bindCurrentDeliveryProject(id)} onSelectProvider={actions.selectSessionProvider} onConfigureSelectedModel={actions.configureSelectedModel} onConfigure={(patch, text) => void actions.configure(patch, text)} onSwitchRuntime={kind => void actions.switchSessionRuntime(kind)} onOpenSettings={openSettings} onBeginResize={beginResize} onAdjustResize={adjustResize} onChangeLayout={changeLayout} />
           </> : data ? mode === 'delivery'
             ? <DeliveryTaskWorkbench api={api} projects={data.deliveryProjects ?? []} sessions={data.sessions} statuses={stream.statuses} onOpenSession={item => { boot.readSession(item.id); setProjectId(item.deliveryProjectId ?? ''); setSessionId(item.id); }} onCreateSession={targetProjectId => actions.openCreateSession(targetProjectId || projectId)} onCreateProject={() => { setDeliveryProjectName(''); setDeliveryProjectDialogOpen(true); }} />
             : <TaskWorkbench api={api} projects={data.projects} sessions={data.sessions} statuses={stream.statuses} onOpenSession={item => { boot.readSession(item.id); setProjectId(item.projectId ?? ''); setSessionId(item.id); }} onCreateSession={targetProjectId => actions.openCreateSession(targetProjectId || projectId)} onAddProject={() => { void addProject(); }} onOpenJira={() => { setInspector('jira'); if (!layoutRef.current.rightVisible) changeLayout({ rightVisible: true }); }} onOpenIteration={() => { setInspector('iteration'); if (!layoutRef.current.rightVisible) changeLayout({ rightVisible: true }); }} onOpenExperts={() => openSettings('experts')} onOpenKnowledge={() => openSettings('knowledge')} /> : <div className="welcome-screen"><span>正在载入本地项目与会话…</span></div>}
         </main>
 
         {messageContextMenu && contextMessage && <div className="file-context-menu" role="menu" aria-label="会话回复操作" style={{ left: Math.min(messageContextMenu.x, Math.max(8, window.innerWidth - 230)), top: Math.min(messageContextMenu.y, Math.max(8, window.innerHeight - 80)) }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}><button type="button" role="menuitem" autoFocus onClick={() => { setMessageContextMenu(null); void copyMessageMarkdown(contextMessage.text, contextMessage.id); }}><Icon name="copy" />复制 Markdown</button></div>}
-        {messageFileContextMenu && <div className="file-context-menu message-file-context-menu" role="menu" aria-label={`会话文件操作：${messageFileContextMenu.kind === 'path' ? messageFileContextMenu.path : messageFileContextMenu.attachment.name}`} style={{ left: Math.min(messageFileContextMenu.x, Math.max(8, window.innerWidth - 230)), top: Math.min(messageFileContextMenu.y, Math.max(8, window.innerHeight - 120)) }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}><div className="file-context-heading">{messageFileContextMenu.kind === 'path' ? messageFileContextMenu.path : messageFileContextMenu.attachment.name}</div><button type="button" role="menuitem" onClick={() => actOnMessageFile('open')}><Icon name="file" />打开文件</button><button type="button" role="menuitem" onClick={() => actOnMessageFile('reveal')}><Icon name="folder" />在资源管理器打开</button></div>}
+        {messageFileContextMenu && <div className="file-context-menu message-file-context-menu" role="menu" aria-label={`会话文件操作：${messageFileContextMenu.kind === 'path' ? messageFileContextMenu.path : messageFileContextMenu.attachment.name}`} style={{ left: Math.min(messageFileContextMenu.x, Math.max(8, window.innerWidth - 230)), top: Math.min(messageFileContextMenu.y, Math.max(8, window.innerHeight - (messageFileContextMenu.kind === 'attachment' ? 240 : 120))) }} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}>
+          <div className="file-context-heading">{messageFileContextMenu.kind === 'path' ? messageFileContextMenu.path : messageFileContextMenu.attachment.name}</div>
+          {messageFileContextMenu.kind === 'attachment' ? (
+            messageFileContextMenu.attachment.kind === 'image' ? <>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('copy-default')}><Icon name="copy" />复制图片</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('copy-file')}><Icon name="copy" />复制文件</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('save')}><Icon name="download" />另存为…</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('open-external')}><Icon name="file" />用默认程序打开</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('reveal')}><Icon name="folder" />在资源管理器打开</button>
+            </> : isMarkdownAttachmentName(messageFileContextMenu.attachment.name) ? <>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('preview')}><Icon name="eye" />预览 Markdown</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('open-external')}><Icon name="file" />用默认程序打开</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('copy-file')}><Icon name="copy" />复制文件</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('copy-text')}><Icon name="copy" />复制文本内容</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('save')}><Icon name="download" />另存为…</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('reveal')}><Icon name="folder" />在资源管理器打开</button>
+            </> : <>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('open-external')}><Icon name="file" />打开文件</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('copy-file')}><Icon name="copy" />复制文件</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('save')}><Icon name="download" />另存为…</button>
+              <button type="button" role="menuitem" onClick={() => actOnMessageFile('reveal')}><Icon name="folder" />在资源管理器打开</button>
+            </>
+          ) : <>
+            <button type="button" role="menuitem" onClick={() => actOnMessageFile('open')}><Icon name="file" />打开文件</button>
+            <button type="button" role="menuitem" onClick={() => actOnMessageFile('reveal')}><Icon name="folder" />在资源管理器打开</button>
+          </>}
+        </div>}
+        {attachmentPreview && <ConversationAttachmentPreviewModal preview={attachmentPreview} onClose={() => setAttachmentPreview(null)} onCopyText={() => copyConversationAttachment(attachmentPreview.attachment, 'text', attachmentPreview.sessionId)} onCopyFile={() => copyConversationAttachment(attachmentPreview.attachment, 'file', attachmentPreview.sessionId)} onSaveAs={() => saveConversationAttachment(attachmentPreview.attachment, attachmentPreview.sessionId)} onOpenExternal={() => openExternalConversationAttachment(attachmentPreview.attachment, attachmentPreview.sessionId)} onOpenMessageFile={openMessageFile} onShowMessageFileContextMenu={showMessageFileContextMenu} />}
         {browserOpen && browserState && <BrowserPanel key={sessionId} api={api} state={browserState} suspended={showSettings || sessionSettingsOpen || !!gitDiff.fileContextMenu || !!messageFileContextMenu || !!contextMessage} onClose={() => { void closeBrowser(); }} onError={reason => setError(message(reason))} />}
         <RightInspectorDock api={api} mode={mode} data={data} layout={layout} browserOpen={browserOpen} showSettings={showSettings} currentInspector={currentInspector} setInspector={setInspector} hasAgentTasks={hasAgentTasks} project={project} sessionProject={sessionProject} session={session} sessionId={sessionId} sessionRuntimeKind={sessionRuntimeKind} configuredProvider={actions.configuredProvider} configuredBackend={configuredBackend} jiraAssociationId={jiraAssociationId} setJiraLocalProjectId={setJiraLocalProjectId} onCreateJiraSession={actions.sessionFromJira} busy={busy} running={running} projectBindingChanged={actions.projectBindingChanged} agentTasks={agentTasks} diffs={gitDiff.diffs} activeDiff={gitDiff.activeDiff} diffBusy={gitDiff.diffBusy} diffError={gitDiff.diffError} diffExpanded={gitDiff.diffExpanded} setDiffExpanded={gitDiff.setDiffExpanded} setSelectedFile={gitDiff.setSelectedFile} gitDiffHeight={gitDiff.gitDiffHeight} setGitDiffHeight={gitDiff.setGitDiffHeight} fileContextMenu={gitDiff.fileContextMenu} setFileContextMenu={gitDiff.setFileContextMenu} fileAction={gitDiff.fileAction} filePreviewPath={filePreviewPath} onRefresh={refresh} onRefreshDiff={gitDiff.refreshDiff} onRunFileAction={gitDiff.runFileAction} onExecuteGovernanceStep={actions.executeGovernanceStep} onResumeGovernedTask={actions.resumeGovernedTask} onOpenSettings={openSettings} onBeginResize={beginResize} onAdjustResize={adjustResize} onChangeLayout={changeLayout} setError={setError} setNotice={setNotice} />
       </div>
