@@ -1,12 +1,13 @@
-import type { ClipboardEvent as ReactClipboardEvent, DragEvent as ReactDragEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, SetStateAction } from 'react';
-import type { AgentDelegationMode, AgentEvent, Bootstrap, ConversationAttachment, JiraAttachment, LayoutPreferences, ProductSystem, ReasoningEffort, RuntimeHealth, RuntimeKind, Session, WorkMode } from '../../../../../packages/domain/src';
+import { useMemo, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react';
+import type { AgentDelegationMode, AgentEvent, Bootstrap, ConversationAttachment, LayoutPreferences, ProductSystem, ReasoningEffort, RuntimeHealth, RuntimeKind, Session, WorkMode } from '../../../../../packages/domain/src';
 import { getRuntimeCapabilities } from '../../../../../packages/domain/src/runtime-capabilities';
 import { isAntigravityRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
 import { ConversationImagePreview } from '../ConversationImagePreview';
 import { ExpertSession } from '../ExpertSession';
-import { JiraInlineImagePreview, removeJiraWikiImageAttachment } from '../MarkdownContent';
+import { JiraInlineImagePreview, jiraWikiImageAttachments, removeJiraWikiImageAttachment } from '../MarkdownContent';
 import type { SettingsTab } from '../SettingsPanel';
 import type { ResizeKind } from '../state/use-panel-layout';
+import type { SessionDraftStore } from '../state/session-draft-store';
 import { Icon } from '../ui';
 import { reasoningLabel } from '../utils/session-format';
 
@@ -28,11 +29,9 @@ export interface ComposerBarProps {
   running: boolean;
   busy: string;
   showSettings: boolean;
-  prompt: string;
+  draftStore: SessionDraftStore;
   setPrompt: (value: SetStateAction<string>) => void;
-  conversationAttachments: ConversationAttachment[];
   setConversationAttachments: (value: SetStateAction<ConversationAttachment[]>) => void;
-  jiraDraftImageAttachments: JiraAttachment[];
   latestTurnExpert?: AgentEvent['expert'];
   sessionRuntimeKind: RuntimeKind;
   runtimeRetired: boolean;
@@ -86,7 +85,7 @@ export interface ComposerBarProps {
 export function ComposerBar(props: ComposerBarProps) {
   const {
     mode, data, session, sessionId, assistantName, layout, running, busy, showSettings,
-    prompt, setPrompt, conversationAttachments, setConversationAttachments, jiraDraftImageAttachments,
+    draftStore, setPrompt, setConversationAttachments,
     latestTurnExpert, sessionRuntimeKind, runtimeRetired, sessionRuntimeHealth,
     configuredProvider, configuredBackend, providerChoices, selectedProvider,
     draftProvider, draftModel, draftSystem, draftReasoning, setDraftModel, setDraftSystem, setDraftReasoning,
@@ -100,7 +99,15 @@ export function ComposerBar(props: ComposerBarProps) {
     onSelectProvider, onConfigureSelectedModel, onConfigure, onSwitchRuntime, onOpenSettings,
     onBeginResize, onAdjustResize, onChangeLayout,
   } = props;
+  const draft = useSyncExternalStore(
+    draftStore.subscribe,
+    () => draftStore.getDraft(sessionId),
+    () => draftStore.getDraft(sessionId),
+  );
+  const prompt = draft.prompt;
+  const conversationAttachments = draft.attachments;
   const jiraIssue = session.jiraIssue;
+  const jiraDraftImageAttachments = useMemo(() => jiraIssue ? jiraWikiImageAttachments(prompt, jiraIssue) : [], [jiraIssue, prompt]);
   const runtimeCapabilities = getRuntimeCapabilities(sessionRuntimeKind);
 
   return <div className="composer-container">

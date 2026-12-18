@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import type { AgentEvent, Session } from '../../../../packages/domain/src';
 import { formatLocalDateTime } from './message-timing';
 import { ExpertAvatar } from './ExpertAvatar';
@@ -7,7 +7,7 @@ import type { ExpertProfile, ExpertRun, ExpertSelection } from '../../../../pack
 import { defaultExpertProfile } from '../../../../packages/domain/src/expert';
 import './expert-session.css';
 
-export function ExpertSession({ session, running, latestExpert, settingsOpen, open }: {session:Session; running:boolean; latestExpert?:AgentEvent['expert']; settingsOpen:boolean; open:()=>void}) {
+export const ExpertSession = memo(function ExpertSession({ session, running, latestExpert, settingsOpen, open }: {session:Session; running:boolean; latestExpert?:AgentEvent['expert']; settingsOpen:boolean; open:()=>void}) {
   const api = window.jinggong.experts;
   const panelId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
@@ -72,4 +72,4 @@ export function ExpertSession({ session, running, latestExpert, settingsOpen, op
       </section>}
     </div>
   </div>;
-}
+});

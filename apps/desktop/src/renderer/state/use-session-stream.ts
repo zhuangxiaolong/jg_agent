@@ -98,9 +98,11 @@ export function useSessionStream(options: {
   const onSessionResetRef = useRef(onSessionReset);
   onSessionResetRef.current = onSessionReset;
 
-  for (const item of data?.sessions ?? []) runtimeKindsRef.current.set(item.id, item.runtimeKind ?? 'codex');
+  useEffect(() => {
+    for (const item of data?.sessions ?? []) runtimeKindsRef.current.set(item.id, item.runtimeKind ?? 'codex');
+    sessionNames.current = new Map(data?.sessions.map(item => [item.id, sessionDisplayName(item)]) ?? []);
+  }, [data?.sessions]);
   completionSoundRef.current = data?.settings?.preferences.completionSound ?? 'chime';
-  sessionNames.current = new Map(data?.sessions.map(item => [item.id, sessionDisplayName(item)]) ?? []);
   sendingSessionIdsRef.current = sendingSessions;
 
   useEffect(() => {
@@ -145,9 +147,14 @@ export function useSessionStream(options: {
 
     let pendingEvents: AgentEvent[] = [];
     let frame: number | undefined;
+    let flushTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastFlushAt = 0;
+    const STREAM_FLUSH_INTERVAL_MS = 50;
     const flushEvents = () => {
       frame = undefined;
+      if (flushTimer !== undefined) { clearTimeout(flushTimer); flushTimer = undefined; }
       if (!alive || pendingEvents.length === 0) return;
+      lastFlushAt = performance.now();
       const batch = pendingEvents;
       pendingEvents = [];
       const visibleSessions = batch.filter(event => (event.type === 'delta' || event.type === 'message') && event.text.trim()).map(event => event.sessionId);
@@ -260,7 +267,20 @@ export function useSessionStream(options: {
         }
       }
       if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) flushEvents();
-      else if (frame === undefined) frame = window.requestAnimationFrame(flushEvents);
+      else if (event.type !== 'delta') {
+        if (flushTimer !== undefined) { clearTimeout(flushTimer); flushTimer = undefined; }
+        if (frame === undefined) frame = window.requestAnimationFrame(flushEvents);
+      } else if (frame === undefined && flushTimer === undefined) {
+        const elapsed = performance.now() - lastFlushAt;
+        if (elapsed >= STREAM_FLUSH_INTERVAL_MS) {
+          frame = window.requestAnimationFrame(flushEvents);
+        } else {
+          flushTimer = setTimeout(() => {
+            flushTimer = undefined;
+            if (alive && frame === undefined) frame = window.requestAnimationFrame(flushEvents);
+          }, STREAM_FLUSH_INTERVAL_MS - elapsed);
+        }
+      }
     });
 
     const offTitle = api.onSessionTitleChanged(updated => {
@@ -292,6 +312,7 @@ export function useSessionStream(options: {
       alive = false;
       pendingEvents = [];
       if (frame !== undefined) window.cancelAnimationFrame(frame);
+      if (flushTimer !== undefined) clearTimeout(flushTimer);
       off(); offTitle(); offScheduledSession?.(); offReadAccess?.(); offRuntime?.(); offUpdate();
     };
   }, [api, mode]);

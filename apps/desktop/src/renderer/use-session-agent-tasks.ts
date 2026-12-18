@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentTask, AgentTaskEvent, DesktopApi } from '../../../../packages/domain/src';
 import { agentTasksForSession } from './agent-task-state';
 
@@ -48,9 +48,9 @@ export function useSessionAgentTasks(api: DesktopApi, sessionId: string, onError
     };
   }, [api, sessionId, refreshTasks]);
 
-  return {
+  return useMemo(() => ({
     tasks: state.sessionId === sessionId ? agentTasksForSession(state.tasks, sessionId) : [],
     events: state.sessionId === sessionId ? state.events : [],
     refreshTasks,
-  };
+  }), [state.sessionId, state.tasks, state.events, sessionId, refreshTasks]);
 }

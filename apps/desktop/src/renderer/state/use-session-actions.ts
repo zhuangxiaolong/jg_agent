@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type SetStateAction } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type SetStateAction } from 'react';
 import type { AgentDelegationMode, AgentEvent, Bootstrap, BrowserPanelState, ConversationAttachment, DesktopApi, FileDiff, LayoutPreferences, ProductSystem, ReasoningEffort, RequirementResolutionAction, RuntimeKind, Session, SessionStatus, WorkMode } from '../../../../../packages/domain/src';
 import { requiresRequirementAdmission } from '../../../../../packages/domain/src/jira-requirements';
 import { isAntigravityRuntime, isRetiredRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
@@ -8,8 +8,9 @@ import { isSessionRunActive } from '../session-run-state';
 import { runtimeForSelectedModel, sessionProviderChoices } from '../session-runtime-selection';
 import { activeRuntime, message, runtimeLabel } from '../utils/session-format';
 import { mergeRendererEvents } from '../utils/timeline';
+import { SessionDraftStore, type SessionDraft } from './session-draft-store';
 
-export interface SessionDraft { prompt: string; attachments: ConversationAttachment[] }
+export type { SessionDraft };
 
 export function useSessionActions(options: {
   api: DesktopApi;
@@ -71,7 +72,9 @@ export function useSessionActions(options: {
     setDiffs, setSelectedFile, setDiffExpanded, setDiffError, refreshDiff,
   } = options;
 
-  const [sessionDrafts, setSessionDrafts] = useState<Record<string, SessionDraft>>({});
+  const draftStoreRef = useRef<SessionDraftStore | null>(null);
+  if (!draftStoreRef.current) draftStoreRef.current = new SessionDraftStore();
+  const draftStore = draftStoreRef.current;
   const [approvalBusy, setApprovalBusy] = useState<ReadonlySet<string>>(new Set());
   const [approvalSubmitted, setApprovalSubmitted] = useState<ReadonlySet<string>>(new Set());
   const [requirementBusy, setRequirementBusy] = useState(false);
@@ -84,28 +87,17 @@ export function useSessionActions(options: {
   const [baseBranch, setBaseBranch] = useState('');
   const [branchOptions, setBranchOptions] = useState<string[]>([]);
   const [branchLoading, setBranchLoading] = useState(false);
-  const sessionDraftsRef = useRef<Record<string, SessionDraft>>({});
   const currentSessionIdRef = useRef('');
   const emptySessionCleanup = useRef(new Set<string>());
 
-  sessionDraftsRef.current = sessionDrafts;
   currentSessionIdRef.current = sessionId;
 
-  const prompt = sessionDrafts[sessionId]?.prompt || '';
-  const conversationAttachments = sessionDrafts[sessionId]?.attachments || [];
-
-  function setPrompt(value: SetStateAction<string>) {
-    setSessionDrafts(current => {
-      const draft = current[sessionId] ?? { prompt: '', attachments: [] };
-      return { ...current, [sessionId]: { ...draft, prompt: typeof value === 'function' ? value(draft.prompt) : value } };
-    });
-  }
-  function setConversationAttachments(value: SetStateAction<ConversationAttachment[]>) {
-    setSessionDrafts(current => {
-      const draft = current[sessionId] ?? { prompt: '', attachments: [] };
-      return { ...current, [sessionId]: { ...draft, attachments: typeof value === 'function' ? value(draft.attachments) : value } };
-    });
-  }
+  const setPrompt = useCallback((value: SetStateAction<string>) => {
+    draftStore.setPrompt(currentSessionIdRef.current, value);
+  }, [draftStore]);
+  const setConversationAttachments = useCallback((value: SetStateAction<ConversationAttachment[]>) => {
+    draftStore.setAttachments(currentSessionIdRef.current, value);
+  }, [draftStore]);
 
   const providerChoices = useMemo(() => sessionProviderChoices(data?.settings), [data?.settings]);
   const savedModelDefaults = data?.settings.sessionModelDefaults;
@@ -159,22 +151,23 @@ export function useSessionActions(options: {
     if (!id || emptySessionCleanup.current.has(id)) return;
     const target = data?.sessions.find(item => item.id === id);
     if (!target) return;
-    const draft = sessionDraftsRef.current[id];
-    if (draft?.prompt.trim() || draft?.attachments.length) return;
+    const draft = draftStore.getDraft(id);
+    if (draft.prompt.trim() || draft.attachments.length) return;
     if (isSessionRunActive(id, runningSessions.current, sendingSessionIdsRef.current) || pendingSendCounts.current.has(id)) return;
     if (!allowSelected && currentSessionIdRef.current === id) return;
     emptySessionCleanup.current.add(id);
     try {
       const savedEvents = await api.getEvents(id);
       if (savedEvents.some(event => ['user', 'message', 'delta', 'tool', 'error', 'approval'].includes(event.type))) return;
-      if (sessionDraftsRef.current[id]?.prompt.trim() || sessionDraftsRef.current[id]?.attachments.length) return;
+      const latestDraft = draftStore.getDraft(id);
+      if (latestDraft.prompt.trim() || latestDraft.attachments.length) return;
       if (isSessionRunActive(id, runningSessions.current, sendingSessionIdsRef.current) || pendingSendCounts.current.has(id)) return;
       if (!allowSelected && currentSessionIdRef.current === id) return;
       await api.deleteSession(id);
       const targetMode: WorkMode = target.workMode === 'delivery' ? 'delivery' : 'development';
       setData(current => current?.mode === targetMode ? { ...current, sessions: current.sessions.filter(item => item.id !== id) } : current);
       setEvents(current => { const next = { ...current }; delete next[id]; return next; });
-      setSessionDrafts(current => { const next = { ...current }; delete next[id]; return next; });
+      draftStore.deleteDraft(id);
       clearUnreadSession(id, targetMode);
       setStatuses(current => { const next = { ...current }; delete next[id]; return next; });
       setBrowserStates(current => { const next = { ...current }; delete next[id]; return next; });
@@ -458,7 +451,7 @@ export function useSessionActions(options: {
       if (!isCurrentMode('development')) return created;
       setProjectId(created.projectId || ''); setSessionId(created.id);
       if (created.jiraIssue) {
-        setSessionDrafts(current => ({ ...current, [created.id]: { prompt: jiraTaskPrompt(created.jiraIssue!), attachments: [] } }));
+        draftStore.setDraft(created.id, { prompt: jiraTaskPrompt(created.jiraIssue!), attachments: [] });
         const unavailable = created.jiraIssue.attachments.filter(item => item.imageWarning).length;
         const status = created.requirementAdmission?.status;
         const admissionNotice = requiresRequirementAdmission(created.jiraIssue) ? `需求准入提示：${status === 'ready' ? '检查完成' : status === 'blocked' ? '存在待确认项' : status === 'error' ? '检查失败' : status === 'stale' ? '需求已变化' : '尚待检查'}，仅供实施参考，不阻断开发。` : '';
@@ -471,7 +464,11 @@ export function useSessionActions(options: {
 
   async function send(event?: FormEvent) {
     event?.preventDefault();
-    if ((!prompt.trim() && !conversationAttachments.length) || !session || busy) return;
+    if (!session || busy) return;
+    const currentDraft = draftStore.getDraft(session.id);
+    const prompt = currentDraft.prompt;
+    const conversationAttachments = currentDraft.attachments;
+    if (!prompt.trim() && !conversationAttachments.length) return;
     if (runtimeRetired) { setError('该运行时已停用，请先切换为 Claude Runtime。'); return; }
     if (!configuredProvider?.hasKey) { setSessionSettingsOpen(true); setError('请先在当前会话设置中选择已配置密钥的中转站，或管理中转站凭据。'); return; }
     if (projectBindingChanged) { setError('请先应用本地项目选择，再发送任务。'); return; }
@@ -484,7 +481,7 @@ export function useSessionActions(options: {
     setWorkingExpanded(false); setError(''); setNotice('');
     setSendingSessions(current => new Set(current).add(id));
     setStatuses(current => ({ ...current, [id]: 'running' }));
-    setSessionDrafts(current => ({ ...current, [id]: { prompt: '', attachments: [] } }));
+    draftStore.setDraft(id, { prompt: '', attachments: [] });
     try {
       const result = await api.sendTurn(id, text, attachmentIds);
       if (selectedSessionRef.current === id && result?.queued) setNotice('补充任务已排队，将在当前任务结束后依次执行。');
@@ -500,10 +497,10 @@ export function useSessionActions(options: {
       if (!wasRunning) clearSessionRunning(id);
       if (selectedSessionRef.current === id) setError(message(reason));
       if (!wasRunning) setStatuses(current => ({ ...current, [id]: 'failed' }));
-      setSessionDrafts(current => {
-        const draft = current[id] ?? { prompt: '', attachments: [] };
-        return { ...current, [id]: { prompt: draft.prompt ? `${text}\n\n${draft.prompt}` : text, attachments: [...conversationAttachments.filter(item => !draft.attachments.some(existing => existing.id === item.id)), ...draft.attachments] } };
-      });
+      draftStore.updateDraft(id, draft => ({
+        prompt: draft.prompt ? `${text}\n\n${draft.prompt}` : text,
+        attachments: [...conversationAttachments.filter(item => !draft.attachments.some(existing => existing.id === item.id)), ...draft.attachments],
+      }));
     } finally {
       const remaining = (pendingSendCounts.current.get(id) ?? 1) - 1;
       if (remaining > 0) pendingSendCounts.current.set(id, remaining);
@@ -585,7 +582,7 @@ export function useSessionActions(options: {
   }
 
   return {
-    prompt, setPrompt, conversationAttachments, setConversationAttachments,
+    draftStore, setPrompt, setConversationAttachments,
     approvalBusy, approvalSubmitted, requirementBusy,
     providerChoices, defaultProvider, configuredProvider, selectedProvider, projectBindingChanged,
     draftProvider, draftModel, setDraftModel, draftSystem, setDraftSystem, draftReasoning, setDraftReasoning,

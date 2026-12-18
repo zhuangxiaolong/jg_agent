@@ -79,7 +79,7 @@ export class LocalStore {
         raw.exec('PRAGMA journal_mode = DELETE');
         store.db.transaction(() => copyFileSync(absolute, `${absolute}.pre-v${SCHEMA_VERSION}-from-v${version}-${Date.now()}-${randomUUID().slice(0, 8)}.bak`, constants.COPYFILE_EXCL));
       }
-      if (options.wal) raw.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL');
+      if (options.wal) raw.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000');
       raw.run('PRAGMA foreign_keys = ON');
       runMigrations(store.db, version);
       recoverOnStartup(store.db, store.engineering, options.recoverUnfinished !== false);

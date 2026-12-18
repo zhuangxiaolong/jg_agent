@@ -1005,7 +1005,7 @@ export class SessionTurnService {
         if (event.text === 'completed') void this.deps.followups.drain(current.id);
       }
     };
-    const batcher = new RuntimeEventBatcher(event => { void publishRuntimeEvent(event); }, 16, true);
+    const batcher = new RuntimeEventBatcher(event => { void publishRuntimeEvent(event); }, 50, true);
     this.deps.runtimeEventBuffers.set(session.id, batcher);
     const unsubscribe = candidateAdapter.onEvent(event => { batcher.push(event); });
     runtimes.setEventSubscription(ticket, candidateAdapter, () => {
@@ -1059,6 +1059,30 @@ export class SessionTurnService {
       this.deps.emit(session.id, type, text, undefined, undefined, undefined, undefined, undefined, speaker, citations);
     };
     const knownSecrets = settings.memorySecrets().filter(Boolean);
+    let pendingDeltaText = '';
+    let pendingDeltaTimer: ReturnType<typeof setTimeout> | undefined;
+    let firstQuickDeltaSent = false;
+    const flushQuickDelta = () => {
+      if (pendingDeltaTimer) { clearTimeout(pendingDeltaTimer); pendingDeltaTimer = undefined; }
+      if (!pendingDeltaText) return;
+      const text = pendingDeltaText;
+      pendingDeltaText = '';
+      publishReply('delta', text);
+    };
+    const enqueueQuickDelta = (safe: string) => {
+      if (!safe) return;
+      if (!firstQuickDeltaSent && safe.trim()) {
+        firstQuickDeltaSent = true;
+        publishReply('delta', safe);
+        return;
+      }
+      pendingDeltaText += safe;
+      if (pendingDeltaText.length >= 4000) { flushQuickDelta(); return; }
+      if (!pendingDeltaTimer) {
+        pendingDeltaTimer = setTimeout(flushQuickDelta, 50);
+        pendingDeltaTimer.unref();
+      }
+    };
     const publishDelta = (chunk: string) => {
       bufferedDelta += chunk;
       let held = 0;
@@ -1071,7 +1095,7 @@ export class SessionTurnService {
       if (!safeLength) return;
       const safe = settings.redact(bufferedDelta.slice(0, safeLength));
       bufferedDelta = bufferedDelta.slice(safeLength);
-      if (safe) publishReply('delta', safe);
+      if (safe) enqueueQuickDelta(safe);
     };
 
     this.deps.quickChatControllers.set(session.id, controller);
@@ -1121,7 +1145,8 @@ export class SessionTurnService {
       };
       const output = await streamQuickChat({ baseUrl, apiKey, model: session.model, backend, messages, signal: controller.signal, onDelta: delta => { if (quickFirstTokenAt === undefined && delta.trim()) quickFirstTokenAt = Date.now(); publishDelta(delta); }, fetcher: this.deps.fetchForSession, referenceContext, onUsage: usage => { quickChatUsage = usage; } });
       recordQuickChatUsage('completed');
-      if (bufferedDelta) { const safe = settings.redact(bufferedDelta); if (safe) publishReply('delta', safe); bufferedDelta = ''; }
+      if (bufferedDelta) { const safe = settings.redact(bufferedDelta); if (safe) enqueueQuickDelta(safe); bufferedDelta = ''; }
+      flushQuickDelta();
       publishReply('message', settings.redact(output));
       if (speaker) finishExpertRun(store, expertRunId, 'completed');
       this.deps.emit(session.id, 'status', 'completed');
@@ -1147,6 +1172,7 @@ export class SessionTurnService {
       }
       throw error;
     } finally {
+      if (pendingDeltaTimer) { clearTimeout(pendingDeltaTimer); pendingDeltaTimer = undefined; }
       if (this.deps.quickChatControllers.get(session.id) === controller) this.deps.quickChatControllers.delete(session.id);
       void this.deps.followups.drain(session.id);
     }

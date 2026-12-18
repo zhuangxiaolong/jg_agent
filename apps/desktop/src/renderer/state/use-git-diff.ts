@@ -11,12 +11,13 @@ export function useGitDiff(options: {
   sessionId: string;
   selectedSessionRef: React.MutableRefObject<string>;
   running: boolean;
+  pollActive?: boolean;
   status: string;
   refresh: () => Promise<unknown>;
   setError: (text: string) => void;
   setNotice: (text: string) => void;
 }) {
-  const { api, sessions, session, sessionId, selectedSessionRef, running, status, refresh, setError, setNotice } = options;
+  const { api, sessions, session, sessionId, selectedSessionRef, running, pollActive = true, status, refresh, setError, setNotice } = options;
   const [diffs, setDiffs] = useState<FileDiff[]>([]);
   const [selectedFile, setSelectedFile] = useState('');
   const [diffExpanded, setDiffExpanded] = useState(false);
@@ -87,13 +88,14 @@ export function useGitDiff(options: {
     if (!running || !sessionId || !session?.projectId) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
+    const intervalMs = pollActive ? 2000 : 6000;
     const poll = async () => {
       await refreshDiff(sessionId, true);
-      if (!stopped) timer = setTimeout(() => { void poll(); }, 2000);
+      if (!stopped) timer = setTimeout(() => { void poll(); }, intervalMs);
     };
-    timer = setTimeout(() => { void poll(); }, 1000);
+    timer = setTimeout(() => { void poll(); }, pollActive ? 1000 : 3000);
     return () => { stopped = true; clearTimeout(timer); };
-  }, [sessionId, session?.projectId, running, refreshDiff]);
+  }, [sessionId, session?.projectId, running, pollActive, refreshDiff]);
 
   const activeDiff = diffs.find(file => file.path === selectedFile);
 
