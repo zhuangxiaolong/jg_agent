@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BUILTIN_LOOP_TEMPLATES, executionStatusOf, reconcileTaskStates } from '../../agent-orchestrator/src';
-import type { LoopRun } from '../../domain/src/loop';
+import { executionStatusOf, reconcileTaskStates } from '../../agent-orchestrator/src';
 import type { ExpertComparison, ExpertRun } from '../../domain/src/expert';
 import type { AgentEvent, AgentTask, ProviderProfile, ProviderSettings, Session } from '../../domain/src/index';
 import { builtinProfiles } from '../../expert-engine/src';
@@ -10,7 +9,7 @@ import { backfillContextFts, ensureContextFtsTable } from './context-fts';
 import type { EngineeringRepository } from './repositories/engineering-repo';
 import { LEGACY_PROVIDER_ID, normalizeSession } from './validators';
 
-export const SCHEMA_VERSION = 34;
+export const SCHEMA_VERSION = 35;
 
 /** 执行从历史版本（v0~v30）到当前 Schema 版本的增量原地迁移。 */
 export function runMigrations(db: StorageDb, version: number): void {
@@ -490,25 +489,16 @@ export function runMigrations(db: StorageDb, version: number): void {
       PRAGMA user_version = 33;
     `);
   });
-  if (version < 34) db.transaction(() => {
+  if (version < 35) db.transaction(() => {
     db.exec(`
-      CREATE TABLE IF NOT EXISTS loop_templates (id TEXT PRIMARY KEY, category TEXT NOT NULL, builtin INTEGER NOT NULL, updated_at TEXT NOT NULL, value TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS loop_templates_category ON loop_templates(category, builtin DESC, updated_at DESC);
-      CREATE TABLE IF NOT EXISTS loop_runs (id TEXT PRIMARY KEY, template_id TEXT NOT NULL, project_id TEXT, work_mode TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, value TEXT NOT NULL);
-      CREATE INDEX IF NOT EXISTS loop_runs_status ON loop_runs(status, updated_at DESC);
-      CREATE INDEX IF NOT EXISTS loop_runs_project ON loop_runs(project_id, updated_at DESC);
-      PRAGMA user_version = 34;
+      DROP TABLE IF EXISTS loop_runs;
+      DROP TABLE IF EXISTS loop_templates;
+      PRAGMA user_version = 35;
     `);
   });
-  // 每次启动补齐新增的内置专家和内置 LOOP 蓝图，保留用户对已有档案与自定义模板的修改。
+  // 每次启动补齐新增的内置专家，保留用户对已有档案的修改。
   db.transaction(() => {
     for (const item of builtinProfiles) db.run('INSERT OR IGNORE INTO expert_profiles VALUES (?,?)', [item.id, JSON.stringify(item)]);
-    for (const template of BUILTIN_LOOP_TEMPLATES) {
-      db.run(
-        'INSERT OR IGNORE INTO loop_templates(id, category, builtin, updated_at, value) VALUES (?, ?, ?, ?, ?)',
-        [template.id, template.category, 1, template.updatedAt, JSON.stringify(template)],
-      );
-    }
   });
 }
 
@@ -587,24 +577,5 @@ export function recoverOnStartup(db: StorageDb, engineering: EngineeringReposito
       }
     });
   }
-  if (recoverUnfinished) {
-    engineering.recoverUnfinishedAgentRuns();
-    const activeLoops = db.rows<LoopRun>("SELECT value FROM loop_runs WHERE status = 'running'");
-    if (activeLoops.length) {
-      const now = new Date().toISOString();
-      db.transaction(() => {
-        for (const run of activeLoops) {
-          const paused: LoopRun = {
-            ...run,
-            status: 'paused',
-            updatedAt: now,
-            nodes: run.nodes.map(node => node.status === 'running'
-              ? { ...node, status: 'pending', logs: [...node.logs, `[${now}] 应用重启，运行已自动暂停，可点击恢复继续执行`] }
-              : node),
-          };
-          db.run('UPDATE loop_runs SET status = ?, updated_at = ?, value = ? WHERE id = ?', [paused.status, paused.updatedAt, JSON.stringify(paused), paused.id]);
-        }
-      });
-    }
-  }
+  if (recoverUnfinished) engineering.recoverUnfinishedAgentRuns();
 }

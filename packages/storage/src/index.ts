@@ -9,7 +9,6 @@ import type { ExpertCase, ExpertComparison, ExpertProfile, ExpertRun, ExpertSele
 import type { ExpertCollaborationPlan } from '../../domain/src/expert-collaboration';
 import type { KnowledgePackPayload } from '../../domain/src/knowledge-pack';
 import type { LearningCandidate, LearningFeedback } from '../../domain/src/learning';
-import type { LoopRun, LoopRunListFilter, LoopTemplate } from '../../domain/src/loop';
 import type { UsageDashboardQuery, UsageDashboardSummary, UsageEventPage, UsageEventsQuery, UsageRecord, UsageSettings } from '../../domain/src/usage';
 import type { AntigravitySettings } from '../../domain/src';
 import type { AgentEvent, AgentRunCheckpoint, AgentRunEvent, AgentRunRecord, AgentTask, AgentTaskEvent, ClaudeRuntimeSettings, CodeIndexSymbol, DeliveryPackageRecord, DeliveryTaskProject, DiagnosticCase, DiagnosticEvent, DiagnosticEvidence, DiagnosticHypothesis, DiagnosticKnowledgeCase, DiagnosticLegacyIssue, DiagnosticLegacyProject, DiagnosticListInput, DiagnosticResolution, DiagnosticRun, DiagnosticStep, ImpactReport, JiraIssue, JiraSavedQuery, JiraSearchInput, JiraSearchPage, JiraSettings, JiraWritebackRecord, KnowledgeChunk, KnowledgeDocument, KnowledgeIndexJob, KnowledgeRelation, KnowledgeSource, LayoutPreferences, ManagedDocument, MappingJob, MappingRuleSet, MappingRun, MappingValidationIssue, Memory, MemorySettings, ModelRoutingPolicy, PluginAuditRecord, PluginMcpServerRecord, PluginRecord, PluginSkillRecord, PluginVersionRecord, Preferences, Project, ProjectContextSnapshot, ProjectDecision, ProjectFact, ProjectKnowledgeItem, ProjectResourceLink, ProjectWorkspaceContext, ProviderProfile, ProviderSettings, RequirementsSync, ReviewFinding, ReviewRun, RuntimeAccess, RuntimeCapabilityCertification, RuntimeKind, RuntimePluginBindingRecord, Session, SessionModelDefaults, SessionPluginSnapshot, SkillScopeRecord, SkillUsageEvent, TaskCheckpoint, TaskPlan, TaskPlanStep } from '../../domain/src/index';
@@ -24,7 +23,6 @@ import { DiagnosticsRepository } from './repositories/diagnostics-repo';
 import { EngineeringRepository } from './repositories/engineering-repo';
 import { IntelligenceRepository } from './repositories/intelligence-repo';
 import { KnowledgeRepository } from './repositories/knowledge-repo';
-import { LoopRepository } from './repositories/loop-repo';
 import { PluginRepository } from './repositories/plugin-repo';
 import { SessionRepository } from './repositories/session-repo';
 import { SettingsRepository } from './repositories/settings-repo';
@@ -45,7 +43,6 @@ export class LocalStore {
   private readonly engineering: EngineeringRepository;
   private readonly delivery: DeliveryRepository;
   private readonly intelligence: IntelligenceRepository;
-  private readonly loops: LoopRepository;
 
   private constructor(raw: Database, filePath: string) {
     this.db = new StorageDb(raw, filePath);
@@ -57,7 +54,6 @@ export class LocalStore {
     this.engineering = new EngineeringRepository(this.db);
     this.delivery = new DeliveryRepository(this.db);
     this.intelligence = new IntelligenceRepository(this.db);
-    this.loops = new LoopRepository(this.db);
   }
 
   static async open(path: string, _wasmPath?: string, options: { recoverUnfinished?: boolean; wal?: boolean } = {}): Promise<LocalStore> {
@@ -382,14 +378,4 @@ export class LocalStore {
   appendPluginAudit(record: PluginAuditRecord): void { this.plugins.appendPluginAudit(record); }
   listPluginAudits(options: { pluginId?: string; limit?: number } = {}): PluginAuditRecord[] { return this.plugins.listPluginAudits(options); }
   deletePluginAuditsBefore(cutoffIso: string): number { return this.plugins.deletePluginAuditsBefore(cutoffIso); }
-
-  // LOOP 交付流水线
-  listLoopTemplates(): LoopTemplate[] { return this.loops.listLoopTemplates(); }
-  getLoopTemplate(id: string): LoopTemplate | undefined { return this.loops.getLoopTemplate(id); }
-  saveLoopTemplate(template: LoopTemplate): void { this.loops.saveLoopTemplate(template); }
-  deleteLoopTemplate(id: string): void { this.loops.deleteLoopTemplate(id); }
-  listLoopRuns(filter?: LoopRunListFilter): LoopRun[] { return this.loops.listLoopRuns(filter); }
-  getLoopRun(id: string): LoopRun | undefined { return this.loops.getLoopRun(id); }
-  saveLoopRun(run: LoopRun): void { this.loops.saveLoopRun(run); }
-  deleteLoopRun(id: string): void { this.loops.deleteLoopRun(id); }
 }

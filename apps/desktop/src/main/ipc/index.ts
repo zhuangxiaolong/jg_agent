@@ -9,7 +9,6 @@ import { registerExpertCollaborationIpc } from '../expert-collaboration';
 import { registerImpactAnalysisIpc } from '../impact-analysis-ipc';
 import { assembleProjectContext, registerIterationIpc } from '../iteration-ipc';
 import { registerKnowledgePackIpc } from '../knowledge-pack-ipc';
-import { registerLoopIpc } from '../loop-ipc';
 import { projectIdSchema } from '../security';
 import { registerTaskGovernanceIpc } from '../task-governance-ipc';
 import { registerUsageIpc } from '../usage-ipc';
@@ -195,6 +194,5 @@ export function registerAllIpc(ctx: MainIpcContext): void {
   contextEngine.register(handle);
   registerUsageIpc(store, handle, { tracker: ctx.usageTracker, getWindow });
   registerKnowledgePackIpc({ handle, store, window: getWindow(), dataRoot, credentialScanner: () => settings.credentialScanner() });
-  registerLoopIpc(ctx);
   ctx.registerDeliverySchedules(handle);
 }

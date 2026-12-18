@@ -14,7 +14,6 @@ export * from './context';
 export * from './diagnostic-stages';
 export * from './model-routing';
 export * from './runtime-capabilities';
-export * from './loop';
 import type { ModelRouteTaskType, ModelRoutingPolicy } from './model-routing';
 import type { KnowledgeApi } from './knowledge';
 import type { DeliveryApi } from './delivery';
@@ -426,7 +425,6 @@ export interface TaskGovernanceRecoveryAssessment {
   reasons: string[];
 }
 export interface DesktopApi {
-  loops?: import('./loop').LoopApi;
   usage?: import('./usage').UsageApi;
   context?: import('./context').ContextApi;
   knowledge?: KnowledgeApi;
