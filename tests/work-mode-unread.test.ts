@@ -7,6 +7,7 @@ import {
   formatUnreadBadgeCount,
   markModeSessionUnread,
   modeUnreadCounts,
+  shouldClearActiveSessionUnread,
   shouldMarkSessionCompletionUnread,
   syncModeUnreadFromSnapshot,
   updateCachedModeSession,
@@ -137,5 +138,31 @@ test('shouldMarkSessionCompletionUnread skips active visible session in current 
     activeSessionId: '',
     inCurrentMode: true,
     conversationVisible: true,
+  }), false);
+});
+
+test('shouldClearActiveSessionUnread clears unread only when active session is visible', () => {
+  assert.equal(shouldClearActiveSessionUnread({
+    sessionId: 'del-1',
+    conversationVisible: true,
+    unreadBySession: { 'del-1': 'evt-1' },
+  }), true);
+
+  assert.equal(shouldClearActiveSessionUnread({
+    sessionId: 'del-1',
+    conversationVisible: false,
+    unreadBySession: { 'del-1': 'evt-1' },
+  }), false);
+
+  assert.equal(shouldClearActiveSessionUnread({
+    sessionId: 'del-2',
+    conversationVisible: true,
+    unreadBySession: { 'del-1': 'evt-1' },
+  }), false);
+
+  assert.equal(shouldClearActiveSessionUnread({
+    sessionId: '',
+    conversationVisible: true,
+    unreadBySession: { 'del-1': 'evt-1' },
   }), false);
 });

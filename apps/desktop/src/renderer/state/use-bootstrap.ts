@@ -3,7 +3,7 @@ import type { Bootstrap, DesktopApi, LayoutPreferences, RuntimeHealth, RuntimeKi
 import type { InspectorTab } from '../components/RightInspectorDock';
 import { message } from '../utils/session-format';
 import { canApplyModeData, mergeModeSettingsSnapshot, sanitizeModeSnapshot, updateModeScopedSession } from './work-mode-guard';
-import { clearModeSessionUnread, emptyModeUnread, markModeSessionUnread, modeUnreadCounts, syncModeUnreadFromSnapshot, type ModeUnreadMap } from './work-mode-unread';
+import { clearModeSessionUnread, emptyModeUnread, markModeSessionUnread, modeUnreadCounts, syncModeUnreadFromSnapshot, updateCachedModeSession, type ModeUnreadMap } from './work-mode-unread';
 
 export interface ModeSelection { projectId: string; sessionId: string }
 
@@ -146,6 +146,7 @@ export function useBootstrap(options: {
     if (!completionId) return;
     setUnreadByMode(current => clearModeSessionUnread(current, id, mode));
     setData(current => current ? { ...current, sessions: current.sessions.map(item => item.id === id ? { ...item, unreadCompletionId: undefined } : item) } : current);
+    modeSnapshots.current[mode] = updateCachedModeSession(modeSnapshots.current[mode], id, { unreadCompletionId: undefined });
     void api.markSessionRead(id, completionId).catch(reason => setError(message(reason)));
   }, [api, mode, setError, unreadByMode]);
 

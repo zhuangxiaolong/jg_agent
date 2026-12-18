@@ -115,6 +115,12 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
 
   const conversationVisible = Boolean(sessionId) && !showSettings && !showDiagnostics && !showSchedules && !showUsage;
 
+  useEffect(() => {
+    if (conversationVisible && sessionId && unread[sessionId]) {
+      boot.readSession(sessionId);
+    }
+  }, [boot.readSession, conversationVisible, sessionId, unread]);
+
   const stream = useSessionStream({
     api, mode, data, setData: boot.setData, session, sessionId, conversationVisible, sessionRuntimeKind, activityTab,
     modeSnapshots: boot.modeSnapshots, alternateModePrefetched: boot.alternateModePrefetched,

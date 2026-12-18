@@ -98,6 +98,15 @@ export function shouldMarkSessionCompletionUnread(options: {
   return true;
 }
 
+export function shouldClearActiveSessionUnread(options: {
+  sessionId: string;
+  conversationVisible: boolean;
+  unreadBySession: Record<string, string>;
+}): boolean {
+  const { sessionId, conversationVisible, unreadBySession } = options;
+  return Boolean(conversationVisible && sessionId && unreadBySession[sessionId]);
+}
+
 export function updateCachedModeSession(
   snapshot: Bootstrap | undefined,
   sessionId: string,
