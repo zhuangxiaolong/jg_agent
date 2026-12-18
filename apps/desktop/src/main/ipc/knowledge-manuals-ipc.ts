@@ -157,7 +157,7 @@ export function registerKnowledgeManualsIpc(ctx: MainIpcContext): void {
   handle('learning:publish', value => {
     assertIdle();
     developmentLearningCandidate(value);
-    return learning().publishCandidate(z.object({ candidateId: idSchema, expectedRevision: z.number().int().min(1), scope: z.enum(['disabled', 'project']) }).strict().parse(value));
+    return learning().publishCandidate(z.object({ candidateId: idSchema, expectedRevision: z.number().int().min(1), scope: z.enum(['disabled', 'project', 'global']) }).strict().parse(value));
   });
   handle('learning:reject', value => {
     assertIdle();

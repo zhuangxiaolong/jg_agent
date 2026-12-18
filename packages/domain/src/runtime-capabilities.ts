@@ -48,7 +48,7 @@ export const RUNTIME_CAPABILITIES: Record<ActiveRuntimeKind, RuntimeCapability> 
     tokenUsageReporting: true,
     steerTurn: false,
     approvalGranularity: 'tool_call',
-    pluginSupport: 'none',
+    pluginSupport: 'skill_tools',
   },
   antigravity_cli: {
     kind: 'antigravity_cli',

@@ -17,7 +17,6 @@ function queryTerms(query: string): string[] {
 
 function sameScope(current: Session, previous: Session): boolean {
   return current.id !== previous.id && !previous.imported
-    && (current.workMode ?? 'development') === (previous.workMode ?? 'development')
     && (current.projectId ?? '') === (previous.projectId ?? '')
     && (current.deliveryProjectId ?? '') === (previous.deliveryProjectId ?? '')
     && (current.workspaceId ?? '') === (previous.workspaceId ?? '');
@@ -81,7 +80,7 @@ export function sessionHistoryCandidates(store: LocalStore, session: Session, qu
         scope: 'session', sessionId: session.id, contentHash: createHash('sha256').update(text).digest('hex'),
         updatedAt: turn.createdAt, trust: 'untrusted_project_data', status: 'active', title, text,
         relevanceScore: 24 + 8 * (answerMatches + Math.max(titleMatches, questionMatches)),
-        reasons: ['同一工作范围内的已完成历史会话命中'],
+        reasons: ['已完成的历史会话命中'],
       });
       break;
     }

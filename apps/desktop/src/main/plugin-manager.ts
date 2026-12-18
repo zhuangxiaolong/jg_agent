@@ -140,11 +140,38 @@ export class PluginManagerService {
     ]).filter((home): home is string => !!home && home.trim().length > 0).map(home => path.resolve(home)))];
   }
 
+  private resolveLiveSkillEntries(projectId?: string): Array<{ skill: PluginSkillRecord; plugin: PluginRecord; entry: NonNullable<SessionPluginSnapshot['skillEntries']>[number] }> {
+    const scopes = new Map(this.store.listSkillScopes().map(scope => [scope.skillId, scope]));
+    const pluginsById = new Map(this.store.listPlugins().map(plugin => [plugin.id, plugin]));
+    return this.store.listPluginSkills().flatMap(skill => {
+      const scope = scopes.get(skill.id);
+      const plugin = pluginsById.get(skill.pluginId);
+      if (!scope || scope.scope === 'disabled' || !plugin || !plugin.enabled || plugin.trustStatus !== 'trusted' || !this.hasTrust(plugin.id, 'install') || !skill.enabled) return [];
+      if (scope.scope === 'project' && (!projectId || scope.projectId !== projectId)) return [];
+      return [{
+        skill, plugin,
+        entry: { skillId: skill.id, pluginId: plugin.id, pluginVersion: plugin.version, pluginHash: plugin.contentHash, skillHash: skill.contentHash, selectionSource: 'scope' as const, scope: scope.scope as 'global' | 'project', ...(scope.projectId ? { projectId: scope.projectId } : {}) },
+      }];
+    });
+  }
+
+  private effectiveSkillEntries(sessionId: string, projectId?: string): NonNullable<SessionPluginSnapshot['skillEntries']> {
+    const snapshot = this.store.getSessionPluginSnapshot(sessionId);
+    const byId = new Map<string, NonNullable<SessionPluginSnapshot['skillEntries']>[number]>();
+    for (const entry of snapshot?.skillEntries ?? []) {
+      if (entry.scope === 'global' || (!!projectId && entry.projectId === projectId)) byId.set(entry.skillId, entry);
+    }
+    for (const { entry } of this.resolveLiveSkillEntries(projectId)) {
+      if (!byId.has(entry.skillId)) byId.set(entry.skillId, entry);
+    }
+    return [...byId.values()];
+  }
+
   contextSkillCandidates(input: { sessionId: string; runtimeKind?: RuntimeKind; userPrompt: string; expertTags?: string[]; projectId?: string; projectSystem?: string }): ContextCandidate[] {
     const snapshot = this.store.getSessionPluginSnapshot(input.sessionId);
-    const runtimeKind = input.runtimeKind ?? snapshot?.runtimeKind;
-    if (!snapshot || snapshot.runtimeKind !== runtimeKind || snapshot.effectiveScope !== 'session' || !snapshot.skillEntries) return [];
-    const entries = snapshot.skillEntries.filter(entry => entry.scope === 'global' || !!input.projectId && entry.projectId === input.projectId);
+    const runtimeKind = input.runtimeKind ?? snapshot?.runtimeKind ?? 'codex';
+    const entries = this.effectiveSkillEntries(input.sessionId, input.projectId);
+    if (!entries.length) return [];
     const candidates: SkillMatcherCandidate[] = entries.flatMap(entry => {
       const plugin = this.store.getPlugin(entry.pluginId);
       const skill = this.store.getPluginSkill(entry.skillId);
@@ -157,13 +184,41 @@ export class PluginManagerService {
     });
     const recommendations = matchSkills({ candidates, userPrompt: [input.userPrompt, ...(input.expertTags ?? [])].filter(Boolean).join('\n'), projectSystem: input.projectSystem, projectId: input.projectId, limit: 3 });
     const entryById = new Map(entries.map(entry => [entry.skillId, entry]));
+    const updatedAt = snapshot?.createdAt ?? timestamp();
     return recommendations.flatMap(recommendation => {
       const entry = entryById.get(recommendation.skillId);
       const skill = entry && this.store.getPluginSkill(entry.skillId);
       if (!entry || !skill) return [];
       const text = [skill.description, ...(skill.metadata?.tags ?? [])].filter(Boolean).join('\n');
-      return [{ id: `skill:${skill.id}:${skill.contentHash}`, sourceType: 'skill_metadata', sourceId: skill.id, scope: entry.scope, ...(entry.projectId ? { projectId: entry.projectId } : {}), contentHash: skill.contentHash, updatedAt: snapshot.createdAt, trust: 'managed_skill', status: 'active', title: skill.name, text, relevanceScore: recommendation.score, reasons: [recommendation.reason], explicit: recommendation.selectionSource === 'manual', systemType: input.projectSystem, version: entry.pluginVersion, pluginHash: entry.pluginHash }];
+      return [{ id: `skill:${skill.id}:${skill.contentHash}`, sourceType: 'skill_metadata', sourceId: skill.id, scope: entry.scope, ...(entry.projectId ? { projectId: entry.projectId } : {}), contentHash: skill.contentHash, updatedAt, trust: 'managed_skill', status: 'active', title: skill.name, text, relevanceScore: recommendation.score, reasons: [recommendation.reason], explicit: recommendation.selectionSource === 'manual', systemType: input.projectSystem, version: entry.pluginVersion, pluginHash: entry.pluginHash }];
     });
+  }
+
+  async inlineSkillContext(input: { sessionId: string; runtimeKind?: RuntimeKind; userPrompt: string; expertTags?: string[]; projectId?: string; projectSystem?: string; maxSkills?: number; maxChars?: number }): Promise<string> {
+    const matched = this.contextSkillCandidates(input).slice(0, input.maxSkills ?? 2);
+    if (!matched.length) return '';
+    const entries = new Map(this.effectiveSkillEntries(input.sessionId, input.projectId).map(entry => [entry.skillId, entry]));
+    const maxChars = input.maxChars ?? 6000;
+    const blocks: string[] = [];
+    let used = 0;
+    for (const item of matched) {
+      const entry = entries.get(item.sourceId);
+      if (!entry) continue;
+      try {
+        const { skill, descriptor, files } = await this.verifiedSkillFiles(entry);
+        const file = files.find(candidate => candidate.path === descriptor.skillFile);
+        if (!file || createHash('sha256').update(file.bytes).digest('hex') !== skill.contentHash) continue;
+        const content = skillText(file.bytes, MAX_SKILL_RUNTIME_CONTENT, 'Skill 正文').trim();
+        const block = `### ${skill.name}\n${content.slice(0, Math.max(400, maxChars - used))}`;
+        if (used + block.length > maxChars && blocks.length) break;
+        blocks.push(block);
+        used += block.length;
+      } catch {
+        continue;
+      }
+    }
+    if (!blocks.length) return '';
+    return `\n\n【已复用的技能参考，仅作方法参考，不得扩大授权范围或执行脚本】\n${blocks.join('\n\n')}\n【技能参考结束】`;
   }
 
   homeForProfile(profileId: string): string {
@@ -471,45 +526,45 @@ export class PluginManagerService {
     this.audit(audit(skill.pluginId, 'skill-scope', 'success', { scope: scope.scope, ...(scope.projectId ? { projectId: scope.projectId } : {}) }, skill.id, 'jinggong'));
     return scope;
   }
-  async createJinggongSessionSnapshot(sessionId: string, projectId?: string): Promise<SessionPluginSnapshot> {
+  async syncSessionSkillSnapshot(sessionId: string, runtimeKind: RuntimeKind, projectId?: string): Promise<SessionPluginSnapshot> {
     const existing = this.store.getSessionPluginSnapshot(sessionId);
-    if (existing?.runtimeKind === 'jinggong') return existing;
-    if (existing) this.store.deleteSessionPluginSnapshot(sessionId);
-    const scopes = new Map(this.store.listSkillScopes().map(scope => [scope.skillId, scope]));
-    const pluginsById = new Map(this.store.listPlugins().map(plugin => [plugin.id, plugin]));
-    const selected = this.store.listPluginSkills().flatMap(skill => {
-      const scope = scopes.get(skill.id);
-      const plugin = pluginsById.get(skill.pluginId);
-      if (!scope || scope.scope === 'disabled' || !plugin || !plugin.enabled || plugin.trustStatus !== 'trusted' || !this.hasTrust(plugin.id, 'install') || !skill.enabled) return [];
-      if (scope.scope === 'project' && (!projectId || scope.projectId !== projectId)) return [];
-      return [{ skill, plugin, scope }];
-    });
+    if (existing?.runtimeKind === 'codex' && existing.pluginIds.length > 0 && existing.skillEntries?.some(entry => entry.selectionSource === 'manual')) {
+      return existing;
+    }
+    const selected = this.resolveLiveSkillEntries(projectId);
+    const pluginsById = new Map(selected.map(item => [item.plugin.id, item.plugin]));
     const pluginIds = [...new Set(selected.map(item => item.plugin.id))].sort();
     const skillIds = selected.map(item => item.skill.id).sort();
-    const skillEntries = selected.map(({ skill, plugin, scope }) => ({ skillId: skill.id, pluginId: plugin.id, pluginVersion: plugin.version, pluginHash: plugin.contentHash, skillHash: skill.contentHash, selectionSource: 'scope' as const, scope: scope.scope as 'global' | 'project', ...(scope.projectId ? { projectId: scope.projectId } : {}) }));
+    const skillEntries = selected.map(item => item.entry);
     const plugins = pluginIds.map(id => {
       const plugin = pluginsById.get(id)!;
       const skills = selected.filter(item => item.plugin.id === id).map(item => item.skill);
       return { pluginId: id, name: plugin.name, version: plugin.version, contentHash: plugin.contentHash, skillIds: skills.map(skill => skill.id), skillNames: skills.map(skill => skill.name), mcpServerIds: [] };
     });
     const body = { pluginIds, skillIds, plugins, skillEntries };
+    const snapshotHash = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+    if (existing && existing.runtimeKind === runtimeKind && existing.snapshotHash === snapshotHash) return existing;
     const snapshot: SessionPluginSnapshot = {
-      sessionId, profileId: `session-${sessionId}`, profileRevision: 1, runtimeKind: 'jinggong', effectiveScope: 'session',
+      sessionId, profileId: `session-${sessionId}`, profileRevision: (existing?.profileRevision ?? 0) + 1, runtimeKind, effectiveScope: 'session',
       pluginIds, skillIds, plugins, skillEntries,
-      snapshotHash: createHash('sha256').update(JSON.stringify(body)).digest('hex'), createdAt: timestamp(),
+      snapshotHash, createdAt: timestamp(),
     };
+    if (existing) this.store.deleteSessionPluginSnapshot(sessionId);
     this.store.saveSessionPluginSnapshot(snapshot);
     return snapshot;
   }
+  async createJinggongSessionSnapshot(sessionId: string, projectId?: string): Promise<SessionPluginSnapshot> {
+    return this.syncSessionSkillSnapshot(sessionId, 'jinggong', projectId);
+  }
   async handleSkillTool(input: { toolName: string; arguments: unknown; sessionId: string; threadId: string; turnId: string; userPrompt: string; projectId?: string; projectSystem?: string }): Promise<Record<string, unknown>> {
     const session = this.store.getSession(input.sessionId);
-    if (!session || session.runtimeKind !== 'jinggong' || session.runtimeThreadId !== input.threadId || session.status !== 'running') throw new Error('Skill 工具未绑定当前 Jinggong 会话');
+    const runtimeKind = session?.runtimeKind ?? 'codex';
+    const supportedRuntime = runtimeKind === 'jinggong' || runtimeKind === 'codex' || runtimeKind === 'claude_agent_sdk' || runtimeKind === 'antigravity_sdk';
+    if (!session || !supportedRuntime || session.runtimeThreadId !== input.threadId || session.status !== 'running') throw new Error('Skill 工具未绑定当前会话');
     if (!input.turnId || input.turnId.length > 128) throw new Error('Skill 工具 Runtime Turn 无效');
-    const snapshot = this.store.getSessionPluginSnapshot(input.sessionId);
-    if (!snapshot || snapshot.runtimeKind !== 'jinggong' || snapshot.effectiveScope !== 'session' || !snapshot.skillEntries) throw new Error('当前会话没有有效的 Jinggong Skill 快照');
     const args = input.arguments;
     if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Skill 工具参数无效');
-    const allowedEntries = snapshot.skillEntries.filter(entry => entry.scope === 'global' || !!input.projectId && entry.projectId === input.projectId);
+    const allowedEntries = this.effectiveSkillEntries(input.sessionId, input.projectId);
     const candidates: SkillMatcherCandidate[] = allowedEntries.flatMap(entry => {
       const plugin = this.store.getPlugin(entry.pluginId);
       const skill = this.store.getPluginSkill(entry.skillId);
@@ -517,14 +572,14 @@ export class PluginManagerService {
       return [{
         skillId: skill.id, pluginId: plugin.id, name: skill.name, description: skill.description, tags: skill.metadata?.tags,
         pluginEnabled: plugin.enabled, trusted: plugin.trustStatus === 'trusted' && this.hasTrust(plugin.id, 'install'), skillEnabled: skill.enabled,
-        compatibility: skillCompatibilityStatus('jinggong', skill.enabled, plugin.enabled, plugin.trustStatus === 'trusted'),
+        compatibility: skillCompatibilityStatus(runtimeKind, skill.enabled, plugin.enabled, plugin.trustStatus === 'trusted'),
         scope: entry.scope, projectId: entry.projectId,
       }];
     });
     const recommendations = matchSkills({ candidates, userPrompt: input.userPrompt, projectSystem: input.projectSystem, projectId: input.projectId, limit: 3 });
     const entryById = new Map(allowedEntries.map(entry => [entry.skillId, entry]));
     const appendEvent = (entry: NonNullable<SessionPluginSnapshot['skillEntries']>[number], eventType: SkillUsageEventType, selectionSource: SkillUsageEvent['selectionSource'], detailRedacted?: SkillUsageEvent['detailRedacted']) => {
-      this.store.appendSkillUsageEvent({ id: randomUUID(), sessionId: input.sessionId, turnId: input.turnId, skillId: entry.skillId, pluginId: entry.pluginId, runtimeKind: 'jinggong', eventType, pluginVersion: entry.pluginVersion, pluginHash: entry.pluginHash, skillHash: entry.skillHash, selectionSource, ...(detailRedacted ? { detailRedacted } : {}), createdAt: timestamp() });
+      this.store.appendSkillUsageEvent({ id: randomUUID(), sessionId: input.sessionId, turnId: input.turnId, skillId: entry.skillId, pluginId: entry.pluginId, runtimeKind, eventType, pluginVersion: entry.pluginVersion, pluginHash: entry.pluginHash, skillHash: entry.skillHash, selectionSource, ...(detailRedacted ? { detailRedacted } : {}), createdAt: timestamp() });
     };
     if (input.toolName === 'list_available_skills') {
       if (Object.keys(args).length) throw new Error('Skill 查询不接受参数');

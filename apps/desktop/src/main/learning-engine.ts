@@ -256,7 +256,7 @@ export class LearningEngineService {
     return approved;
   }
 
-  async publishCandidate(input: { candidateId: string; expectedRevision: number; scope: 'disabled' | 'project' }): Promise<LearningCandidate> {
+  async publishCandidate(input: { candidateId: string; expectedRevision: number; scope: 'disabled' | 'project' | 'global' }): Promise<LearningCandidate> {
     const candidate = this.store.getLearningCandidate(input.candidateId);
     if (!candidate || candidate.revision !== input.expectedRevision) throw new Error('学习候选版本已变化，请刷新后重试');
     if (candidate.status !== 'approved' || candidate.evidenceLevel === 'failure_lesson') throw new Error('仅审核批准的正向经验 Skill 可发布');
@@ -281,7 +281,7 @@ export class LearningEngineService {
       if (!skill) throw new Error('发布包缺少预期 Skill。');
       await this.plugins.trustPlugin(imported.plugin.id, 'install');
       await this.plugins.enablePlugin(imported.plugin.id, true);
-      await this.plugins.setSkillScope({ skillId: skill.id, scope: input.scope === 'project' ? 'project' : 'disabled', ...(input.scope === 'project' ? { projectId: this.session(candidate.sessionId).projectId! } : {}) });
+      await this.plugins.setSkillScope({ skillId: skill.id, scope: input.scope, ...(input.scope === 'project' ? { projectId: this.session(candidate.sessionId).projectId! } : {}) });
       const current = this.store.getLearningCandidate(candidate.id);
       if (!current || current.revision !== input.expectedRevision) {
         await this.plugins.setSkillScope({ skillId: skill.id, scope: 'disabled' }).catch(() => undefined);

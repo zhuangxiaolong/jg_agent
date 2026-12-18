@@ -33,7 +33,7 @@ async function codexIdentity(options: RuntimeOptions, cwd: string, includeTurnCo
     shellToolEnabled: options.shellToolEnabled ?? true, pluginsEnabled: options.pluginsEnabled ?? false, rpcTimeoutMs: options.rpcTimeoutMs ?? null,
     executionMode: options.executionMode ?? 'native', ...(includeTurnContext ? { executionRulesVersion: options.executionRulesVersion ?? null } : {}),
     ...(includeTurnContext ? { developerInstructions: options.developerInstructions ?? '', dictionaries, readAccess: undefined } : {}),
-    toolset: includeTurnContext ? { capabilitiesVersion: RUNTIME_CAPABILITIES_VERSION, beforeWrite: !!options.beforeWrite, browser: !!options.browser, computer: !!options.computer, authorizedDirectories: !!options.authorizedDirectories, requestDirectoryAccess: !!options.requestDirectoryAccess, toolGateway: !!options.toolGateway, modelRequestGateway: !!options.modelRequestGateway, platformToolProvider: options.platformToolProvider?.listTools().map(tool => tool.name).sort() ?? [] } : undefined,
+    toolset: includeTurnContext ? { capabilitiesVersion: RUNTIME_CAPABILITIES_VERSION, beforeWrite: !!options.beforeWrite, browser: !!options.browser, computer: !!options.computer, authorizedDirectories: !!options.authorizedDirectories, requestDirectoryAccess: !!options.requestDirectoryAccess, toolGateway: !!options.toolGateway, modelRequestGateway: !!options.modelRequestGateway, platformToolProvider: options.platformToolProvider?.listTools().map(tool => tool.name).sort() ?? [], skillTools: options.skillTools?.definitions.map(tool => tool.name).sort() ?? [] } : undefined,
     relevantEnv,
   });
 }
@@ -48,7 +48,7 @@ export async function codexRuntimeReuseKey(options: RuntimeOptions, cwd: string,
   return createHmac('sha256', processFingerprintKey).update(JSON.stringify({ ...identity, readAccess: stableValue(readAccess) })).digest('hex');
 }
 
-export async function antigravityRuntimeReuseKey(options: Pick<AntigravityOptions, 'executable' | 'sidecar' | 'home' | 'baseUrl' | 'model' | 'apiKey' | 'reasoningEffort' | 'runtimeAccess' | 'delegationMode' | 'projectName' | 'includeProjectTools' | 'dictionaries' | 'beforeWrite' | 'browser' | 'authorizedDirectories' | 'toolGateway' | 'modelRequestGateway' | 'platformToolProvider'>, cwd: string, readAccess: unknown): Promise<string> {
+export async function antigravityRuntimeReuseKey(options: Pick<AntigravityOptions, 'executable' | 'sidecar' | 'home' | 'baseUrl' | 'model' | 'apiKey' | 'reasoningEffort' | 'runtimeAccess' | 'delegationMode' | 'projectName' | 'includeProjectTools' | 'dictionaries' | 'beforeWrite' | 'browser' | 'authorizedDirectories' | 'toolGateway' | 'modelRequestGateway' | 'platformToolProvider' | 'skillTools'>, cwd: string, readAccess: unknown): Promise<string> {
   const [execInfo, sidecarInfo] = await Promise.all([lstat(options.executable), lstat(options.sidecar)]);
   if (!execInfo.isFile() || execInfo.isSymbolicLink()) throw new Error('Antigravity Python 入口必须是普通文件');
   if (!sidecarInfo.isFile() || sidecarInfo.isSymbolicLink()) throw new Error('Antigravity Sidecar 入口必须是普通文件');
@@ -76,6 +76,7 @@ export async function antigravityRuntimeReuseKey(options: Pick<AntigravityOption
       toolGateway: !!options.toolGateway,
       modelRequestGateway: !!options.modelRequestGateway,
       platformToolProvider: options.platformToolProvider?.listTools().map(tool => tool.name).sort() ?? [],
+      skillTools: options.skillTools?.definitions.map(tool => tool.name).sort() ?? [],
     },
     readAccess: stableValue(readAccess),
   });

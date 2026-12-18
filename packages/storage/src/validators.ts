@@ -255,7 +255,7 @@ export function safePluginMcpServer(record: PluginMcpServerRecord): PluginMcpSer
 }
 
 export function safeRuntimePluginBinding(record: RuntimePluginBindingRecord): RuntimePluginBindingRecord {
-  if (!record || typeof record !== 'object' || !['jinggong', 'codex', 'claude_agent_sdk'].includes(record.runtimeKind) || !['not-installed', 'installed', 'disabled', 'error', 'unavailable'].includes(record.installState)) throw new Error('Runtime 插件绑定格式无效');
+  if (!record || typeof record !== 'object' || !['jinggong', 'codex', 'claude_agent_sdk', 'antigravity_sdk', 'antigravity_cli'].includes(record.runtimeKind) || !['not-installed', 'installed', 'disabled', 'error', 'unavailable'].includes(record.installState)) throw new Error('Runtime 插件绑定格式无效');
   const value: RuntimePluginBindingRecord = {
     id: pluginId(record.id, 'Runtime 绑定'), pluginId: pluginId(record.pluginId, '插件'), runtimeKind: record.runtimeKind,
     profileId: pluginId(record.profileId, 'Runtime Profile'), installState: record.installState
@@ -268,7 +268,7 @@ export function safeRuntimePluginBinding(record: RuntimePluginBindingRecord): Ru
 }
 
 export function safeSnapshot(snapshot: SessionPluginSnapshot): SessionPluginSnapshot {
-  if (!snapshot || typeof snapshot !== 'object' || !['jinggong', 'codex', 'claude_agent_sdk'].includes(snapshot.runtimeKind) || !['session', 'runtime-profile'].includes(snapshot.effectiveScope) || !Number.isSafeInteger(snapshot.profileRevision) || snapshot.profileRevision < 0 || !PLUGIN_HASH_PATTERN.test(snapshot.snapshotHash) || !Array.isArray(snapshot.pluginIds) || !Array.isArray(snapshot.skillIds) || !Array.isArray(snapshot.plugins) || snapshot.plugins.length > 500 || snapshot.pluginIds.length > 500 || snapshot.skillIds.length > 2000) throw new Error('Session Plugin Snapshot 格式无效');
+  if (!snapshot || typeof snapshot !== 'object' || !['jinggong', 'codex', 'claude_agent_sdk', 'antigravity_sdk', 'antigravity_cli'].includes(snapshot.runtimeKind) || !['session', 'runtime-profile'].includes(snapshot.effectiveScope) || !Number.isSafeInteger(snapshot.profileRevision) || snapshot.profileRevision < 0 || !PLUGIN_HASH_PATTERN.test(snapshot.snapshotHash) || !Array.isArray(snapshot.pluginIds) || !Array.isArray(snapshot.skillIds) || !Array.isArray(snapshot.plugins) || snapshot.plugins.length > 500 || snapshot.pluginIds.length > 500 || snapshot.skillIds.length > 2000) throw new Error('Session Plugin Snapshot 格式无效');
   const ids = (values: unknown[], label: string, maximum: number) => {
     if (values.length > maximum) throw new Error(`${label}数量超出限制`);
     const result = values.map(value => pluginId(value, label));
@@ -303,7 +303,7 @@ export function safeSnapshot(snapshot: SessionPluginSnapshot): SessionPluginSnap
 
 export function safePluginAudit(record: PluginAuditRecord): PluginAuditRecord {
   const actions: PluginAuditAction[] = ['import', 'trust', 'install', 'uninstall', 'enable', 'disable', 'mcp-test', 'mcp-enable', 'mcp-disable', 'mcp-credential-save', 'mcp-credential-clear', 'runtime-sync', 'session-selection', 'skill-scope'];
-  if (!record || typeof record !== 'object' || !actions.includes(record.action) || !['success', 'failure', 'cancelled'].includes(record.result) || !record.detailRedacted || typeof record.detailRedacted !== 'object' || Array.isArray(record.detailRedacted) || !['jinggong', 'codex', 'claude_agent_sdk', undefined].includes(record.runtimeKind)) throw new Error('插件审计记录格式无效');
+  if (!record || typeof record !== 'object' || !actions.includes(record.action) || !['success', 'failure', 'cancelled'].includes(record.result) || !record.detailRedacted || typeof record.detailRedacted !== 'object' || Array.isArray(record.detailRedacted) || !['jinggong', 'codex', 'claude_agent_sdk', 'antigravity_sdk', 'antigravity_cli', undefined].includes(record.runtimeKind)) throw new Error('插件审计记录格式无效');
   const sanitize = (value: unknown, depth: number): unknown => {
     if (depth > 8) throw new Error('插件审计明细层级超出限制');
     if (value === null || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)) return value;

@@ -96,6 +96,37 @@ test('切换到 Jinggong Runtime 时替换其他 Runtime 的会话插件快照',
   }
 });
 
+test('已启用的全局 Skill 可被三大活跃 Runtime、跨会话与不同工作模式复用', async () => {
+  const root = await mkdtemp(join(process.env.TEMP ?? process.env.TMP ?? '.', 'jinggong-skill-cross-runtime-'));
+  const store = await LocalStore.open(join(root, 'agent.db'));
+  try {
+    const service = new PluginManagerService({ store, dataRoot: join(root, 'data'), executable: process.execPath, environment: home => ({ ...process.env, CODEX_HOME: home }) });
+    const source = await makePlugin(root);
+    const imported = await service.importPlugin({ path: source, sourceType: 'folder' });
+    await service.trustPlugin(imported.plugin.id, 'install');
+    await service.enablePlugin(imported.plugin.id, true);
+    const skill = (await service.listSkills(imported.plugin.id))[0];
+    await service.setSkillScope({ skillId: skill.id, scope: 'global' });
+    for (const [runtimeKind, workMode] of [['codex', 'development'], ['claude_agent_sdk', 'delivery'], ['antigravity_sdk', 'delivery']] as const) {
+      const session: Session = { id: `s-${runtimeKind}`, workMode, title: runtimeKind, workspacePath: root, status: 'running', createdAt: new Date().toISOString(), model: 'test-model', runtimeKind, runtimeThreadId: `th-${runtimeKind}` };
+      store.saveSession(session);
+      const snapshot = await service.syncSessionSkillSnapshot(session.id, runtimeKind);
+      assert.equal(snapshot.runtimeKind, runtimeKind);
+      assert.deepEqual(snapshot.skillIds, [skill.id]);
+      const context = { sessionId: session.id, threadId: session.runtimeThreadId!, turnId: `turn-${runtimeKind}`, userPrompt: 'review files' };
+      const listed = await service.handleSkillTool({ ...context, toolName: 'list_available_skills', arguments: {} });
+      assert.equal((listed.recommendations as Array<{ skillId: string }>)[0].skillId, skill.id);
+      const loaded = await service.handleSkillTool({ ...context, toolName: 'load_skill', arguments: { skillId: skill.id } });
+      assert.match(String(loaded.content), /Read-only review instructions/);
+    }
+    const inline = await service.inlineSkillContext({ sessionId: 'quick-chat-session', runtimeKind: 'codex', userPrompt: 'review files' });
+    assert.match(inline, /Read-only review instructions/);
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('PluginManagerService 默认扫描并导入 Codex 缓存插件', async () => {
   const root = await mkdtemp(join(process.env.TEMP ?? process.env.TMP ?? '.', 'jinggong-plugin-service-codex-'));
   const store = await LocalStore.open(join(root, 'agent.db'));

@@ -135,6 +135,7 @@ export interface ClaudeRuntimeOptions {
   requestDirectoryAccess?: () => Promise<Record<string, unknown>>;
   beforeWrite?: (relativePath: string, content: string | null) => Promise<void>;
   browser?: RuntimeOptions['browser'];
+  skillTools?: RuntimeOptions['skillTools'];
   toolGateway?: (request: RuntimeToolInvocation, execute: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>;
   sdkLoader?: ClaudeSdkLoader;
   env?: Record<string, string | undefined>;
@@ -540,11 +541,13 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
     let terminalResultFailure = false;
     let controlled: { names: string[]; server: McpSdkServerConfigWithInstance } | undefined;
     let documents: { names: string[]; server: McpSdkServerConfigWithInstance } | undefined;
+    let skills: { names: string[]; server: McpSdkServerConfigWithInstance } | undefined;
     try {
       const sdk = await this.loadSdk();
       controlled = controlledMode ? await this.controlledTools(sdk, session, controller) : undefined;
       documents = !controlled && this.options.authorizedDirectories ? await this.authorizedDocumentTools(sdk, session, controller) : undefined;
       const browser = !controlled && this.options.browser ? this.browserTools(sdk, session, controller, this.options.browser) : undefined;
+      skills = !controlled && this.options.skillTools ? this.skillMcpTools(sdk, session, controller, this.options.skillTools) : undefined;
       const additionalDirectories = controlled ? [] : await this.validateAdditionalDirectories(session.cwd, this.options.additionalDirectories ?? []);
       const controlledContent: SDKUserMessage['message']['content'] = images.length
         ? [{ type: 'text', text: prompt }, ...images]
@@ -576,9 +579,10 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
         } : this.options.runtimeAccess === 'confirm' ? { permissionMode: 'default' as const } : { permissionMode: 'bypassPermissions' as const, allowDangerouslySkipPermissions: true as const }),
         ...(enableNativeSubagents ? { agents: CLAUDE_DEFAULT_SUBAGENTS } : {}),
         ...(disableNativeSubagents ? { disallowedTools: ['Agent'] } : {}),
-        ...(!controlled && (documents || browser) ? { mcpServers: {
+        ...(!controlled && (documents || browser || skills) ? { mcpServers: {
           ...(documents ? { jinggong_documents: documents.server } : {}),
           ...(browser ? { jinggong_browser: browser } : {}),
+          ...(skills ? { jinggong_skills: skills.server } : {}),
         }, strictMcpConfig: true } : {}),
         includePartialMessages: true,
         ...(!controlled ? { systemPrompt: {
@@ -595,6 +599,7 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
           if (controlled) return controlled.names.includes(toolName) ? { behavior: 'allow' } : { behavior: 'deny', message: '当前会话只允许平台受控文件工具' };
           if (disableNativeSubagents && (toolName === 'Agent' || toolName === 'Task')) return { behavior: 'deny', message: '当前会话协作模式已禁用 Claude 原生子 Agent 工具' };
           if (browser && toolName === CLAUDE_BROWSER_TOOL_NAME) return { behavior: 'allow' };
+          if (skills?.names.includes(toolName)) return { behavior: 'allow' };
           if (toolName.startsWith('mcp__')) return documents?.names.includes(toolName) ? { behavior: 'allow' } : { behavior: 'deny', message: '当前会话未授权此 MCP 工具' };
           if (this.options.runtimeAccess === 'confirm') {
             const signal = AbortSignal.any([controller.signal, request.signal]);
@@ -666,7 +671,7 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
       session.query = undefined;
       session.inputQueue = undefined;
       session.pendingSteerIds = undefined;
-      await Promise.all([this.closeToolServer(controlled?.server), this.closeToolServer(documents?.server)]);
+      await Promise.all([this.closeToolServer(controlled?.server), this.closeToolServer(documents?.server), this.closeToolServer(skills?.server)]);
     }
   }
 
@@ -842,6 +847,34 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
     }, { alwaysLoad: true }));
     const server = sdk.createSdkMcpServer({ name: 'jinggong_documents', version: '1.0.0', tools, alwaysLoad: true });
     return { server, names: AUTHORIZED_DIRECTORY_TOOLS.map(definition => `mcp__jinggong_documents__${definition.name}`) };
+  }
+
+  private skillMcpTools(sdk: ClaudeSdkModule, session: ClaudeSession, controller: AbortController, skillTools: NonNullable<ClaudeRuntimeOptions['skillTools']>): { names: string[]; server: McpSdkServerConfigWithInstance } | undefined {
+    if (!sdk.tool || !sdk.createSdkMcpServer || !skillTools.definitions.length) return undefined;
+    const assertActive = () => {
+      if (this.closed || this.sessions.get(session.id) !== session || session.controller !== controller || controller.signal.aborted) throw new Error('Claude Skill 工具已不属于当前活动任务');
+    };
+    const turnId = randomUUID();
+    const tools = skillTools.definitions.map(definition => sdk.tool!(definition.name, definition.description, brokerInputShape((definition.inputSchema && typeof definition.inputSchema === 'object' && 'properties' in definition.inputSchema ? definition.inputSchema : { properties: {} }) as { properties: Record<string, unknown>; required?: readonly string[] }), async input => {
+      try {
+        assertActive();
+        const execute = async () => {
+          assertActive();
+          const result = await skillTools.call({ toolName: definition.name, arguments: input, threadId: session.id, turnId, requestId: randomUUID() });
+          assertActive();
+          return result;
+        };
+        const result = this.options.toolGateway
+          ? await this.options.toolGateway({ toolName: definition.name, arguments: input, threadId: session.id, turnId, requestId: randomUUID() }, execute)
+          : await execute();
+        assertActive();
+        return { content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
+      } catch (error) {
+        return { isError: true, content: [{ type: 'text' as const, text: redact(error instanceof Error ? error.message : String(error), this.options.apiKey) }] };
+      }
+    }, { alwaysLoad: true }));
+    const server = sdk.createSdkMcpServer({ name: 'jinggong_skills', version: '1.0.0', tools, alwaysLoad: true });
+    return { server, names: skillTools.definitions.map(definition => `mcp__jinggong_skills__${definition.name}`) };
   }
 
   private async validateCwd(cwd: string): Promise<string> {

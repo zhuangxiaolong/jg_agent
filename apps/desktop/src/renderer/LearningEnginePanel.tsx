@@ -18,7 +18,7 @@ export function LearningEnginePanel({ api, sessionId, task, onError }: { api: Le
   const [aiModel, setAiModel] = useState('');
   const [aiEvidenceIds, setAiEvidenceIds] = useState<string[]>([]);
   const [selectedExcerpt, setSelectedExcerpt] = useState('');
-  const [scope, setScope] = useState<'disabled' | 'project'>('disabled');
+  const [scope, setScope] = useState<'disabled' | 'project' | 'global'>('disabled');
   const [usage, setUsage] = useState<Awaited<ReturnType<LearningEngineApi['listUsage']>>>([]);
   const [busy, setBusy] = useState(false);
   const onErrorRef = useRef(onError);
@@ -101,7 +101,7 @@ export function LearningEnginePanel({ api, sessionId, task, onError }: { api: Le
         <button disabled={busy || candidate.status !== 'approved'} onClick={() => void run(async () => { const updated = await api.publishCandidate({ candidateId: candidate.id, expectedRevision: candidate.revision, scope }); setCandidate(updated); setCandidateId(updated.id); })}>发布到 Plugin Manager</button>
         <button disabled={busy || ['published', 'rejected', 'superseded'].includes(candidate.status)} onClick={() => void run(async () => { const updated = await api.rejectCandidate({ candidateId: candidate.id, expectedRevision: candidate.revision }); setCandidate(updated); setCandidateId(updated.id); })}>拒绝候选</button>
       </div>
-      {candidate.status === 'approved' && <label>发布范围<select value={scope} onChange={event => setScope(event.target.value as 'disabled' | 'project')}><option value="disabled">发布但保持禁用</option><option value="project">仅当前项目启用</option></select></label>}
+      {candidate.status === 'approved' && <label>发布范围<select value={scope} onChange={event => setScope(event.target.value as 'disabled' | 'project' | 'global')}><option value="disabled">发布但保持禁用</option><option value="global">全局复用（跨会话/跨模式）</option><option value="project">仅当前项目启用</option></select></label>}
       {validation && <div className="learning-findings"><strong>{validation.valid ? '格式可用；仍需人工审阅' : '存在阻断项'}</strong>{validation.findings.map((item, index) => <span key={`${item.code}-${index}`} className={item.severity === 'block' ? 'learning-block' : 'learning-warning'}>{item.code} · {item.message}（位置 {item.position}）</span>)}</div>}
     </div>}
     <div className="learning-usage"><strong>Skill 使用事件 · {usage.length} 条（仅加载不表示实际使用）</strong>

@@ -35,7 +35,7 @@ export interface SkillUsageEvent {
 export function skillCompatibilityStatus(runtimeKind: RuntimeKind, skillEnabled: boolean, pluginEnabled: boolean, pluginTrusted: boolean, contentValid = true): SkillCompatibilityStatus {
   if (!contentValid) return 'Invalid';
   if (!skillEnabled || !pluginEnabled || !pluginTrusted) return 'Unsupported';
-  if (runtimeKind === 'jinggong') return 'Full';
-  if (runtimeKind === 'codex') return 'Partial';
+  if (runtimeKind === 'jinggong' || runtimeKind === 'codex' || runtimeKind === 'claude_agent_sdk' || runtimeKind === 'antigravity_sdk') return 'Full';
+  if (runtimeKind === 'antigravity_cli') return 'Partial';
   return 'MetadataOnly';
 }

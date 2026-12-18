@@ -256,6 +256,7 @@ export class CodexRuntime {
     this.options.requestDirectoryAccess = options.requestDirectoryAccess;
     this.options.modelRequestGateway = options.modelRequestGateway;
     this.options.platformToolProvider = options.platformToolProvider;
+    this.options.skillTools = options.skillTools;
     this.options.onTurnStarted = options.onTurnStarted;
     this.options.executionRulesVersion = options.executionRulesVersion;
     this.options.onLifecycle = options.onLifecycle;
@@ -778,7 +779,7 @@ export class CodexRuntime {
       if ((!broker && !authorizedBroker) || !threadId || typeof params.turnId !== 'string' || !this.active.has(threadId) || this.active.get(threadId) !== params.turnId || ![null, undefined, 'functions'].includes(params.namespace)) throw new Error('文件工具未绑定当前会话与活动任务');
       if (!skillTool && !['list_project_files', 'read_project_file', 'write_project_file', 'delete_project_file', 'publish_change_plan', 'search_dictionary', 'read_dictionary', ...AUTHORIZED_DIRECTORY_TOOLS.map(tool => tool.name)].includes(params.tool)) throw new Error('未授权的项目或目录工具');
       if (authorizedTool && !authorizedBroker) throw new Error('当前会话没有启用授权目录读取');
-      if (!authorizedTool && !broker) throw new Error('项目工具未绑定当前项目');
+      if (!authorizedTool && !skillTool && !broker) throw new Error('项目工具未绑定当前项目');
       const dictionaryTool = params.tool === 'search_dictionary' || params.tool === 'read_dictionary';
       const executeTool = async (): Promise<Record<string, unknown>> => {
       if (skillTool) {

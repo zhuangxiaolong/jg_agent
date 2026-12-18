@@ -34,7 +34,7 @@ export interface LearningEngineApi {
   generateAiDraft(input: { candidateId: string; expectedRevision: number; providerId: string; model: string; selectedEvidenceIds: string[]; selectedExcerpt?: string }): Promise<LearningCandidate>;
   validateCandidate(candidateId: string): Promise<LearningValidationResult>;
   approveCandidate(input: { candidateId: string; expectedRevision: number }): Promise<LearningCandidate>;
-  publishCandidate(input: { candidateId: string; expectedRevision: number; scope: 'disabled' | 'project' }): Promise<LearningCandidate>;
+  publishCandidate(input: { candidateId: string; expectedRevision: number; scope: 'disabled' | 'project' | 'global' }): Promise<LearningCandidate>;
   rejectCandidate(input: { candidateId: string; expectedRevision: number }): Promise<LearningCandidate>;
   listUsage(sessionId: string): Promise<LearningUsageRecord[]>;
   submitFeedback(input: { eventId: string; feedback: LearningFeedback }): Promise<void>;

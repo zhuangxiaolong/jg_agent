@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { matchSkills, type SkillMatcherCandidate } from '../packages/plugin-manager/src/skill-matcher';
+import { skillCompatibilityStatus } from '../packages/domain/src/skill-intelligence';
 
 const candidate = (overrides: Partial<SkillMatcherCandidate> = {}): SkillMatcherCandidate => ({
   skillId: 'mes:release', pluginId: 'mes', name: 'MES 发布检查', description: '发布前检查版本和构建', tags: ['发布', '构建'],
@@ -41,4 +42,9 @@ test('项目系统信息可作为次级匹配信号，排序稳定', () => {
     projectSystem: 'MES',
   };
   assert.deepEqual(matchSkills(input).map(item => item.skillId), ['a', 'b']);
+  assert.equal(skillCompatibilityStatus('jinggong', true, true, true), 'Full');
+  assert.equal(skillCompatibilityStatus('codex', true, true, true), 'Full');
+  assert.equal(skillCompatibilityStatus('claude_agent_sdk', true, true, true), 'Full');
+  assert.equal(skillCompatibilityStatus('antigravity_sdk', true, true, true), 'Full');
+  assert.equal(skillCompatibilityStatus('antigravity_cli', true, true, true), 'Partial');
 });
