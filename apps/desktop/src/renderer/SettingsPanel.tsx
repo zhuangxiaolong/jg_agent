@@ -14,15 +14,13 @@ import { SessionDataSettings } from './SessionDataSettings';
 import { OperationManualsPanel } from './OperationManualsPanel';
 import { ExpertCenter } from './ExpertCenter';
 import { KnowledgeCenter } from './KnowledgeCenter';
-import { UsagePanel } from './UsagePanel';
 import './provider-models.css';
 import './settings-feedback.css';
 
-export type SettingsTab = 'providers' | 'appearance' | 'profile' | 'about' | 'jira' | 'documents' | 'requirements' | 'memories' | 'updates' | 'runtime' | 'wecom' | 'plugins' | 'sessions' | 'manuals' | 'experts' | 'knowledge' | 'usage';
+export type SettingsTab = 'general' | 'providers' | 'appearance' | 'jira' | 'documents' | 'requirements' | 'memories' | 'updates' | 'runtime' | 'wecom' | 'plugins' | 'sessions' | 'manuals' | 'experts' | 'knowledge';
 type Tab = SettingsTab;
 const tabs: { id: Tab; name: string; icon: 'box' | 'layers' | 'branch' | 'file' | 'chat' | 'shield' | 'refresh' | 'terminal' | 'edit' }[] = [
-  { id: 'providers', name: '模型中转站', icon: 'box' }, { id:'experts',name:'专家中心',icon:'layers' }, { id:'knowledge',name:'知识中心',icon:'layers' }, { id: 'appearance', name: '外观', icon: 'layers' }, { id: 'profile', name: '关于我', icon: 'edit' }, { id: 'about', name: '关于', icon: 'layers' },
-  { id: 'usage', name: '用量成本', icon: 'layers' },
+  { id: 'general', name: '通用设置', icon: 'layers' }, { id: 'providers', name: '模型中转站', icon: 'box' }, { id:'experts',name:'专家中心',icon:'layers' }, { id:'knowledge',name:'知识中心',icon:'layers' }, { id: 'appearance', name: '外观', icon: 'layers' },
   { id: 'jira', name: 'Jira 连接', icon: 'branch' }, { id: 'runtime', name: '运行时', icon: 'terminal' }, { id: 'plugins', name: '插件管理', icon: 'box' }, { id: 'sessions', name: '会话与数据', icon: 'chat' }, { id: 'wecom', name: '企业微信通知', icon: 'chat' }, { id: 'updates', name: '更新', icon: 'refresh' }, { id: 'documents', name: '数据字典', icon: 'file' }, { id: 'manuals', name: '产品手册', icon: 'file' }, { id: 'requirements', name: '开发要求与规范', icon: 'shield' }, { id: 'memories', name: '记忆', icon: 'chat' },
 ];
 const failure = readableError;
@@ -32,8 +30,8 @@ function validateUrl(value: string) {
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw new Error('请输入不含认证信息、查询参数的 HTTPS 地址。');
   return value.trim().replace(/\/$/, '');
 }
-export function SettingsPanel({ settings, sessions, projects, currentProjectId, onImportCompleted, onRuntimeChecked, onOpenUsageDashboard, onChanged, onClose, initialTab = 'providers', mode }: {
-  settings: SettingsSnapshot; sessions: Session[]; projects: Project[]; currentProjectId?: string; onImportCompleted?: (sessionId?: string) => Promise<void>; onRuntimeChecked?: (kind: RuntimeKind, health: RuntimeHealth) => void; onOpenUsageDashboard?: () => void; onChanged: (settings: SettingsSnapshot) => void; onClose: () => void; initialTab?: Tab;
+export function SettingsPanel({ settings, sessions, projects, currentProjectId, onImportCompleted, onRuntimeChecked, onChanged, onClose, initialTab = 'providers', mode }: {
+  settings: SettingsSnapshot; sessions: Session[]; projects: Project[]; currentProjectId?: string; onImportCompleted?: (sessionId?: string) => Promise<void>; onRuntimeChecked?: (kind: RuntimeKind, health: RuntimeHealth) => void; onChanged: (settings: SettingsSnapshot) => void; onClose: () => void; initialTab?: Tab;
   mode: WorkMode;
 }) {
   const api = window.jinggong;
@@ -74,11 +72,9 @@ export function SettingsPanel({ settings, sessions, projects, currentProjectId, 
     <div className="settings-body"><nav className="settings-navigation" aria-label="设置分类">{visibleTabs.map(item => <button key={item.id} className={item.id === tab ? 'selected' : ''} onClick={() => setTab(item.id)} disabled={pending}><Icon name={item.icon} />{item.name}</button>)}</nav>
       <div className="settings-content">
         {feedback && <div className={`settings-feedback ${feedback.kind === 'error' ? 'form-error' : 'settings-notice'}`} role={feedback.kind === 'error' ? 'alert' : 'status'}><Icon name={feedback.kind === 'error' ? 'alert' : 'check'} /><span>{feedback.text}</span><button type="button" className="icon-button" aria-label="关闭设置提示" title="关闭提示" onClick={() => setFeedback(null)}><Icon name="close" /></button></div>}
+        {tab === 'general' && <GeneralSettings snapshot={snapshot} pending={pending} act={act} api={api} />}
         {tab === 'providers' && <Providers profiles={snapshot.providers} sessionModelDefaults={snapshot.sessionModelDefaults} pending={pending} act={act} api={api} />}
-        {tab === 'usage' && <UsagePanel onOpenDashboard={onOpenUsageDashboard ? () => { onClose(); onOpenUsageDashboard(); } : undefined} />}
         {tab === 'appearance' && <Appearance preferences={snapshot.preferences} pending={pending} act={act} api={api} />}
-        {tab === 'profile' && <ProfileSettings preferences={snapshot.preferences} pending={pending} act={act} api={api} />}
-        {tab === 'about' && <About version={snapshot.appVersion} />}
         {tab === 'jira' && <Jira snapshot={snapshot} pending={pending} act={act} api={api} />}
         {tab === 'runtime' && <label className="settings-form">交付验证有效期 <select aria-label="交付验证有效期" disabled={pending} value={snapshot.preferences.verificationMaxAgeHours ?? 24} onChange={event => { const verificationMaxAgeHours = Number(event.target.value); void act(() => api.savePreferences({ ...snapshot.preferences, verificationMaxAgeHours }), '交付验证有效期已保存。'); }}>{[1, 6, 12, 24, 48, 72, 168, 720].map(hours => <option key={hours} value={hours}>{hours} 小时</option>)}</select></label>}
         {tab === 'runtime' && <RuntimeSettings access={snapshot.runtimeAccess ?? 'full'} antigravity={snapshot.antigravity} pending={pending} api={api} act={act} onRuntimeChecked={onRuntimeChecked} />}
@@ -100,6 +96,51 @@ interface Operations { api: DesktopApi; pending: boolean; act: (work: () => Prom
 
 function updateText(status: UpdateStatus): string {
   return status.message || ({ disabled: '在线更新不可用', idle: '等待检查', checking: '正在检查更新…', available: '发现新版本', downloading: '正在下载更新…', downloaded: '更新已下载', 'not-available': '当前已是最新版本', error: '更新检查失败' } as Record<string, string>)[status.state];
+}
+
+function GeneralSettings({ snapshot, api, act, pending }: Operations & { snapshot: SettingsSnapshot }) {
+  const savedMemory = snapshot.memorySettings as Partial<SettingsSnapshot['memorySettings']> | undefined;
+  const memorySettings: SettingsSnapshot['memorySettings'] = {
+    autoCaptureEnabled: savedMemory?.autoCaptureEnabled ?? true,
+    globalInjectionEnabled: savedMemory?.globalInjectionEnabled ?? true,
+    projectInjectionEnabled: savedMemory?.projectInjectionEnabled ?? true,
+    codexMemoryInjectionEnabled: savedMemory?.codexMemoryInjectionEnabled ?? true,
+    maxItems: savedMemory?.maxItems ?? 20,
+    maxChars: savedMemory?.maxChars ?? 10000,
+    autoSkillCaptureEnabled: savedMemory?.autoSkillCaptureEnabled ?? true,
+    periodicScanEnabled: savedMemory?.periodicScanEnabled ?? true,
+    periodicScanIntervalHours: savedMemory?.periodicScanIntervalHours ?? 4,
+    defaultLearnedSkillScope: savedMemory?.defaultLearnedSkillScope ?? 'global',
+  };
+  return <div className="general-settings-stack">
+    <section aria-label="自动记忆与技能学习">
+      <div className="section-heading"><div><h3>自动记忆与技能学习</h3><p>支持会话后自动沉淀与固定周期后台静默扫描，自动提取有价值的长期记忆和可复用 Skill，无需人工确认。</p></div></div>
+      <div className="settings-form">
+        <div className="memory-controls">
+          <label><input type="checkbox" checked={memorySettings.autoCaptureEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, autoCaptureEnabled: event.target.checked }), '自动记忆设置已保存。')} />会话后自动提取记忆</label>
+          <label><input type="checkbox" checked={memorySettings.autoSkillCaptureEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, autoSkillCaptureEnabled: event.target.checked }), '自动技能沉淀设置已保存。')} />会话后自动沉淀技能</label>
+          <label><input type="checkbox" checked={memorySettings.periodicScanEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, periodicScanEnabled: event.target.checked }), '定期静默扫描设置已保存。')} />固定周期静默扫描会话</label>
+        </div>
+        <div className="general-learning-fields">
+          <label>固定扫描周期
+            <select aria-label="固定扫描周期" disabled={pending || !memorySettings.periodicScanEnabled} value={memorySettings.periodicScanIntervalHours} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, periodicScanIntervalHours: Number(event.target.value) }), '固定扫描周期已保存。')}>
+              {[1, 2, 4, 6, 8, 12, 24, 72, 168].map(hours => <option key={hours} value={hours}>每 {hours} 小时{hours === 4 ? '（默认）' : ''}</option>)}
+            </select>
+          </label>
+          <label>新沉淀 Skill 默认生效范围
+            <select aria-label="新沉淀 Skill 默认生效范围" disabled={pending} value={memorySettings.defaultLearnedSkillScope} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, defaultLearnedSkillScope: event.target.value as 'global' | 'project' | 'disabled' }), '默认 Skill 生效范围已保存。')}>
+              <option value="global">全局生效（默认）</option>
+              <option value="project">仅当前项目</option>
+              <option value="disabled">暂不启用</option>
+            </select>
+          </label>
+        </div>
+        <p className="field-hint">混合模式默认开启：会话完成时自动评估并沉淀，同时按固定周期（默认 4 小时）在后台静默补扫已完成会话，默认全局生效且自动拦截凭据与敏感信息。</p>
+      </div>
+    </section>
+    <ProfileSettings preferences={snapshot.preferences} pending={pending} act={act} api={api} />
+    <About version={snapshot.appVersion} />
+  </div>;
 }
 
 function About({ version }: { version: string }) {

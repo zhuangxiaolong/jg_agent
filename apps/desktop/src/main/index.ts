@@ -51,6 +51,7 @@ import { idSchema, jiraIssueKeySchema, jiraProjectScopeSchema, redact } from './
 import { SessionFollowups } from './session-followups';
 import { SessionGitService } from './session-git';
 import { rememberCompletedSession } from './session-memory';
+import { AutoLearningService } from './auto-learning';
 import { SessionRuntimes } from './session-runtimes';
 import { resetRuntimeAfterReadAccessChange, sessionReadAccess, SessionTurnService } from './session-turn-service';
 import { SettingsService } from './settings';
@@ -105,7 +106,7 @@ let window: BrowserWindow, store: LocalStore, git: GitConnector, sessionGit: Ses
 let wecomNotifications: WeComDesktopNotificationService, workspaceService: WorkspaceService, pluginManager: PluginManagerService;
 let images: JiraImageStore, contextEngine: DesktopContextEngine, turnService: SessionTurnService;
 let tray: Tray | undefined, runtimePrewarm: RuntimePrewarmService | undefined, codexAppServerPrewarm: CodexAppServerPrewarm | undefined, antigravityPrewarm: AntigravityPrewarmPool | undefined;
-let agentTaskRunner: AgentTaskRunner | undefined, deliverySchedules: DeliverySchedules | undefined;
+let agentTaskRunner: AgentTaskRunner | undefined, deliverySchedules: DeliverySchedules | undefined, autoLearningService: AutoLearningService | undefined;
 let performanceService: DesktopPerformanceService | undefined, usageTracker: UsageTracker | undefined, operationManualLibrary: OperationManualLibrary | undefined, knowledgeEngine: KnowledgeEngine | undefined;
 const runtimes = new SessionRuntimes();
 
@@ -306,6 +307,7 @@ function emit(sessionId: string, type: AgentEvent['type'], text: string, request
       store.saveSession(completed);
       try { rememberCompletedSession(store, completed, { enabled: store.getMemorySettings()?.autoCaptureEnabled !== false, knownSecrets: settings.memorySecrets() }); }
       catch { console.warn('[session-memory] 本轮内容未通过记忆检查，已跳过自动摘录'); }
+      if (autoLearningService) void autoLearningService.handleSessionCompleted(completed, { skipMemory: true }).catch(() => undefined);
     }
   }
   if (type === 'status' && ['completed', 'failed', 'interrupted'].includes(text) && wecomNotifications) {
@@ -404,6 +406,14 @@ if (primaryInstance) app.whenReady().then(async () => {
   sessionGit = new SessionGitService(git, path.join(dataRoot, 'session-git'));
   await migrateLegacySessionWorkspaces();
   settings = new SettingsService(store, dataRoot, assertIdle, app.getVersion());
+  autoLearningService = new AutoLearningService({
+    store,
+    dataRoot,
+    pluginManager,
+    getKnownSecrets: () => settings.memorySecrets(),
+    redact: text => settings.redact(text),
+    isBusy: () => quitting || shutdownStarted || gitBusy || creating.size > 0,
+  });
   contextEngine = new DesktopContextEngine(store, text => redact(text) !== text, () => settings.credentialScanner());
   knowledgeEngine = new KnowledgeEngine(store, git, () => operationManualLibrary, contextEngine);
   if (process.platform === 'win32') app.setLoginItemSettings({ openAtLogin: store.getPreferences().startWithWindows !== false, args: ['--hidden'] });
@@ -533,6 +543,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     removeConversationAttachments: session => attachments.removeForSession(session),
     removeEmptyConversationWorkspace,
     emitToRenderer: (channel, payload) => { if (window && !window.isDestroyed()) window.webContents.send(channel, payload); },
+    onMemorySettingsChanged: () => { autoLearningService?.reschedule(false); },
     registerDeliverySchedules: h => {
       deliverySchedules = new DeliverySchedules({
         store, handle: h, providers: () => settings.profiles(),
@@ -552,6 +563,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   await window.loadFile(rendererFile);
   if (startupHidden) window.minimize();
   deliverySchedules?.start();
+  autoLearningService?.start();
   if (app.isPackaged) {
     const updateConfig = path.join(process.resourcesPath, 'app-update.yml');
     const updateConfigText = existsSync(updateConfig) ? readFileSync(updateConfig, 'utf8') : '';
@@ -578,6 +590,7 @@ app.on('window-all-closed', () => app.quit());
 app.on('before-quit', event => {
   if (!primaryInstance) return;
   deliverySchedules?.stop();
+  autoLearningService?.stop();
   if (installingUpdate) return;
   const finishShutdown = (installUpdate: boolean) => {
     const tickets = runs.tickets;

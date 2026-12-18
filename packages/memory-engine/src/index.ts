@@ -7,7 +7,11 @@ export const DEFAULT_MEMORY_SETTINGS: MemorySettings = {
   projectInjectionEnabled: true,
   codexMemoryInjectionEnabled: true,
   maxItems: 20,
-  maxChars: 10000
+  maxChars: 10000,
+  autoSkillCaptureEnabled: true,
+  periodicScanEnabled: true,
+  periodicScanIntervalHours: 4,
+  defaultLearnedSkillScope: 'global'
 };
 
 const sensitivePatterns: Array<[string, RegExp]> = [
@@ -60,7 +64,11 @@ export function normalizeMemorySettings(value: Partial<MemorySettings> | undefin
     projectInjectionEnabled: typeof value?.projectInjectionEnabled === 'boolean' ? value.projectInjectionEnabled : DEFAULT_MEMORY_SETTINGS.projectInjectionEnabled,
     codexMemoryInjectionEnabled: typeof value?.codexMemoryInjectionEnabled === 'boolean' ? value.codexMemoryInjectionEnabled : DEFAULT_MEMORY_SETTINGS.codexMemoryInjectionEnabled,
     maxItems: typeof value?.maxItems === 'number' && Number.isInteger(value.maxItems) && value.maxItems >= 1 && value.maxItems <= 20 ? value.maxItems : DEFAULT_MEMORY_SETTINGS.maxItems,
-    maxChars: typeof value?.maxChars === 'number' && Number.isInteger(value.maxChars) && value.maxChars >= 500 && value.maxChars <= 10000 ? value.maxChars : DEFAULT_MEMORY_SETTINGS.maxChars
+    maxChars: typeof value?.maxChars === 'number' && Number.isInteger(value.maxChars) && value.maxChars >= 500 && value.maxChars <= 10000 ? value.maxChars : DEFAULT_MEMORY_SETTINGS.maxChars,
+    autoSkillCaptureEnabled: typeof value?.autoSkillCaptureEnabled === 'boolean' ? value.autoSkillCaptureEnabled : DEFAULT_MEMORY_SETTINGS.autoSkillCaptureEnabled,
+    periodicScanEnabled: typeof value?.periodicScanEnabled === 'boolean' ? value.periodicScanEnabled : DEFAULT_MEMORY_SETTINGS.periodicScanEnabled,
+    periodicScanIntervalHours: typeof value?.periodicScanIntervalHours === 'number' && Number.isInteger(value.periodicScanIntervalHours) && value.periodicScanIntervalHours >= 1 && value.periodicScanIntervalHours <= 168 ? value.periodicScanIntervalHours : DEFAULT_MEMORY_SETTINGS.periodicScanIntervalHours,
+    defaultLearnedSkillScope: value?.defaultLearnedSkillScope === 'global' || value?.defaultLearnedSkillScope === 'project' || value?.defaultLearnedSkillScope === 'disabled' ? value.defaultLearnedSkillScope : DEFAULT_MEMORY_SETTINGS.defaultLearnedSkillScope
   };
 }
 

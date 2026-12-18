@@ -50,7 +50,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const [notice, setNotice] = useTransientError();
   const [busy, setBusy] = useState('');
   const [showSettings, setShowSettings] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('providers');
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
   const [newSessionMenu, setNewSessionMenu] = useState<{ x: number; y: number } | null>(null);
   const [browserStates, setBrowserStates] = useState<Record<string, BrowserPanelState>>({});
   const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
@@ -231,7 +231,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     return () => document.removeEventListener('keydown', shortcut);
   }, [data, busy, projectId, actions.bindProjectId, actions.baseBranch, sessionId, sessionRuntimeKind]);
 
-  function openSettings(tab: SettingsTab = 'providers') { if (sessionId) void actions.discardEmptySession(sessionId, true); setSettingsTab(tab); setShowSettings(true); }
+  function openSettings(tab: SettingsTab = 'general') { if (sessionId) void actions.discardEmptySession(sessionId, true); setSettingsTab(tab); setShowSettings(true); }
   async function importedShare(targetId?: string) {
     const next = await refresh();
     if (!targetId || !boot.isCurrentMode(mode)) return;
@@ -445,7 +445,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
         <div id="activity-events" className="activity-events" role="region" aria-labelledby={activityTab === 'output' ? 'activity-output-tab' : 'activity-tools-tab'} tabIndex={0}>{layout.bottomVisible ? (activityEvents.length ? activityEvents.map(event => <div key={event.id} className={`activity-event activity-${event.type}`}><time dateTime={event.createdAt}>{time(event.createdAt)}</time><span>{event.type === 'tool' ? '工具' : event.type === 'error' ? '错误' : '状态'}</span><pre>{event.type === 'tool' ? toolPlatformText(event.text) : event.type === 'status' && event.text in statusLabels ? statusLabels[event.text as SessionStatus] : engineText(event.text)}</pre></div>) : <div className="activity-empty"><Icon name="terminal" /><span>{session ? activityTab === 'tools' ? '当前会话尚无工具活动，执行后的真实工具事件会显示在这里。' : '当前会话尚无运行输出，状态、错误与工具事件会显示在这里。' : '选择会话后查看真实运行输出与工具活动。'}</span></div>) : null}<div ref={activityEndRef} /></div>
       </section>
     </div>
-    {showSettings && data?.settings && <SettingsPanel mode={mode} settings={data.settings} sessions={data.sessions} projects={data.projects} currentProjectId={projectId} onImportCompleted={importedShare} onRuntimeChecked={boot.runtimeChecked} onOpenUsageDashboard={() => { setSessionSettingsOpen(false); setSchedulesOpen(false); setSessionId(''); setUsageOpen(true); }} initialTab={settingsTab} onClose={() => setShowSettings(false)} onChanged={boot.settingsChanged} />}
+    {showSettings && data?.settings && <SettingsPanel mode={mode} settings={data.settings} sessions={data.sessions} projects={data.projects} currentProjectId={projectId} onImportCompleted={importedShare} onRuntimeChecked={boot.runtimeChecked} initialTab={settingsTab} onClose={() => setShowSettings(false)} onChanged={boot.settingsChanged} />}
     {deliveryProjectDialogOpen && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) setDeliveryProjectDialogOpen(false); }}><form className="settings-modal delivery-project-modal" onSubmit={event => void addDeliveryProject(event)}><div className="modal-heading"><span className="modal-icon"><Icon name="folder" /></span><div><h2>新建交付项目</h2><p>填写项目名称以开始归档交付会话</p></div><button type="button" className="icon-button" aria-label="关闭" disabled={!!busy} onClick={() => setDeliveryProjectDialogOpen(false)}><Icon name="close" /></button></div><label htmlFor="delivery-project-name">项目名称</label><input id="delivery-project-name" name="name" autoFocus maxLength={120} placeholder="例如：佛山工厂 MES 上线" value={deliveryProjectName} onChange={event => setDeliveryProjectName(event.target.value)} disabled={!!busy} />{error && <div className="form-error" role="alert"><Icon name="alert" />{error}</div>}<div className="modal-actions"><button type="button" className="secondary-button" disabled={!!busy} onClick={() => setDeliveryProjectDialogOpen(false)}>取消</button><button type="submit" className="primary-button" disabled={!deliveryProjectName.trim() || !!busy}>{busy === 'project' ? '正在创建…' : '创建项目'}</button></div></form></div>}
   </div>;
 }

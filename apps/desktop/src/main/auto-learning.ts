@@ -1,0 +1,425 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { AgentEvent, MemorySettings, Session, SkillScope } from '../../../../packages/domain/src';
+import { normalizeMemorySettings, scanMemoryText } from '../../../../packages/memory-engine/src';
+import { inspectPluginDirectory } from '../../../../packages/plugin-manager/src';
+import type { LocalStore } from '../../../../packages/storage/src';
+import { scanLearningText } from './learning-engine';
+import type { PluginManagerService } from './plugin-manager';
+import { rememberCompletedSession, rememberSessionAllTurns } from './session-memory';
+
+export interface ScannedSessionRecord {
+  lastEventId: string;
+  scannedAt: string;
+  memoriesSaved: number;
+  skillPublished?: boolean;
+  publishedPluginId?: string;
+}
+
+export interface AutoLearningState {
+  lastScanAt?: string;
+  scannedSessions: Record<string, ScannedSessionRecord>;
+}
+
+export interface AutoLearningScanSummary {
+  scannedCount: number;
+  memoriesSaved: number;
+  skillsPublished: number;
+  skippedReason?: string;
+}
+
+export interface AutoSkillDraft {
+  title: string;
+  skillName: string;
+  description: string;
+  systemScope: Array<'MES5' | 'MES6' | 'WMS' | 'GENERAL'>;
+  markdown: string;
+  fingerprint: string;
+}
+
+interface CompletedTurn {
+  users: string[];
+  assistant: string;
+  toolCount: number;
+}
+
+const MAX_SCANNED_SESSIONS = 500;
+const MAX_SESSIONS_PER_SCAN = 50;
+const STARTUP_CATCHUP_DELAY_MS = 60_000;
+
+function shortHash(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 8);
+}
+
+function asciiSlug(value: string): string {
+  return value.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32);
+}
+
+function normalizeTitleKey(value: string): string {
+  return value.normalize('NFKC').replace(/[\s\p{P}]+/gu, '').toLocaleLowerCase();
+}
+
+function stripAttachments(text: string): string {
+  return text.split(/\r?\n?【本轮上传附件】/, 1)[0].trim();
+}
+
+function collectCompletedTurns(events: AgentEvent[]): CompletedTurn[] {
+  const turns: CompletedTurn[] = [];
+  let users: string[] = [];
+  let messages: string[] = [];
+  let deltas: string[] = [];
+  let toolCount = 0;
+  for (const event of events) {
+    if (event.type === 'user') {
+      const cleaned = stripAttachments(event.text);
+      if (cleaned) users.push(cleaned);
+    } else if (event.type === 'message') {
+      if (event.text.trim()) messages.push(event.text.trim());
+    } else if (event.type === 'delta') {
+      if (event.text) deltas.push(event.text);
+    } else if (event.type === 'tool') {
+      toolCount += 1;
+    } else if (event.type === 'status' && event.text === 'completed') {
+      const assistant = (messages.length ? messages.join('\n\n') : deltas.join('')).trim();
+      if (users.length || assistant) turns.push({ users, assistant, toolCount });
+      users = []; messages = []; deltas = []; toolCount = 0;
+    } else if (event.type === 'status' && ['failed', 'interrupted'].includes(event.text)) {
+      users = []; messages = []; deltas = []; toolCount = 0;
+    }
+  }
+  return turns;
+}
+
+function inferSystemScope(session: Session, combinedText: string): Array<'MES5' | 'MES6' | 'WMS' | 'GENERAL'> {
+  const scopes = new Set<'MES5' | 'MES6' | 'WMS' | 'GENERAL'>();
+  if (session.system === 'MES5' || session.system === 'MES6' || session.system === 'WMS') scopes.add(session.system);
+  if (/\bMES5\b|JZ\.IMS/i.test(combinedText)) scopes.add('MES5');
+  if (/\bMES6\b|iMES/i.test(combinedText)) scopes.add('MES6');
+  if (/\bWMS\b/i.test(combinedText)) scopes.add('WMS');
+  if (!scopes.size) scopes.add('GENERAL');
+  return [...scopes];
+}
+
+function extractStructuredSteps(text: string): string[] {
+  const withoutCode = text.replace(/```[\s\S]*?(?:```|$)/g, '').replace(/~~~[\s\S]*?(?:~~~|$)/g, '');
+  const steps: string[] = [];
+  for (const rawLine of withoutCode.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.length < 8 || line.length > 260) continue;
+    if (/^(?:\d+[.)、]|[-*+]\s+|#{2,4}\s+)/.test(line)) {
+      const cleaned = line.replace(/^(?:\d+[.)、]\s*|[-*+]\s+|#{2,4}\s+)/, '').replace(/\*\*|__/g, '').trim();
+      if (cleaned.length >= 6 && !steps.includes(cleaned)) steps.push(cleaned);
+      if (steps.length >= 8) break;
+    }
+  }
+  return steps;
+}
+
+function redactKnownSecrets(text: string, redactFn: (value: string) => string, knownSecrets: string[]): string {
+  let value = redactFn(text);
+  for (const secret of knownSecrets) {
+    if (secret) value = value.split(secret).join('[已脱敏]');
+  }
+  return value;
+}
+
+export function evaluateSessionForAutoSkill(
+  session: Session,
+  events: AgentEvent[],
+  options: { redact?: (text: string) => string; knownSecrets?: string[] } = {}
+): AutoSkillDraft | null {
+  if (session.status !== 'completed' || session.imported) return null;
+  const turns = collectCompletedTurns(events);
+  if (!turns.length) return null;
+
+  const userTexts = turns.flatMap(turn => turn.users);
+  const assistantTexts = turns.map(turn => turn.assistant).filter(Boolean);
+  const totalTools = turns.reduce((sum, turn) => sum + turn.toolCount, 0);
+  const combinedUsers = userTexts.join('\n');
+  const combinedAssistant = assistantTexts.join('\n\n');
+  if (!userTexts.length || combinedAssistant.length < 60) return null;
+
+  const explicitSkillCue = /(?:形成|沉淀|总结|提炼|固化|整理).{0,10}(?:技能|Skill|流程|规范|步骤|模板|方法|SOP)/i.test(combinedUsers)
+    || /(?:以后|今后|每次|统一|固定|通用).{0,14}(?:按这个|流程|步骤|规范|核对|排查|校验|执行)/i.test(combinedUsers);
+  const steps = extractStructuredSteps(combinedAssistant);
+  const multiStepWorkflow = (totalTools >= 2 || turns.length >= 2) && steps.length >= 2 && combinedAssistant.length >= 80;
+  if (!explicitSkillCue && !multiStepWorkflow) return null;
+
+  const redactFn = options.redact ?? (value => value);
+  const knownSecrets = options.knownSecrets ?? [];
+  const rawTitle = (session.alias || session.title || userTexts[0] || '自动沉淀技能').replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
+  const title = redactKnownSecrets(rawTitle, redactFn, knownSecrets).trim() || '自动沉淀技能';
+  const fingerprint = shortHash(`${normalizeTitleKey(title)}:${session.system ?? 'GENERAL'}`);
+  const ascii = asciiSlug(title);
+  const skillName = `auto-${ascii ? `${ascii}-` : ''}${fingerprint}`;
+  const description = `从已完成会话自动沉淀的可复用流程：${title}`.slice(0, 200);
+  const systemScope = inferSystemScope(session, `${title}\n${combinedUsers}\n${combinedAssistant}`);
+
+  const goals = userTexts.slice(0, 4).map(item => redactKnownSecrets(item.replace(/[\r\n]+/g, ' ').slice(0, 180), redactFn, knownSecrets));
+  const stepLines = (steps.length ? steps : combinedAssistant.split(/[。！？\r\n]+/).map(s => s.trim()).filter(s => s.length >= 10).slice(0, 5))
+    .slice(0, 8)
+    .map((step, index) => `${index + 1}. ${redactKnownSecrets(step, redactFn, knownSecrets)}`);
+  const escapedDesc = description.replaceAll("'", "''");
+  const markdown = [
+    '---',
+    `name: ${skillName}`,
+    `description: '${escapedDesc}'`,
+    '---',
+    '',
+    `# ${title}`,
+    '',
+    '## 适用场景',
+    '',
+    `- 适用系统：${systemScope.join(' / ')}`,
+    `- 来源会话：${session.id}`,
+    ...goals.map(goal => `- 典型需求：${goal}`),
+    '',
+    '## 执行步骤',
+    '',
+    ...stepLines,
+    '',
+    '## 注意事项',
+    '',
+    '- 本技能由系统根据已完成会话静默沉淀，执行时请结合当前工作区实际代码与环境核对。',
+    '- 严禁在技能或输出中写入明文密码、API Key、Token 或客户敏感数据。',
+    ''
+  ].join('\n');
+
+  if (scanLearningText(markdown).some(finding => finding.severity === 'block')) return null;
+  if (!scanMemoryText(markdown, knownSecrets).safe) return null;
+  return { title, skillName, description, systemScope, markdown, fingerprint };
+}
+
+export interface AutoLearningServiceOptions {
+  store: LocalStore;
+  dataRoot: string;
+  pluginManager: PluginManagerService;
+  getKnownSecrets: () => string[];
+  redact: (text: string) => string;
+  isBusy?: () => boolean;
+}
+
+export class AutoLearningService {
+  private intervalTimer?: ReturnType<typeof setInterval>;
+  private startupTimer?: ReturnType<typeof setTimeout>;
+  private scanning = false;
+  private stopped = false;
+
+  constructor(private readonly options: AutoLearningServiceOptions) {}
+
+  getState(): AutoLearningState {
+    const saved = this.options.store.getAutoLearningState<AutoLearningState>();
+    return {
+      ...(saved?.lastScanAt ? { lastScanAt: saved.lastScanAt } : {}),
+      scannedSessions: saved?.scannedSessions && typeof saved.scannedSessions === 'object' ? { ...saved.scannedSessions } : {},
+    };
+  }
+
+  private saveState(state: AutoLearningState): void {
+    const entries = Object.entries(state.scannedSessions)
+      .sort((left, right) => (right[1].scannedAt ?? '').localeCompare(left[1].scannedAt ?? ''))
+      .slice(0, MAX_SCANNED_SESSIONS);
+    this.options.store.saveAutoLearningState<AutoLearningState>({
+      ...(state.lastScanAt ? { lastScanAt: state.lastScanAt } : {}),
+      scannedSessions: Object.fromEntries(entries),
+    });
+  }
+
+  private getSettings(): MemorySettings {
+    return normalizeMemorySettings(this.options.store.getMemorySettings());
+  }
+
+  private async publishAutoSkill(session: Session, draft: AutoSkillDraft, scopePreference: MemorySettings['defaultLearnedSkillScope']): Promise<string | undefined> {
+    const safeSessionId = session.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || shortHash(session.id);
+    const candidateId = `auto-session-${safeSessionId}`;
+    const existingPlugins = this.options.store.listPlugins().filter(plugin => plugin.origin === 'learned');
+    if (existingPlugins.some(plugin => plugin.sourceCandidateId === candidateId || plugin.name === `learned-${draft.skillName}`)) {
+      return undefined;
+    }
+    const existingSkills = await this.options.pluginManager.listSkills();
+    if (existingSkills.some(skill => skill.name === draft.skillName)) return undefined;
+
+    const stageDir = path.join(this.options.dataRoot, 'learning', 'auto-staging', randomUUID());
+    const pluginName = `learned-${draft.skillName}`;
+    try {
+      await mkdir(path.join(stageDir, 'skills', draft.skillName), { recursive: true });
+      await writeFile(path.join(stageDir, 'plugin.json'), JSON.stringify({ name: pluginName, version: '0.1.0', description: draft.description }), { flag: 'wx' });
+      await writeFile(path.join(stageDir, 'skills', draft.skillName, 'SKILL.md'), draft.markdown, { flag: 'wx' });
+      const review = await inspectPluginDirectory(stageDir);
+      if (review.diagnostics.some(item => item.severity === 'error') || review.skills.length !== 1 || review.executableResources.length) return undefined;
+
+      const imported = await this.options.pluginManager.importPlugin({
+        path: stageDir,
+        sourceType: 'folder',
+        provenance: {
+          origin: 'learned',
+          sourceCandidateId: candidateId,
+          sourceTaskIds: [candidateId],
+          systemScope: draft.systemScope,
+          createdBy: 'auto-learning',
+          publishedAt: new Date().toISOString(),
+        },
+      });
+      const validation = await this.options.pluginManager.validatePlugin(imported.plugin.id);
+      if (!validation.valid) return undefined;
+      const skill = (await this.options.pluginManager.listSkills(imported.plugin.id)).find(item => item.name === draft.skillName);
+      if (!skill) return undefined;
+
+      await this.options.pluginManager.trustPlugin(imported.plugin.id, 'install');
+      await this.options.pluginManager.enablePlugin(imported.plugin.id, true);
+      const effectiveScope: SkillScope = scopePreference === 'project' && !session.projectId ? 'global' : scopePreference;
+      await this.options.pluginManager.setSkillScope({
+        skillId: skill.id,
+        scope: effectiveScope,
+        ...(effectiveScope === 'project' && session.projectId ? { projectId: session.projectId } : {}),
+      });
+      return imported.plugin.id;
+    } finally {
+      await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  async handleSessionCompleted(session: Session, options: { skipMemory?: boolean } = {}): Promise<{ memoriesSaved: number; skillPublished: boolean; publishedPluginId?: string }> {
+    if (session.status !== 'completed' || session.imported) return { memoriesSaved: 0, skillPublished: false };
+    const memorySettings = this.getSettings();
+    const knownSecrets = this.options.getKnownSecrets();
+    let memoriesSaved = 0;
+    if (!options.skipMemory && memorySettings.autoCaptureEnabled) {
+      try {
+        memoriesSaved = rememberCompletedSession(this.options.store, session, { enabled: true, knownSecrets }).length;
+      } catch {
+        console.warn('[auto-learning] 会话后记忆摘录跳过');
+      }
+    }
+
+    const events = this.options.store.events(session.id);
+    const lastEventId = events.at(-1)?.id ?? '';
+    let publishedPluginId: string | undefined;
+    if (memorySettings.autoSkillCaptureEnabled) {
+      try {
+        const draft = evaluateSessionForAutoSkill(session, events, { redact: this.options.redact, knownSecrets });
+        if (draft) publishedPluginId = await this.publishAutoSkill(session, draft, memorySettings.defaultLearnedSkillScope);
+      } catch (error) {
+        console.warn('[auto-learning] 会话后技能沉淀跳过', this.options.redact(error instanceof Error ? error.message : String(error)));
+      }
+    }
+
+    if (lastEventId) {
+      const state = this.getState();
+      const prev = state.scannedSessions[session.id];
+      state.scannedSessions[session.id] = {
+        lastEventId,
+        scannedAt: new Date().toISOString(),
+        memoriesSaved: (prev?.memoriesSaved ?? 0) + memoriesSaved,
+        skillPublished: Boolean(publishedPluginId || prev?.skillPublished),
+        ...(publishedPluginId ? { publishedPluginId } : prev?.publishedPluginId ? { publishedPluginId: prev.publishedPluginId } : {}),
+      };
+      this.saveState(state);
+    }
+    return { memoriesSaved, skillPublished: Boolean(publishedPluginId), ...(publishedPluginId ? { publishedPluginId } : {}) };
+  }
+
+  async runPeriodicScan(): Promise<AutoLearningScanSummary> {
+    const memorySettings = this.getSettings();
+    if (!memorySettings.periodicScanEnabled) return { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'disabled' };
+    if (this.scanning || this.stopped) return { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'busy' };
+    if (this.options.isBusy?.()) return { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'app-busy' };
+
+    this.scanning = true;
+    try {
+      const state = this.getState();
+      const knownSecrets = this.options.getKnownSecrets();
+      const sessions = this.options.store.listSessions()
+        .filter(session => session.status === 'completed' && !session.imported)
+        .slice(0, MAX_SESSIONS_PER_SCAN);
+      let scannedCount = 0;
+      let memoriesSaved = 0;
+      let skillsPublished = 0;
+
+      for (const session of sessions) {
+        if (this.stopped) break;
+        const events = this.options.store.events(session.id);
+        const lastEventId = events.at(-1)?.id;
+        if (!lastEventId) continue;
+        const prev = state.scannedSessions[session.id];
+        if (prev?.lastEventId === lastEventId) continue;
+
+        scannedCount += 1;
+        let sessionMemories = 0;
+        if (memorySettings.autoCaptureEnabled) {
+          try {
+            sessionMemories = rememberSessionAllTurns(this.options.store, session, { enabled: true, knownSecrets }).length;
+            memoriesSaved += sessionMemories;
+          } catch {
+            console.warn(`[auto-learning] 周期扫描记忆跳过: ${session.id}`);
+          }
+        }
+
+        let publishedPluginId = prev?.publishedPluginId;
+        if (memorySettings.autoSkillCaptureEnabled && !prev?.skillPublished) {
+          try {
+            const draft = evaluateSessionForAutoSkill(session, events, { redact: this.options.redact, knownSecrets });
+            if (draft) {
+              const createdId = await this.publishAutoSkill(session, draft, memorySettings.defaultLearnedSkillScope);
+              if (createdId) {
+                publishedPluginId = createdId;
+                skillsPublished += 1;
+              }
+            }
+          } catch (error) {
+            console.warn(`[auto-learning] 周期扫描技能跳过: ${session.id}`, this.options.redact(error instanceof Error ? error.message : String(error)));
+          }
+        }
+
+        state.scannedSessions[session.id] = {
+          lastEventId,
+          scannedAt: new Date().toISOString(),
+          memoriesSaved: (prev?.memoriesSaved ?? 0) + sessionMemories,
+          skillPublished: Boolean(publishedPluginId),
+          ...(publishedPluginId ? { publishedPluginId } : {}),
+        };
+      }
+
+      state.lastScanAt = new Date().toISOString();
+      this.saveState(state);
+      return { scannedCount, memoriesSaved, skillsPublished };
+    } finally {
+      this.scanning = false;
+    }
+  }
+
+  start(): void {
+    this.stopped = false;
+    this.reschedule(true);
+  }
+
+  reschedule(includeStartupCatchup = false): void {
+    if (this.intervalTimer) { clearInterval(this.intervalTimer); this.intervalTimer = undefined; }
+    if (this.startupTimer) { clearTimeout(this.startupTimer); this.startupTimer = undefined; }
+    if (this.stopped) return;
+    const memorySettings = this.getSettings();
+    if (!memorySettings.periodicScanEnabled) return;
+    const intervalMs = Math.max(1, memorySettings.periodicScanIntervalHours) * 60 * 60 * 1000;
+    this.intervalTimer = setInterval(() => { void this.runPeriodicScan().catch(() => undefined); }, intervalMs);
+    this.intervalTimer.unref?.();
+
+    if (includeStartupCatchup) {
+      const lastScanAt = this.getState().lastScanAt;
+      const elapsed = lastScanAt ? Date.now() - Date.parse(lastScanAt) : Number.POSITIVE_INFINITY;
+      if (!Number.isFinite(elapsed) || elapsed >= intervalMs) {
+        this.startupTimer = setTimeout(() => {
+          this.startupTimer = undefined;
+          void this.runPeriodicScan().catch(() => undefined);
+        }, STARTUP_CATCHUP_DELAY_MS);
+        this.startupTimer.unref?.();
+      }
+    }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.intervalTimer) { clearInterval(this.intervalTimer); this.intervalTimer = undefined; }
+    if (this.startupTimer) { clearTimeout(this.startupTimer); this.startupTimer = undefined; }
+  }
+}

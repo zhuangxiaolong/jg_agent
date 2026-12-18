@@ -9,26 +9,9 @@ let latestDiagnostics: ReturnType<typeof retrieveMemories>['diagnostics'] | unde
 
 export function getLatestMemoryDiagnostics() { return latestDiagnostics; }
 
-export function rememberCompletedSession(store: LocalStore, session: Session, options: MemoryCaptureOptions = {}): Memory[] {
-  if (session.status !== 'completed' || options.enabled === false) return [];
-  const events = store.events(session.id);
-  let end = -1, previousEnd = -1;
-  for (let index = events.length - 1; index >= 0; index--) if (events[index].type === 'status' && events[index].text === 'completed') { end = index; break; }
-  if (end < 0) return [];
-  for (let index = end - 1; index >= 0; index--) if (events[index].type === 'status' && ['completed', 'failed', 'interrupted'].includes(events[index].text)) { previousEnd = index; break; }
-  const queuedStarts = new Map<number | string, number>();
-  for (let index = previousEnd + 1; index < end; index++) {
-    const event = events[index];
-    if (event.type === 'status' && event.requestId !== undefined && event.text === '开始执行排队补充任务。') queuedStarts.set(event.requestId, index);
-  }
-  const users = events.slice(0, end).flatMap((event, index) => {
-    if (event.type !== 'user') return [];
-    const effectiveStart = typeof event.requestId === 'string' && event.requestId.startsWith('queued-turn:') ? queuedStarts.get(event.requestId) ?? -1 : index;
-    return effectiveStart > previousEnd ? [{ text: event.text, eventId: event.id, createdAt: event.createdAt, start: effectiveStart }] : [];
-  });
+function persistMemoryCandidates(store: LocalStore, session: Session, users: Array<{ text: string; eventId: string; createdAt: string }>, knownSecrets: string[]): Memory[] {
   if (!users.length) return [];
-  const knownSecrets = options.knownSecrets ?? [];
-  const candidates = extractMemoryCandidates(users.map(({ text, eventId, createdAt }) => ({ text, eventId, createdAt })), session.id, knownSecrets);
+  const candidates = extractMemoryCandidates(users, session.id, knownSecrets);
   if (!candidates.length) return [];
   const existing = store.listMemories();
   const saved: Memory[] = [];
@@ -59,6 +42,45 @@ export function rememberCompletedSession(store: LocalStore, session: Session, op
     store.saveMemory(created); saved.push(created);
   }
   return saved;
+}
+
+export function rememberCompletedSession(store: LocalStore, session: Session, options: MemoryCaptureOptions = {}): Memory[] {
+  if (session.status !== 'completed' || options.enabled === false) return [];
+  const events = store.events(session.id);
+  let end = -1, previousEnd = -1;
+  for (let index = events.length - 1; index >= 0; index--) if (events[index].type === 'status' && events[index].text === 'completed') { end = index; break; }
+  if (end < 0) return [];
+  for (let index = end - 1; index >= 0; index--) if (events[index].type === 'status' && ['completed', 'failed', 'interrupted'].includes(events[index].text)) { previousEnd = index; break; }
+  const queuedStarts = new Map<number | string, number>();
+  for (let index = previousEnd + 1; index < end; index++) {
+    const event = events[index];
+    if (event.type === 'status' && event.requestId !== undefined && event.text === '开始执行排队补充任务。') queuedStarts.set(event.requestId, index);
+  }
+  const users = events.slice(0, end).flatMap((event, index) => {
+    if (event.type !== 'user') return [];
+    const effectiveStart = typeof event.requestId === 'string' && event.requestId.startsWith('queued-turn:') ? queuedStarts.get(event.requestId) ?? -1 : index;
+    return effectiveStart > previousEnd ? [{ text: event.text, eventId: event.id, createdAt: event.createdAt }] : [];
+  });
+  return persistMemoryCandidates(store, session, users, options.knownSecrets ?? []);
+}
+
+/** 供定期静默扫描使用：遍历会话内全部已完成轮次的用户消息，提取遗漏的长期记忆并自动去重。 */
+export function rememberSessionAllTurns(store: LocalStore, session: Session, options: MemoryCaptureOptions = {}): Memory[] {
+  if (session.status !== 'completed' || options.enabled === false) return [];
+  const events = store.events(session.id);
+  const users: Array<{ text: string; eventId: string; createdAt: string }> = [];
+  let turnUsers: Array<{ text: string; eventId: string; createdAt: string }> = [];
+  for (const event of events) {
+    if (event.type === 'user') {
+      turnUsers.push({ text: event.text, eventId: event.id, createdAt: event.createdAt });
+    } else if (event.type === 'status' && event.text === 'completed') {
+      users.push(...turnUsers);
+      turnUsers = [];
+    } else if (event.type === 'status' && ['failed', 'interrupted'].includes(event.text)) {
+      turnUsers = [];
+    }
+  }
+  return persistMemoryCandidates(store, session, users, options.knownSecrets ?? []);
 }
 
 export function sessionMemories(memories: Memory[], projectId?: string, task = '', settings?: MemorySettings, knownSecrets: string[] = []): Memory[] {

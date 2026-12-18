@@ -141,5 +141,6 @@ export interface MainIpcContext {
   removeConversationAttachments: (session: Session) => Promise<void>;
   removeEmptyConversationWorkspace: (session: Session) => Promise<void>;
   emitToRenderer: (channel: string, payload: unknown) => void;
+  onMemorySettingsChanged?: () => void;
   registerDeliverySchedules: (handle: RegisterHandle) => void;
 }

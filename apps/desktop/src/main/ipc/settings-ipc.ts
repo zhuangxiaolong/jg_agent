@@ -64,7 +64,11 @@ export function registerSettingsIpc(ctx: MainIpcContext): void {
   handle('settings:memory-save', (value: unknown) => settings.saveMemory(value));
   handle('settings:memory-delete', (value: unknown) => settings.deleteMemory(value));
   handle('settings:memory-status', (value: unknown, status: unknown) => settings.setMemoryStatus(value, status));
-  handle('settings:memory-settings-save', (value: unknown) => settings.saveMemorySettings(value));
+  handle('settings:memory-settings-save', (value: unknown) => {
+    const saved = settings.saveMemorySettings(value);
+    ctx.onMemorySettingsChanged?.();
+    return saved;
+  });
   handle('settings:document-import', async (value: unknown) => {
     assertIdle();
     const input = documentImportSchema.parse(value);

@@ -225,6 +225,8 @@ export class LocalStore {
   listMemories(): Memory[] { return this.sessions.listMemories(); }
   getMemorySettings(): Partial<MemorySettings> | undefined { return this.sessions.getMemorySettings(); }
   saveMemorySettings(settings: MemorySettings): void { this.sessions.saveMemorySettings(settings); }
+  getAutoLearningState<T>(): T | undefined { return this.sessions.getAutoLearningState<T>(); }
+  saveAutoLearningState<T>(state: T): void { this.sessions.saveAutoLearningState(state); }
   saveMemory(memory: Memory): void { this.sessions.saveMemory(memory); }
   deleteMemory(id: string): void { this.sessions.deleteMemory(id); }
 

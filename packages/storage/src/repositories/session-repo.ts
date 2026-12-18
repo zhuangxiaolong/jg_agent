@@ -247,6 +247,14 @@ export class SessionRepository {
     this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['memory-settings-v1', JSON.stringify(settings)]));
   }
 
+  getAutoLearningState<T>(): T | undefined {
+    return this.db.rows<T>('SELECT value FROM settings WHERE key = ?', ['auto-learning-state-v1'])[0];
+  }
+
+  saveAutoLearningState<T>(state: T): void {
+    this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['auto-learning-state-v1', JSON.stringify(state)]));
+  }
+
   saveMemory(memory: Memory): void {
     const value: Memory = { id: memory.id, title: memory.title, content: memory.content, createdAt: memory.createdAt };
     if (memory.source === 'session') { value.source = 'session'; value.sessionId = memory.sessionId; value.projectId = memory.projectId; value.sourceEventId = memory.sourceEventId; }

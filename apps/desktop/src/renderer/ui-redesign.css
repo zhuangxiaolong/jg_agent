@@ -228,6 +228,8 @@ html[data-style="jinggong"][data-theme="dark"] body { background: #0b1220; }
 .new-session-menu .icon { width: 14px; height: 14px; }
 .profile-form { max-width: 520px; }
 .profile-form > label { margin-top: 14px; }
+.general-settings-stack { display: flex; flex-direction: column; gap: 28px; }
+.general-learning-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; max-width: 560px; }
 .profile-avatar-preview { display: flex; align-items: center; gap: 10px; margin: 6px 0 12px; color: var(--text); font-size: 13px; }
 .profile-avatar-preview > span:first-child, .profile-avatar-preview > img { display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 14px; background: var(--accent-bg); object-fit: cover; font-size: 24px; }
 .profile-avatar-options { display: flex; flex-wrap: wrap; gap: 8px; }
