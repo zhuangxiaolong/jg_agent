@@ -3,6 +3,7 @@ import { executionStatusOf, taskDependenciesSatisfied } from './engineering';
 export * from './engineering';
 export * from './governance';
 export * from './expert-collaboration';
+export * from './loop-engine';
 
 export const TASK_GOVERNANCE_BLOCKED_PREFIX = '[TASK_GOVERNANCE_BLOCKED]';
 

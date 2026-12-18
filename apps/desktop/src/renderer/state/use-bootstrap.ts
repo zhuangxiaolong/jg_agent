@@ -41,6 +41,7 @@ export function useBootstrap(options: {
   const [jiraLocalProjectId, setJiraLocalProjectId] = useState('');
   const [sessionId, selectSessionId] = useState('');
   const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const [loopsOpen, setLoopsOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(() => Boolean(api.usage));
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [unreadByMode, setUnreadByMode] = useState<ModeUnreadMap>(emptyModeUnread);
@@ -52,6 +53,7 @@ export function useBootstrap(options: {
   const setSessionId = useCallback((id: string) => {
     if (id) {
       setSchedulesOpen(false);
+      setLoopsOpen(false);
       setUsageOpen(false);
     }
     setMessageContextMenu(null);
@@ -188,6 +190,7 @@ export function useBootstrap(options: {
       activeModeRef.current = next;
       applyModeSnapshot(snapshot, next);
       setSchedulesOpen(false);
+      setLoopsOpen(false);
       setDiagnosticsOpen(false);
       setUsageOpen(false);
       setInspector(next === 'delivery' ? 'context' : 'jira');
@@ -234,7 +237,7 @@ export function useBootstrap(options: {
     data, setData, modeSnapshots, modeSelections, modeSwitching, alternateModePrefetched,
     modeTransitioning, runtimeHealthUpdates, visibleSessionIds,
     projectId, setProjectId, jiraLocalProjectId, setJiraLocalProjectId,
-    sessionId, setSessionId, schedulesOpen, setSchedulesOpen, usageOpen, setUsageOpen, diagnosticsOpen, setDiagnosticsOpen,
+    sessionId, setSessionId, schedulesOpen, setSchedulesOpen, loopsOpen, setLoopsOpen, usageOpen, setUsageOpen, diagnosticsOpen, setDiagnosticsOpen,
     unread, modeUnread, markUnreadSession, clearUnreadSession, updateDownloadedVersion, setUpdateDownloadedVersion,
     updateAvailableVersion, setUpdateAvailableVersion,
     mergeRuntimeSnapshot, loadModeSnapshot, applyModeSnapshot, isCurrentMode, refresh, runtimeChecked,

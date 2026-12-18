@@ -8,6 +8,22 @@ async function invoke(channel: string, ...args: unknown[]): Promise<any> {
   return result.value;
 }
 const api: DesktopApi = {
+  loops: {
+    listTemplates: () => invoke('loop:templates'),
+    cloneTemplate: (id, name) => invoke('loop:template-clone', id, name),
+    saveTemplate: input => invoke('loop:template-save', input),
+    deleteTemplate: id => invoke('loop:template-delete', id),
+    listRuns: filter => invoke('loop:runs', filter),
+    getRun: runId => invoke('loop:run-get', runId),
+    listPendingGates: () => invoke('loop:gates-pending'),
+    startRun: input => invoke('loop:run-start', input),
+    pauseRun: runId => invoke('loop:run-pause', runId),
+    resumeRun: runId => invoke('loop:run-resume', runId),
+    cancelRun: runId => invoke('loop:run-cancel', runId),
+    retryNode: (runId, nodeId) => invoke('loop:run-retry-node', runId, nodeId),
+    resolveGate: input => invoke('loop:gate-resolve', input),
+    onEvent: listener => { const callback = (_event: unknown, value: Parameters<typeof listener>[0]) => listener(value); ipcRenderer.on('loop:event', callback); return () => { ipcRenderer.removeListener('loop:event', callback); }; },
+  },
   usage: {
     overview: () => invoke('usage:overview'),
     dashboard: query => invoke('usage:dashboard', query),

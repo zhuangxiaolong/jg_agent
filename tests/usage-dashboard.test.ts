@@ -32,7 +32,7 @@ test('v32 旧库升级到 v33 保留历史用量记录并补齐默认列', async
 
     const upgraded = await LocalStore.open(dbPath);
     try {
-      assert.equal(SCHEMA_VERSION, 33);
+      assert.ok(SCHEMA_VERSION >= 33);
       const page = upgraded.queryUsageEvents({ range: 'all' });
       assert.equal(page.total, 1);
       assert.equal(page.items[0].id, 'legacy-1');

@@ -18,6 +18,8 @@ export interface SidebarNavProps {
   sessionId: string;
   session?: Session;
   showSchedules: boolean;
+  loopsOpen: boolean;
+  pendingLoopGates: number;
   diagnosticsOpen: boolean;
   usageOpen: boolean;
   busy: string;
@@ -35,6 +37,7 @@ export interface SidebarNavProps {
   onOpenCreateSession: (targetProjectId?: string) => void;
   onOpenIndependentSession: () => void;
   onOpenWorkbench: () => void;
+  onOpenLoops: () => void;
   onOpenSchedules: () => void;
   onOpenDiagnostics: () => void;
   onOpenUsage: () => void;
@@ -56,10 +59,10 @@ export interface SidebarNavProps {
 
 export function SidebarNav(props: SidebarNavProps) {
   const {
-    api, mode, data, layout, showSettings, projectId, sessionId, session, showSchedules, diagnosticsOpen, usageOpen,
+    api, mode, data, layout, showSettings, projectId, sessionId, session, showSchedules, loopsOpen, pendingLoopGates, diagnosticsOpen, usageOpen,
     busy, running, statuses, unread, modeUnread, runningSessions, sendingSessions, newSessionButtonRef, newSessionMenuRef,
     newSessionMenu, setNewSessionMenu, onSwitchWorkMode, onOpenCreateSession, onOpenIndependentSession,
-    onOpenWorkbench, onOpenSchedules, onOpenDiagnostics, onOpenUsage, onAddProject, onOpenDeliveryProjectDialog,
+    onOpenWorkbench, onOpenLoops, onOpenSchedules, onOpenDiagnostics, onOpenUsage, onAddProject, onOpenDeliveryProjectDialog,
     onToggleProject, onToggleDeliveryProject, onSelectProject, onSelectSession, onRefresh,
     onProjectDeleted, onDeliveryProjectDeleted, onSessionDeleted, onOpenSettings,
     onBeginResize, onAdjustResize, onChangeLayout,
@@ -98,7 +101,8 @@ export function SidebarNav(props: SidebarNavProps) {
     <WorkModeSwitch mode={mode} unreadCounts={modeUnread} onSwitch={onSwitchWorkMode} />
     <div className="sidebar-section top-nav">
       <button ref={newSessionButtonRef} className="nav-item" disabled={!data || !!busy} onContextMenu={(event: ReactMouseEvent<HTMLButtonElement>) => { event.preventDefault(); event.stopPropagation(); setNewSessionMenu({ x: event.clientX, y: event.clientY }); }} onClick={() => onOpenCreateSession()} title="新建会话 (Ctrl+N)" aria-keyshortcuts="Control+N"><Icon name="plus" />新建会话</button>
-      <button type="button" className={`nav-item ${!session && !showSchedules && !diagnosticsOpen && !usageOpen ? 'active' : ''}`} disabled={!data || !!busy} onClick={onOpenWorkbench}><Icon name="layers" />{mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</button>
+      <button type="button" className={`nav-item ${!session && !showSchedules && !loopsOpen && !diagnosticsOpen && !usageOpen ? 'active' : ''}`} disabled={!data || !!busy} onClick={onOpenWorkbench}><Icon name="layers" />{mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</button>
+      {api.loops && <button type="button" className={`nav-item ${loopsOpen ? 'active' : ''}`} aria-current={loopsOpen ? 'page' : undefined} disabled={!data || !!busy} onClick={onOpenLoops}><Icon name="branch" />LOOP 流水线{pendingLoopGates > 0 && <span className="loop-badge-count" style={{ marginLeft: 'auto' }}>{pendingLoopGates}</span>}</button>}
       {mode === 'delivery' && <button type="button" className={`nav-item ${showSchedules ? 'active' : ''}`} aria-current={showSchedules ? 'page' : undefined} disabled={!data || !!busy} onClick={onOpenSchedules}><Icon name="clock" />定时任务</button>}
       {mode === 'delivery' && api.diagnostics && <button type="button" className={`nav-item ${diagnosticsOpen ? 'active' : ''}`} aria-current={diagnosticsOpen ? 'page' : undefined} disabled={!data || !!busy} onClick={onOpenDiagnostics}><Icon name="shield" />现场问题诊断</button>}
       {api.usage && <button type="button" className={`nav-item ${usageOpen ? 'active' : ''}`} aria-current={usageOpen ? 'page' : undefined} disabled={!data || !!busy} onClick={onOpenUsage}><Icon name="chart" />用量看板</button>}
