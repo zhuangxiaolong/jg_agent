@@ -135,7 +135,7 @@ export function ComposerBar(props: ComposerBarProps) {
       </div>
     </form>
     <div className="composer-caption"><div className="composer-caption-controls">
-      <span className="composer-shortcuts">Enter 发送 · Shift + Enter 换行 · Ctrl + V 粘贴文件</span>
+      <span className="composer-shortcuts">Enter 发送 · Shift + Enter 换行</span>
       <div className="session-settings-anchor" ref={sessionSettingsRef}>
         <button ref={sessionSettingsTriggerRef} className="session-settings-trigger" type="button" aria-label="打开当前会话设置" title={(configuredProvider?.name || '选择中转站') + ' / ' + (session.model || '选择模型') + ' / ' + configuredBackend} aria-expanded={sessionSettingsOpen} aria-controls="session-configuration" onClick={() => setSessionSettingsOpen(value => !value)}><Icon name="box" /><span>{configuredProvider?.name || '选择中转站'} · {session.model || '选择模型'} · {configuredBackend}</span><Icon name="chevron" /></button>
         {sessionSettingsOpen && <div id="session-configuration" role="region" className="session-configuration" aria-label="会话设置">

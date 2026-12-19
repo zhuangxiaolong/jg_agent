@@ -1,9 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import type { DesktopApi, LayoutPreferences } from '../../../../../packages/domain/src';
+import type { DesktopApi, LayoutPreferences, WorkMode } from '../../../../../packages/domain/src';
 import { defaultLayout, message } from '../utils/session-format';
 
 export type ResizeKind = 'left' | 'right' | 'bottom' | 'composer' | 'standalone';
 interface PanelResizeDrag { kind: ResizeKind; startX: number; startY: number; startValue: number; latest: number; pointerId: number; handle: HTMLButtonElement }
+
+export function layoutForMode(layout: LayoutPreferences, mode: WorkMode): LayoutPreferences {
+  const rightVisibleByMode = layout.rightVisibleByMode ?? { development: true, delivery: false };
+  return { ...layout, rightVisibleByMode, rightVisible: rightVisibleByMode[mode] };
+}
 
 function resizeValue(kind: ResizeKind, current: LayoutPreferences) {
   return kind === 'left' ? current.leftWidth ?? 220 : kind === 'right' ? current.rightWidth ?? 420 : kind === 'composer' ? current.composerHeight ?? 110 : kind === 'standalone' ? current.standaloneSessionsHeight ?? 30 : current.bottomHeight ?? 180;
@@ -15,12 +20,19 @@ function resizePatch(kind: ResizeKind, value: number): Partial<LayoutPreferences
 
 export function usePanelLayout(options: {
   api: DesktopApi;
+  mode: WorkMode;
   onLayoutSaved: (saved: LayoutPreferences) => void;
   onError: (text: string) => void;
 }) {
-  const { api, onLayoutSaved, onError } = options;
-  const [layout, setLayout] = useState<LayoutPreferences>(defaultLayout);
-  const layoutRef = useRef<LayoutPreferences>(defaultLayout);
+  const { api, mode, onLayoutSaved, onError } = options;
+  const [storedLayout, setLayout] = useState<LayoutPreferences>(defaultLayout);
+  const layout = layoutForMode(storedLayout, mode);
+  const layoutRef = useRef<LayoutPreferences>(layout);
+  layoutRef.current = layout;
+  const initialized = useRef(false);
+  const activeMode = useRef(mode);
+  activeMode.current = mode;
+  const layoutRevision = useRef(0);
   const savedLayoutRef = useRef<LayoutPreferences>(defaultLayout);
   const layoutQueue = useRef<Promise<void>>(Promise.resolve());
   const resizeDrag = useRef<PanelResizeDrag | null>(null);
@@ -30,7 +42,10 @@ export function usePanelLayout(options: {
   onErrorRef.current = onError;
 
   const resetLayout = useCallback((next: LayoutPreferences) => {
-    layoutRef.current = next;
+    // 布局跨模式共享同一份实时状态，切换时的缓存快照不能覆盖刚保存的偏好。
+    if (initialized.current) return;
+    initialized.current = true;
+    layoutRef.current = layoutForMode(next, activeMode.current);
     savedLayoutRef.current = next;
     setLayout(next);
   }, []);
@@ -52,7 +67,11 @@ export function usePanelLayout(options: {
   }, []);
 
   const changeLayout = useCallback((patch: Partial<LayoutPreferences>) => {
+    const revision = ++layoutRevision.current;
     const next = { ...layoutRef.current, ...patch };
+    if (patch.rightVisible !== undefined) {
+      next.rightVisibleByMode = { ...layoutForMode(layoutRef.current, mode).rightVisibleByMode!, [mode]: patch.rightVisible };
+    }
     layoutRef.current = next;
     setLayout(next);
     layoutQueue.current = layoutQueue.current.catch(() => {}).then(async () => {
@@ -61,14 +80,14 @@ export function usePanelLayout(options: {
         savedLayoutRef.current = saved;
         onLayoutSavedRef.current(saved);
       } catch (reason) {
-        if (layoutRef.current === next) {
-          layoutRef.current = savedLayoutRef.current;
+        if (layoutRevision.current === revision) {
+          layoutRef.current = layoutForMode(savedLayoutRef.current, activeMode.current);
           setLayout(savedLayoutRef.current);
         }
         onErrorRef.current(`布局保存失败：${message(reason)}`);
       }
     });
-  }, [api]);
+  }, [api, mode]);
 
   const beginResize = useCallback((kind: ResizeKind, event: ReactPointerEvent<HTMLButtonElement>) => {
     if (event.button !== 0) return;

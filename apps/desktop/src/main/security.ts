@@ -56,6 +56,7 @@ export const preferencesSchema = z.object({
 }).strict();
 export const layoutSchema = z.object({
   leftVisible: z.boolean(), rightVisible: z.boolean(), bottomVisible: z.boolean(),
+  rightVisibleByMode: z.object({ development: z.boolean(), delivery: z.boolean() }).strict().optional(),
   leftWidth: z.number().int().min(180).max(520).optional(),
   rightWidth: z.number().int().min(260).max(840).optional(),
   bottomHeight: z.number().int().min(100).max(480).optional(),

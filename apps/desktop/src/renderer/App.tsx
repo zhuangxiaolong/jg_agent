@@ -80,7 +80,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const onLayoutSaved = useCallback((saved: LayoutPreferences) => {
     setDataRef.current?.(current => current ? { ...current, layout: saved } : current);
   }, []);
-  const { layout, layoutRef, resetLayout, changeLayout, beginResize, adjustResize } = usePanelLayout({ api, onLayoutSaved, onError: setError });
+  const { layout, layoutRef, resetLayout, changeLayout, beginResize, adjustResize } = usePanelLayout({ api, mode, onLayoutSaved, onError: setError });
 
   const boot = useBootstrap({
     api, mode, onModeChange, resetLayout, setError, setInspector,

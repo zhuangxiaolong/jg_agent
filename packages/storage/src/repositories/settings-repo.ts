@@ -223,6 +223,7 @@ export class SettingsRepository {
     return {
       leftVisible: typeof value?.leftVisible === 'boolean' ? value.leftVisible : true,
       rightVisible: typeof value?.rightVisible === 'boolean' ? value.rightVisible : true,
+      ...(typeof value?.rightVisibleByMode?.development === 'boolean' && typeof value?.rightVisibleByMode?.delivery === 'boolean' ? { rightVisibleByMode: { development: value.rightVisibleByMode.development, delivery: value.rightVisibleByMode.delivery } } : {}),
       bottomVisible: typeof value?.bottomVisible === 'boolean' ? value.bottomVisible : false,
       leftWidth: Number.isInteger(value?.leftWidth) && value.leftWidth! >= 180 && value.leftWidth! <= 520 ? value.leftWidth : 220,
       rightWidth: Number.isInteger(value?.rightWidth) && value.rightWidth! >= 260 && value.rightWidth! <= 840 ? value.rightWidth : 420,
@@ -237,6 +238,10 @@ export class SettingsRepository {
     const leftWidth = layout.leftWidth ?? 220, rightWidth = layout.rightWidth ?? 420, bottomHeight = layout.bottomHeight ?? 180;
     if (!Number.isInteger(leftWidth) || leftWidth < 180 || leftWidth > 520 || !Number.isInteger(rightWidth) || rightWidth < 260 || rightWidth > 840 || !Number.isInteger(bottomHeight) || bottomHeight < 100 || bottomHeight > 480) throw new Error('面板尺寸超出允许范围');
     const value: LayoutPreferences = { leftVisible: layout.leftVisible, rightVisible: layout.rightVisible, bottomVisible: layout.bottomVisible, leftWidth, rightWidth, bottomHeight };
+    if (layout.rightVisibleByMode !== undefined) {
+      if (typeof layout.rightVisibleByMode?.development !== 'boolean' || typeof layout.rightVisibleByMode?.delivery !== 'boolean') throw new Error('各工作模式的右侧面板显示状态必须为布尔值');
+      value.rightVisibleByMode = { development: layout.rightVisibleByMode.development, delivery: layout.rightVisibleByMode.delivery };
+    }
     if (layout.composerHeight !== undefined) {
       if (!Number.isInteger(layout.composerHeight) || layout.composerHeight < 80 || layout.composerHeight > 400) throw new Error('输入框尺寸超出允许范围');
       value.composerHeight = layout.composerHeight;

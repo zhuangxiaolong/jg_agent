@@ -5,6 +5,43 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { LocalStore } from '../packages/storage/src';
 import { layoutSchema } from '../apps/desktop/src/main/security';
+import { layoutForMode } from '../apps/desktop/src/renderer/state/use-panel-layout';
+
+test('旧版共用布局按模式初始化，开发默认展开，交付默认收起', () => {
+  for (const rightVisible of [true, false]) {
+    const legacy = { leftVisible: true, rightVisible, bottomVisible: false };
+    assert.equal(layoutForMode(legacy, 'development').rightVisible, true);
+    assert.equal(layoutForMode(legacy, 'delivery').rightVisible, false);
+    assert.equal(legacy.rightVisible, rightVisible);
+  }
+});
+
+test('两种模式的右侧栏偏好独立持久化，尺寸调整保留各自状态', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jinggong-layout-mode-'));
+  const filename = path.join(root, 'agent.db');
+  let store = await LocalStore.open(filename);
+  try {
+    for (const development of [true, false]) {
+      for (const delivery of [true, false]) {
+        const layout = { ...store.getLayout(), rightWidth: 460, rightVisibleByMode: { development, delivery } };
+        assert.equal(layoutSchema.safeParse(layout).success, true);
+        store.saveLayout(layout);
+        store.close();
+        store = await LocalStore.open(filename);
+        const saved = store.getLayout();
+        assert.deepEqual(saved.rightVisibleByMode, { development, delivery });
+        assert.equal(layoutForMode(saved, 'development').rightVisible, development);
+        assert.equal(layoutForMode(saved, 'delivery').rightVisible, delivery);
+        assert.equal(saved.rightWidth, 460);
+      }
+    }
+    const invalid = { ...store.getLayout(), rightVisibleByMode: { development: 'false', delivery: false } };
+    assert.equal(layoutSchema.safeParse(invalid).success, false);
+    assert.throws(() => store.saveLayout(invalid as never), /布尔/);
+    assert.equal(layoutSchema.safeParse({ ...store.getLayout(), rightVisibleByMode: { development: true } }).success, false);
+    assert.equal(layoutSchema.safeParse({ ...store.getLayout(), rightVisibleByMode: { development: true, delivery: false, extra: true } }).success, false);
+  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+});
 
 test('面板显示独立持久化，所有面板均可隐藏及恢复，拒绝非布尔值且不保存附加凭据', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'jinggong-layout-'));

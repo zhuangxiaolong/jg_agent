@@ -283,6 +283,7 @@ export interface Preferences {
 export interface LayoutPreferences {
   leftVisible: boolean;
   rightVisible: boolean;
+  rightVisibleByMode?: Record<WorkMode, boolean>;
   bottomVisible: boolean;
   leftWidth?: number;
   rightWidth?: number;
