@@ -11,17 +11,17 @@ import { conversationTypographyStyle } from './conversation-typography';
 import { RequirementsSyncPanel } from './RequirementsSyncPanel';
 import { PluginManagerPanel } from './PluginManagerPanel';
 import { SessionDataSettings } from './SessionDataSettings';
-import { OperationManualsPanel } from './OperationManualsPanel';
 import { ExpertCenter } from './ExpertCenter';
 import { KnowledgeCenter } from './KnowledgeCenter';
+import { SkillsManagerPanel } from './SkillsManagerPanel';
 import './provider-models.css';
 import './settings-feedback.css';
 
-export type SettingsTab = 'general' | 'providers' | 'appearance' | 'jira' | 'documents' | 'requirements' | 'memories' | 'updates' | 'runtime' | 'wecom' | 'plugins' | 'sessions' | 'manuals' | 'experts' | 'knowledge';
+export type SettingsTab = 'general' | 'providers' | 'appearance' | 'jira' | 'requirements' | 'memories' | 'runtime' | 'wecom' | 'plugins' | 'skills' | 'sessions' | 'experts' | 'knowledge';
 type Tab = SettingsTab;
 const tabs: { id: Tab; name: string; icon: 'box' | 'layers' | 'branch' | 'file' | 'chat' | 'shield' | 'refresh' | 'terminal' | 'edit' }[] = [
   { id: 'general', name: '通用设置', icon: 'layers' }, { id: 'providers', name: '模型中转站', icon: 'box' }, { id:'experts',name:'专家中心',icon:'layers' }, { id:'knowledge',name:'知识中心',icon:'layers' }, { id: 'appearance', name: '外观', icon: 'layers' },
-  { id: 'jira', name: 'Jira 连接', icon: 'branch' }, { id: 'runtime', name: '运行时', icon: 'terminal' }, { id: 'plugins', name: '插件管理', icon: 'box' }, { id: 'sessions', name: '会话与数据', icon: 'chat' }, { id: 'wecom', name: '企业微信通知', icon: 'chat' }, { id: 'updates', name: '更新', icon: 'refresh' }, { id: 'documents', name: '数据字典', icon: 'file' }, { id: 'manuals', name: '产品手册', icon: 'file' }, { id: 'requirements', name: '开发要求与规范', icon: 'shield' }, { id: 'memories', name: '记忆', icon: 'chat' },
+  { id: 'jira', name: 'Jira 连接', icon: 'branch' }, { id: 'runtime', name: '运行时', icon: 'terminal' }, { id: 'plugins', name: '插件管理', icon: 'box' }, { id: 'skills', name: '技能管理', icon: 'layers' }, { id: 'sessions', name: '会话与数据', icon: 'chat' }, { id: 'wecom', name: '企业微信通知', icon: 'chat' }, { id: 'requirements', name: '开发要求与规范', icon: 'shield' }, { id: 'memories', name: '记忆', icon: 'chat' },
 ];
 const failure = readableError;
 type SuccessNotice = string | (() => string);
@@ -79,14 +79,13 @@ export function SettingsPanel({ settings, sessions, projects, currentProjectId, 
         {tab === 'runtime' && <label className="settings-form">交付验证有效期 <select aria-label="交付验证有效期" disabled={pending} value={snapshot.preferences.verificationMaxAgeHours ?? 24} onChange={event => { const verificationMaxAgeHours = Number(event.target.value); void act(() => api.savePreferences({ ...snapshot.preferences, verificationMaxAgeHours }), '交付验证有效期已保存。'); }}>{[1, 6, 12, 24, 48, 72, 168, 720].map(hours => <option key={hours} value={hours}>{hours} 小时</option>)}</select></label>}
         {tab === 'runtime' && <RuntimeSettings access={snapshot.runtimeAccess ?? 'full'} antigravity={snapshot.antigravity} pending={pending} api={api} act={act} onRuntimeChecked={onRuntimeChecked} />}
         {tab === 'plugins' && (api.pluginManager ? <PluginManagerPanel api={api.pluginManager} projects={projects} /> : <p className="settings-empty">插件管理能力当前不可用，请重启应用后重试。</p>)}
+        {tab === 'skills' && (api.pluginManager ? <SkillsManagerPanel api={api.pluginManager} projects={projects} onOpenPlugins={() => setTab('plugins')} onOpenGeneral={() => setTab('general')} /> : <p className="settings-empty">技能管理能力当前不可用，请重启应用后重试。</p>)}
          {tab === 'sessions' && <SessionDataSettings sessions={sessions} projects={projects} currentProjectId={currentProjectId} onImportCompleted={onImportCompleted} pending={pending} act={act} api={api} />}
         {tab === 'wecom' && <WeComSettings snapshot={snapshot} pending={pending} act={act} api={api} />}
-        {tab === 'updates' && <Updates snapshot={snapshot} pending={pending} act={act} api={api} />}
         {tab === 'experts' && api.experts && <ExpertCenter api={api.experts} sessions={sessions} />}
-        {tab === 'knowledge' && <KnowledgeCenter api={api} projects={projects} currentProjectId={currentProjectId} />}
-        {tab === 'manuals' && <OperationManualsPanel sessions={sessions} pending={pending} act={act} api={api} />}
+        {tab === 'knowledge' && <KnowledgeCenter api={api} projects={projects} currentProjectId={currentProjectId} sessions={sessions} documents={snapshot.documents} pending={pending} act={act} />}
         {tab === 'requirements' && <RequirementsSyncPanel api={api} state={snapshot.requirementsSync} pending={pending} act={act} />}
-        {(tab === 'documents' || tab === 'requirements') && <Documents key={tab} kind={tab === 'documents' ? 'dictionary' : 'requirement'} onKindChange={kind => setTab(kind === 'dictionary' ? 'documents' : 'requirements')} documents={snapshot.documents} pending={pending} act={act} api={api} />}
+        {tab === 'requirements' && <Documents key="requirement" kind="requirement" documents={snapshot.documents} pending={pending} act={act} api={api} />}
         {tab === 'memories' && <Memories snapshot={snapshot} pending={pending} act={act} api={api} />}
       </div>
     </div>
@@ -139,6 +138,7 @@ function GeneralSettings({ snapshot, api, act, pending }: Operations & { snapsho
       </div>
     </section>
     <ProfileSettings preferences={snapshot.preferences} pending={pending} act={act} api={api} />
+    <Updates snapshot={snapshot} pending={pending} act={act} api={api} />
     <About version={snapshot.appVersion} />
   </div>;
 }
@@ -651,8 +651,8 @@ function Jira({ snapshot, api, act, pending }: Operations & { snapshot: Settings
   </form></section>;
 }
 
-function Documents({ documents, api, act, pending, kind, onKindChange }: Operations & {
-  documents: ManagedDocument[]; kind: ManagedDocument['kind']; onKindChange: (kind: ManagedDocument['kind']) => void;
+export function Documents({ documents, api, act, pending, kind, onKindChange }: Operations & {
+  documents: ManagedDocument[]; kind: ManagedDocument['kind']; onKindChange?: (kind: ManagedDocument['kind']) => void;
 }) {
   const [system, setSystem] = useState<ProductSystem>(kind === 'requirement' ? '通用' : 'MES5');
   const [selected, setSelected] = useState('');
@@ -687,7 +687,7 @@ function Documents({ documents, api, act, pending, kind, onKindChange }: Operati
   }
   return <section aria-label={requirements ? '开发要求与规范管理' : '数据字典管理'}>
     <div className="section-heading"><div><h3>{requirements ? '开发要求与规范' : '数据字典'}</h3><p>{requirements ? '上传文件或直接输入要求，按系统启用，并应用到任务开发与提交检查。' : '按系统维护本地字典，完整资料参与 Agent 全文检索。'}</p></div>{requirements && <button className="secondary-button" disabled={pending} onClick={() => { resetEditor(); editorRef.current?.scrollIntoView({ block: 'start' }); }}><Icon name="plus" />新增要求</button>}</div>
-    <div className="document-controls"><label>适用系统<select aria-label="文档适用系统" value={system} onChange={e => { setSystem(e.target.value as ProductSystem); setSelected(''); setDeleting(''); resetEditor(); }} disabled={pending}>{['MES5', 'MES6', 'WMS', '前端', '通用'].map(value => <option key={value}>{value}</option>)}</select></label><label>资料类型<select aria-label="文档类型" value={kind} onChange={e => onKindChange(e.target.value as ManagedDocument['kind'])} disabled={pending}><option value="dictionary">数据字典</option><option value="requirement">开发要求与规范</option></select></label><button className="primary-button" disabled={pending} onClick={importFile}><Icon name="plus" />{importing ? '正在导入…' : '上传资料'}</button></div>
+    <div className="document-controls"><label>适用系统<select aria-label="文档适用系统" value={system} onChange={e => { setSystem(e.target.value as ProductSystem); setSelected(''); setDeleting(''); resetEditor(); }} disabled={pending}>{['MES5', 'MES6', 'WMS', '前端', '通用'].map(value => <option key={value}>{value}</option>)}</select></label>{onKindChange && <label>资料类型<select aria-label="文档类型" value={kind} onChange={e => onKindChange(e.target.value as ManagedDocument['kind'])} disabled={pending}><option value="dictionary">数据字典</option><option value="requirement">开发要求与规范</option></select></label>}<button className="primary-button" disabled={pending} onClick={importFile}><Icon name="plus" />{importing ? '正在导入…' : '上传资料'}</button></div>
     <p className="field-hint">{requirements ? '支持上传 TXT、MD、JSON、CSV、SQL、XLSX、DOCX，或在下方直接输入。正文最多 80,000 字符。开发要求供 Agent 参考，提交前不再强制执行规则检查或逐份人工确认。' : '支持 TXT、MD、JSON、CSV、SQL、XLSX、DOCX。大字典按工作表分页，全文保留并可检索。'}</p>
     <div className="managed-list">{!list.length && <div className="settings-empty">暂无{system}{requirements ? '开发要求与规范，请上传文件或直接输入。' : '数据字典，请上传当前有效版本。'}</div>}{list.map(item => <div className={`managed-row ${item.id === doc?.id ? 'selected' : ''}`} key={item.id}><button className="managed-select" aria-label={`查看文档 ${item.name}`} onClick={() => setSelected(item.id)}><Icon name="file" /><span><strong>{item.name}</strong><small>{new Date(item.createdAt).toLocaleString('zh-CN')}</small></span></button><button className="toggle-button" role="switch" aria-checked={item.enabled} aria-label={`${item.enabled ? '停用' : '启用'} ${item.name}`} disabled={pending} onClick={() => act(() => api.setDocumentEnabled(item.id, !item.enabled), item.enabled ? '资料已停用。' : '资料已启用。')}><span />{item.enabled ? '已启用' : '已停用'}</button><button className="danger-button" disabled={pending} onClick={() => setDeleting(item.id)} aria-label={`删除文档 ${item.name}`}>删除</button></div>)}</div>
     {deleting && <div className="delete-confirm"><span>确认删除此资料？已有历史记录仍保留原引用。</span><button onClick={() => setDeleting('')} disabled={pending}>保留</button><button className="danger-button" disabled={pending} onClick={async () => { if (await act(() => api.deleteDocument(deleting), '资料已删除。')) { if (editingId === deleting) resetEditor(); setDeleting(''); } }}>确认删除</button></div>}
@@ -700,8 +700,21 @@ function Memories({ snapshot, api, act, pending }: Operations & { snapshot: Sett
   const [title, setTitle] = useState(''); const [content, setContent] = useState('');
   const [category, setCategory] = useState<MemoryCategory>('other'); const [query, setQuery] = useState(''); const [statusFilter, setStatusFilter] = useState<MemoryStatus | 'all'>('all'); const [categoryFilter, setCategoryFilter] = useState<MemoryCategory | 'all'>('all');
   const [selected, setSelected] = useState(''); const [deleting, setDeleting] = useState('');
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const [editing, setEditing] = useState(false);
   const memory = snapshot.memories.find(item => item.id === selected);
+  const deletingMemory = snapshot.memories.find(item => item.id === deleting);
+  useEffect(() => {
+    if (deletingMemory) deleteCancelRef.current?.focus();
+  }, [deletingMemory?.id]);
+  async function confirmDelete() {
+    if (!deleting) return;
+    if (await act(() => api.deleteMemory(deleting), '记忆已删除。')) {
+      setDeleting('');
+      setSelected('');
+      if (editing) { setEditing(false); setTitle(''); setContent(''); }
+    }
+  }
   const visibleMemories = snapshot.memories.filter(item => (!query || `${item.title} ${item.content}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())) && (statusFilter === 'all' || (item.status ?? (item.source === 'session' ? 'pending_review' : 'active')) === statusFilter) && (categoryFilter === 'all' || (item.category ?? 'other') === categoryFilter));
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -722,6 +735,19 @@ function Memories({ snapshot, api, act, pending }: Operations & { snapshot: Sett
     </div>
     <div className="managed-list">{!visibleMemories.length && <div className="settings-empty">{snapshot.memories.length ? '没有匹配的记忆。' : '暂无本地记忆。可手动添加，或在对话中明确说“记住：……”'}</div>}{visibleMemories.map(item => { const state = item.status ?? (item.source === 'session' ? 'pending_review' : 'active'); return <div className={`managed-row ${selected === item.id ? 'selected' : ''}`} key={item.id}><button className="managed-select" aria-label={`查看记忆 ${item.title}`} onClick={() => setSelected(selected === item.id ? '' : item.id)} aria-expanded={selected === item.id}><Icon name="chat" /><span><strong>{item.title}</strong><small>{item.category ?? 'other'} · {item.memorySource ?? (item.source === 'session' ? 'legacy_session' : 'manual')} · {state} · {new Date(item.updatedAt ?? item.createdAt).toLocaleString('zh-CN')}</small></span></button><button className="secondary-button" disabled={pending || state === 'blocked_sensitive'} onClick={() => void act(() => api.setMemoryStatus(item.id, state === 'active' ? 'archived' : 'active'), state === 'active' ? '记忆已停用。' : '记忆已恢复。')}>{state === 'active' ? '停用' : '恢复'}</button>{state !== 'blocked_sensitive' && <button className="secondary-button" disabled={pending} onClick={() => editMemory(item)}>编辑</button>}<button className="danger-button" onClick={() => setDeleting(item.id)} disabled={pending} aria-label={`删除记忆 ${item.title}`}>删除</button></div>; })}</div>
     {memory && <div className="memory-preview"><strong>{memory.title}</strong><small>{memory.evidence?.length ? `来源证据：${memory.evidence.map(item => item.sessionId ? `${item.sessionId}/${item.eventId ?? item.sourceId ?? '事件'}` : item.sourceType).join('、')}` : '来源证据：手动记忆或旧版本未记录'}</small><pre aria-label="已保存的记忆内容">{memory.status === 'blocked_sensitive' ? '[敏感内容已拦截，内容隐藏]' : memory.content}</pre></div>}
-    {deleting && <div className="delete-confirm"><span>确认删除这条记忆？</span><button onClick={() => setDeleting('')} disabled={pending}>保留</button><button className="danger-button" disabled={pending} onClick={async () => { if (await act(() => api.deleteMemory(deleting), '记忆已删除。')) { setDeleting(''); setSelected(''); if (editing) { setEditing(false); setTitle(''); setContent(''); } } }}>确认删除</button></div>}
+    {deletingMemory && <div className="modal-backdrop provider-delete-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !pending) setDeleting(''); }} onKeyDown={event => { if (event.key === 'Escape' && !pending) { event.preventDefault(); event.stopPropagation(); setDeleting(''); } }}>
+      <div className="settings-modal provider-delete-modal" role="alertdialog" aria-modal="true" aria-labelledby="memory-delete-title" aria-describedby="memory-delete-desc">
+        <div className="modal-heading">
+          <span className="modal-icon provider-delete-icon"><Icon name="alert" /></span>
+          <div><h2 id="memory-delete-title">确认删除记忆</h2><p>删除后无法撤销</p></div>
+          <button type="button" className="icon-button" aria-label="关闭删除确认" disabled={pending} onClick={() => setDeleting('')}><Icon name="close" /></button>
+        </div>
+        <p id="memory-delete-desc" className="provider-delete-message">确认删除记忆“{deletingMemory.title}”吗？删除后将无法恢复。</p>
+        <div className="modal-actions">
+          <button ref={deleteCancelRef} type="button" className="secondary-button" onClick={() => setDeleting('')} disabled={pending}>取消</button>
+          <button type="button" className="danger-button provider-delete-confirm-button" disabled={pending} onClick={() => void confirmDelete()}>{pending ? '正在删除…' : '确认删除'}</button>
+        </div>
+      </div>
+    </div>}
     <form className="settings-form memory-form" onSubmit={save}><h4>{editing ? '编辑记忆' : '新增记忆'}</h4><label htmlFor="memory-title">记忆标题</label><input id="memory-title" value={title} onChange={event => setTitle(event.target.value)} required disabled={pending} maxLength={120} placeholder="例如：回复风格偏好" /><label htmlFor="memory-content">记忆内容</label><textarea id="memory-content" rows={5} value={content} onChange={event => setContent(event.target.value)} required disabled={pending} maxLength={12000} placeholder="填写已确认的信息，避免保存密码或 Token。" /><label htmlFor="memory-category">记忆分类</label><select id="memory-category" value={category} disabled={pending} onChange={event => setCategory(event.target.value as MemoryCategory)}><option value="preference">偏好</option><option value="working_style">工作方式</option><option value="constraint">约束</option><option value="tool_preference">工具偏好</option><option value="role_context">角色背景</option><option value="reusable_experience">可复用经验</option><option value="other">其他</option></select><div className="settings-actions"><button className="primary-button" type="submit" disabled={pending || !title.trim() || !content.trim()}>{editing ? '保存修改' : '新增记忆'}<Icon name="plus" /></button>{editing && <button className="secondary-button" type="button" disabled={pending} onClick={() => { setEditing(false); setTitle(''); setContent(''); }}>取消编辑</button>}</div></form></section>;
 }

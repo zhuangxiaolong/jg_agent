@@ -19,7 +19,7 @@ import { Icon } from '../ui';
 import { buildDiffTree, diffStatusTone, type DiffTreeNode } from '../utils/diff-tree';
 import { message, reasoningLabel, runtimeLabel } from '../utils/session-format';
 
-export type InspectorTab = 'jira' | 'context' | 'git' | 'files' | 'agents' | 'performance' | 'iteration' | 'knowledge' | 'manuals';
+export type InspectorTab = 'jira' | 'context' | 'git' | 'files' | 'agents' | 'performance' | 'iteration' | 'knowledge';
 
 export interface RightInspectorDockProps {
   api: DesktopApi;
@@ -89,9 +89,8 @@ export function RightInspectorDock(props: RightInspectorDockProps) {
         <button id="context-panel-tab" className={currentInspector === 'context' ? 'active' : ''} aria-pressed={currentInspector === 'context'} aria-controls="context-panel" onClick={() => setInspector('context')}>会话与数据</button>
         <button id="performance-panel-tab" className={currentInspector === 'performance' ? 'active' : ''} aria-pressed={currentInspector === 'performance'} aria-controls="performance-panel" onClick={() => setInspector('performance')}>执行监控</button>
         <button id="knowledge-panel-tab" className={currentInspector === 'knowledge' ? 'active' : ''} aria-pressed={currentInspector === 'knowledge'} aria-controls="knowledge-panel" onClick={() => setInspector('knowledge')}>知识中心</button>
-        <button id="manuals-panel-tab" className={currentInspector === 'manuals' ? 'active' : ''} aria-pressed={currentInspector === 'manuals'} aria-controls="manuals-panel" onClick={() => setInspector('manuals')}>产品手册</button>
       </div>
-      <div id="knowledge-panel" className="inspector-panel" role="region" aria-labelledby="knowledge-panel-tab" hidden={currentInspector !== 'knowledge'}><div className="inspector-empty"><div className="empty-icon"><Icon name="layers" /></div><strong>知识中心</strong><p>管理产品与开发知识库</p></div></div>
+      <div id="knowledge-panel" className="inspector-panel" role="region" aria-labelledby="knowledge-panel-tab" hidden={currentInspector !== 'knowledge'}><div className="inspector-empty"><div className="empty-icon"><Icon name="layers" /></div><strong>知识中心</strong><p>统一管理知识来源、数据字典与产品手册</p></div></div>
       <div id="context-panel" className="inspector-panel" role="region" aria-labelledby="context-panel-tab" hidden={currentInspector !== 'context'}>
         {currentInspector === 'context' && layout.rightVisible && !showSettings && (session && data
           ? <ContextInspector key={JSON.stringify([session.id, session.deliveryProjectId, session.workspaceId, session.workspacePath, sessionRuntimeKind])}
@@ -101,7 +100,6 @@ export function RightInspectorDock(props: RightInspectorDockProps) {
               engine={engineVersion(data.runtime.version)} onManage={onOpenSettings} />
           : <p className="inspector-empty">选择会话后查看会话与数据。</p>)}
       </div>
-      <div id="manuals-panel" className="inspector-panel" role="region" aria-labelledby="manuals-panel-tab" hidden={currentInspector !== 'manuals'}><div className="inspector-empty"><div className="empty-icon"><Icon name="file" /></div><strong>产品手册</strong><p>查看操作手册和产品文档</p></div></div>
       <div id="performance-panel" className="inspector-panel" role="region" aria-label="执行监控" hidden={currentInspector !== 'performance'}>{currentInspector === 'performance' && <PerformancePanel api={api} session={session} />}</div>
     </aside>;
   }

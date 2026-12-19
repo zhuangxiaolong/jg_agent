@@ -17,3 +17,11 @@
 .knowledge-pack-row { display: flex; align-items: center; gap: 8px; margin: 5px 0; }
 .knowledge-pack-row span { flex: 1; overflow-wrap: anywhere; }
 .knowledge-pack select { color: inherit; background: var(--surface, #102438); border: 1px solid var(--line, #2c4d67); padding: 4px; }
+.knowledge-tabs { display: flex; align-items: center; gap: 8px; margin: 14px 0 16px; border-bottom: 1px solid var(--line, #20354b); padding-bottom: 10px; flex-wrap: wrap; }
+.knowledge-tabs button { padding: 6px 12px; border: 1px solid var(--line, #2c4d67); border-radius: 5px; background: var(--surface-1, #0f1b2a); color: var(--muted, #8297aa); font-size: 11px; cursor: pointer; }
+.knowledge-tabs button.selected { border-color: var(--accent, #49d5e6); background: var(--accent-bg, rgba(73, 213, 230, 0.12)); color: var(--text, #e6f0f6); font-weight: 600; }
+.knowledge-subpanel { display: grid; gap: 12px; min-width: 0; }
+.knowledge-tabs { display: flex; align-items: center; gap: 8px; margin: 14px 0 16px; border-bottom: 1px solid var(--line, #20354b); padding-bottom: 10px; flex-wrap: wrap; }
+.knowledge-tabs button { padding: 6px 12px; border: 1px solid var(--line, #2c4d67); border-radius: 5px; background: var(--surface-1, #0f1b2a); color: var(--muted, #8297aa); font-size: 11px; cursor: pointer; }
+.knowledge-tabs button.selected { border-color: var(--accent, #49d5e6); background: var(--accent-bg, rgba(73, 213, 230, 0.12)); color: var(--text, #e6f0f6); font-weight: 600; }
+.knowledge-subpanel { display: grid; gap: 12px; min-width: 0; }

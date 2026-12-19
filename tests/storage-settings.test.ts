@@ -21,7 +21,7 @@ test('模型路由策略通过现有设置表持久化，无需数据库迁移',
     assert.deepEqual(store.saveModelRouting(policy), policy);
     store.close(); store = await LocalStore.open(filename);
     assert.deepEqual(store.getModelRouting(), policy);
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('v30 遗留 Grok Runtime 数据升级到 Codex 并清理旧表', async () => {
@@ -84,9 +84,9 @@ test('v30 遗留 Grok Runtime 数据升级到 Codex 并清理旧表', async () =
     ] });
     assert.equal(settingValue('grok-runtime'), undefined);
     assert.deepEqual(upgraded.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('grok_provider_profiles', 'grok_model_profiles')").all(), []);
-    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 33);
+    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 35);
     upgraded.close();
-  } finally { store?.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store?.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('v1 数据库真实升级到当前 schema，保留项目/会话/事件，迁移旧 Provider 且不重复', async () => {
@@ -124,10 +124,10 @@ test('v1 数据库真实升级到当前 schema，保留项目/会话/事件，�
     for (const invalid of [-1, 0.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => store!.saveSession({ ...store!.getSession(session.id)!, runtimeExecutionRulesVersion: invalid }), /执行指引版本无效/);
     assert.equal(store.getSession(session.id)?.runtimeExecutionRulesVersion, 1);
     const upgraded = new DatabaseSync(filename);
-    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 33); upgraded.close();
+    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 35); upgraded.close();
     store.deleteModelProvider(LEGACY_PROVIDER_ID); store.close(); store = await LocalStore.open(filename);
     assert.deepEqual(store.listProviders(), [], '删除旧 Provider 后不会在重启时被旧配置复活');
-  } finally { store?.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store?.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('历史会话模式归一化为普通会话，保留关联、别名和消息且不再落盘模式', async () => {
@@ -171,7 +171,7 @@ test('历史会话模式归一化为普通会话，保留关联、别名和消�
     assert.equal(store.getSession('custom')?.title, '保留自定义标题');
     store.close(); store = await LocalStore.open(filename);
     assert.equal(Object.hasOwn(store.getSession('read')!, 'mode'), false);
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('v4 升级到 v5 后可持久化无项目会话与事件，外键保持完整', async () => {
@@ -211,12 +211,12 @@ test('v4 升级到 v5 后可持久化无项目会话与事件，外键保持完�
     store.close(); store = undefined;
 
     const upgraded = new DatabaseSync(filename);
-    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 33);
+    assert.equal((upgraded.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 35);
     assert.deepEqual(upgraded.prepare('PRAGMA foreign_key_check').all(), []);
     const nullProject = upgraded.prepare('SELECT project_id FROM sessions WHERE id = ?').get('standalone-session') as { project_id: string | null };
     assert.equal(nullProject.project_id, null);
     upgraded.close();
-  } finally { store?.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store?.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('大型字典完整写入SQLite并重开，要求仍限80k且密码字段示例可正常保存', async () => {
@@ -238,7 +238,7 @@ test('大型字典完整写入SQLite并重开，要求仍限80k且密码字段�
     store.saveDocument({ ...document, id: 'secret', content: example });
     assert.equal(store.listDocuments().find(item => item.id === 'secret')?.content, example);
     assert.equal(store.listDocuments().length, 2);
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('配置、Provider、Jira、文档与记忆真实 CRUD 及重启持久化，不保存额外凭据属性', async () => {
@@ -275,7 +275,7 @@ test('配置、Provider、Jira、文档与记忆真实 CRUD 及重启持久化�
     store.deleteDocument(document.id); store.deleteMemory('memory-1'); store.deleteModelProvider('provider-1');
     assert.deepEqual(store.listDocuments(), []); assert.deepEqual(store.listMemories(), []); assert.deepEqual(store.listProviders(), []);
     assert.throws(() => store.setDocumentEnabled('missing', true), /不存在/);
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('Jira旧配置不补写默认，新项目及日期字段真实重开保留且不保存凭据', async () => {
@@ -296,8 +296,8 @@ test('Jira旧配置不补写默认，新项目及日期字段真实重开保留�
     assert.deepEqual(store.getJira(), configured);
     assert.equal((await readFile(filename)).includes(Buffer.from(secret)), false);
     const db = new DatabaseSync(filename);
-    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 33); db.close();
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+    assert.equal((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version, 35); db.close();
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 function jiraIssue(): JiraIssue {
@@ -334,7 +334,7 @@ test('Jira会话任务快照重开保持原字段和概要，附件只存来源�
     assert.equal(restored.system, 'MES5');
     assert.deepEqual(store.listSessions()[0].jiraIssue, expected);
     assert.equal((await readFile(filename)).includes(Buffer.from(secret)), false);
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('Jira快照有界保存正文和附件，允许密码字段示例；超限及授权URL拒绝且不覆盖旧快照', async () => {
@@ -365,7 +365,7 @@ test('Jira快照有界保存正文和附件，允许密码字段示例；超限�
     const sample = { ...issue, description: 'password="synthetic-credential-only"\nAuthorization: Bearer synthetic-business-token' };
     store.saveSession({ ...session, jiraIssue: sample });
     assert.deepEqual(store.getSession(session.id)?.jiraIssue, sample);
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('Jira附件空URL保留不可用链接元数据，重开会话不丢失；任务来源和非空授权URL仍拒绝', async () => {
@@ -383,7 +383,7 @@ test('Jira附件空URL保留不可用链接元数据，重开会话不丢失；�
     assert.throws(() => store.saveSession({ ...session, jiraIssue: { ...issue, url: '' } }), /来源链接无效/);
     assert.throws(() => store.saveSession({ ...session, jiraIssue: { ...issue, attachments: [{ ...issue.attachments[0], url: 'https://jira.example.invalid/attachment?token=synthetic-value' }] } }), /授权凭据/);
     assert.deepEqual(store.getSession(session.id)?.jiraIssue, issue);
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('Workspace 与企业微信通知表独立持久化，投递幂等且 SQLite 拒绝 Webhook 明文', async () => {
@@ -424,7 +424,7 @@ test('Workspace 与企业微信通知表独立持久化，投递幂等且 SQLite
     assert.equal(store.listWorkspaces<typeof workspace>()[0].name, 'MES Workspace Updated');
     const bytes = await readFile(filename);
     assert.equal(bytes.includes(Buffer.from('synthetic-secret')), false);
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('Claude Runtime 会话默认持久化 delegationMode 为 native 并支持切换 governed/off', async () => {
@@ -444,5 +444,5 @@ test('Claude Runtime 会话默认持久化 delegationMode 为 native 并支持�
     assert.equal(store.getSession(session.id)?.delegationMode, 'off');
     store.close(); store = await LocalStore.open(filename);
     assert.equal(store.getSession(session.id)?.delegationMode, 'off');
-  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });

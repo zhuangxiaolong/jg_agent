@@ -18,7 +18,7 @@ interface Props {
   dataDirectory?: string;
   gitVersion?: string;
   engine?: string;
-  onManage(tab: 'documents' | 'requirements' | 'manuals'): void;
+  onManage(tab: 'knowledge' | 'requirements'): void;
 }
 
 function endpointHost(value?: string) {
@@ -132,9 +132,9 @@ export function ContextInspector({ api, session, project, provider, running, run
         manualError ? <p>无法读取手册配置。</p> : !enabledManuals ? <p>正在读取手册…</p>
         : enabledManuals.length ? <ul>{enabledManuals.map(item => <li key={item.id}>{item.name}<small>{item.productType} · {item.manualVersion ?? '未标注版本'}</small></li>)}</ul>
         : <p>当前系统范围内没有可检索手册。</p>)}
-      <div className="ci-actions"><button className="text-button" onClick={() => onManage('documents')}>管理数据字典</button>
+      <div className="ci-actions"><button className="text-button" onClick={() => onManage('knowledge')}>管理数据字典</button>
         <button className="text-button" onClick={() => onManage('requirements')}>管理开发要求与规范</button>
-        <button className="text-button" onClick={() => onManage('manuals')}>管理操作手册</button></div>
+        <button className="text-button" onClick={() => onManage('knowledge')}>管理操作手册</button></div>
     </details>
     <details className="ci-card"><summary>本机环境</summary><dl className="ci-fields">
       <Field label="精工 Agent 引擎">{engine || '未检测到'}</Field><Field label="Git">{gitVersion || '未检测到'}</Field>
