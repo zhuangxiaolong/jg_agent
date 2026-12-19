@@ -547,9 +547,10 @@ async function runDesktopSmoke() {
     await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), size);
     const trigger = page.getByRole('button', { name: '打开当前会话设置', exact: true });
     await expect(trigger).toBeVisible();
-    const shortcut = await page.locator('.composer-shortcuts').boundingBox(), control = await trigger.boundingBox();
-    assert.ok(shortcut && control && Math.abs(shortcut.y - control.y) <= 2, '中转站设置应在快捷键提示旁边');
-    assert.ok(control.x >= shortcut.x + shortcut.width);
+    const shortcut = await page.locator('.composer-shortcuts').boundingBox();
+    const send = await page.getByRole('button', { name: '发送任务', exact: true }).boundingBox();
+    assert.ok(shortcut && send && shortcut.y >= send.y + send.height, '快捷键提示应位于发送按钮下方');
+    assert.ok(Math.abs(shortcut.x + shortcut.width - send.x - send.width) <= 2, '快捷键提示应与发送按钮右边缘对齐');
     const messages = await page.locator('.messages').boundingBox();
     await trigger.click();
     await expect(page.getByRole('region', { name: '会话设置', exact: true })).toBeVisible();

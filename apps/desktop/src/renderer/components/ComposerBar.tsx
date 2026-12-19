@@ -135,7 +135,6 @@ export function ComposerBar(props: ComposerBarProps) {
       </div>
     </form>
     <div className="composer-caption"><div className="composer-caption-controls">
-      <span className="composer-shortcuts">Enter 发送 · Shift + Enter 换行</span>
       <div className="session-settings-anchor" ref={sessionSettingsRef}>
         <button ref={sessionSettingsTriggerRef} className="session-settings-trigger" type="button" aria-label="打开当前会话设置" title={(configuredProvider?.name || '选择中转站') + ' / ' + (session.model || '选择模型') + ' / ' + configuredBackend} aria-expanded={sessionSettingsOpen} aria-controls="session-configuration" onClick={() => setSessionSettingsOpen(value => !value)}><Icon name="box" /><span>{configuredProvider?.name || '选择中转站'} · {session.model || '选择模型'} · {configuredBackend}</span><Icon name="chevron" /></button>
         {sessionSettingsOpen && <div id="session-configuration" role="region" className="session-configuration" aria-label="会话设置">
@@ -152,6 +151,6 @@ export function ComposerBar(props: ComposerBarProps) {
       </div>
       {sessionRuntimeKind !== 'antigravity_cli' && <span className="session-reasoning-indicator" aria-label={`当前会话推理强度：${reasoningLabel(draftReasoning || undefined)}`} title="当前会话推理强度">推理 {reasoningLabel(draftReasoning || undefined)}</span>}
       {runtimeRetired ? <button type="button" className="session-runtime-picker" disabled={running || !!busy} onClick={() => onSwitchRuntime('claude_agent_sdk')}><Icon name="terminal" />该运行时已停用 · 切换到 Claude Runtime</button> : <label className="session-runtime-picker"><Icon name="terminal" /><select aria-label="当前会话运行时" title="仅切换当前会话的 Runtime" value={sessionRuntimeKind} disabled={running || !!busy} onChange={event => onSwitchRuntime(event.target.value as RuntimeKind)}><option value="claude_agent_sdk">Claude Runtime</option><option value="codex">Codex Runtime</option>{(data?.settings.antigravity?.antigravity_sdk || sessionRuntimeKind === 'antigravity_sdk') && <option value="antigravity_sdk">Antigravity SDK</option>}{(data?.settings.antigravity?.antigravity_cli || sessionRuntimeKind === 'antigravity_cli') && <option value="antigravity_cli">Antigravity CLI</option>}</select></label>}
-    </div></div>
+    </div><span className="composer-shortcuts">Enter 发送 · Shift + Enter 换行</span></div>
   </div>;
 }

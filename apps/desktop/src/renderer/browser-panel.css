@@ -25,5 +25,4 @@
 .browser-download > .icon { width: 13px; height: 13px; }
 .browser-download > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dock-layout .with-browser .composer-caption-controls { flex-wrap: wrap; gap: 3px 8px; }
-.dock-layout .with-browser .composer-shortcuts { display: none; }
 @media (max-width: 1100px) { .dock-layout .browser-panel { flex-basis: 54%; min-width: 350px; max-width: calc(100% - 300px); } .browser-panel-header small { display: none; } .browser-tab-row > span { font-size: 9px; } }

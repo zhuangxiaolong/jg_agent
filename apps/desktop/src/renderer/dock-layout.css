@@ -132,9 +132,9 @@ body[data-resizing="row"], body[data-resizing="row"] * { cursor: row-resize !imp
 .dock-layout .composer textarea { padding: 10px 12px 6px; }
 .dock-layout .composer-toolbar { padding: 2px 8px 6px 12px; }
 .dock-layout .composer-context>span { max-width: 220px; }
-.dock-layout .composer-caption { align-items: flex-start; gap: 6px; margin-top: 4px; }
-.composer-caption-controls { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; }
-.composer-shortcuts { white-space: nowrap; line-height: 24px; }
+.dock-layout .composer-caption { align-items: flex-start; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.composer-caption-controls { display: flex; align-items: center; flex: 1 1 auto; flex-wrap: wrap; min-width: 0; gap: 8px; }
+.composer-shortcuts { flex: 0 0 auto; margin-left: auto; margin-right: 7px; text-align: right; white-space: nowrap; line-height: 24px; }
 .session-settings-anchor { display: flex; flex: 0 1 auto; min-width: 0; }
 .session-reasoning-indicator { display: inline-flex; align-items: center; flex: 0 0 auto; min-width: 0; height: 24px; padding: 2px 4px; color: var(--muted); font-size: 10px; line-height: 24px; white-space: nowrap; }
 .dock-layout .composer-context { flex: 1; }
