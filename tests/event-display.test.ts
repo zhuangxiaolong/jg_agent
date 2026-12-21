@@ -55,3 +55,18 @@ test('Antigravity 工具事件在主时间线隐藏只读调用并保留写入�
   assert.equal(compactAgentEvent({ type: 'tool', text: 'Antigravity 工具 · execute_command' }, 'antigravity_sdk'), '调用工具：执行项目命令');
   assert.equal(compactAgentEvent({ type: 'tool', text: 'Antigravity 子 Agent（code_reviewer）已分派 · 审查变更' }, 'antigravity_sdk'), '子 Agent（code_reviewer）已分派：审查变更');
 });
+
+test('主时间线过滤瞬态思考与中转站等待心跳，保留非瞬态状态', () => {
+  const transientStatuses = [
+    '正在等待中转站响应（已等待 5 秒）…',
+    '已连接中转站，等待模型输出（已等待 4 秒）…',
+    'Antigravity 正在思考…',
+    'Antigravity 正在持续思考（已用时 15 秒）…',
+    '正在预检项目结构与核心配置文件…',
+    '项目预检完成，正在等待模型响应…',
+  ];
+  for (const text of transientStatuses) {
+    assert.equal(compactAgentEvent({ type: 'status', text }, 'antigravity_sdk'), null);
+  }
+  assert.equal(compactAgentEvent({ type: 'status', text: '上游连接被拒绝，正在重试…' }, 'antigravity_sdk'), '上游连接被拒绝，正在重试…');
+});

@@ -107,7 +107,7 @@ try {
     console.log('统一检索 Electron 界面验收通过：IPC 命中、上下文注入、回复覆盖率及来源定位。');
   }
   if (process.env.JINGGONG_TEST_DELIVERY === '1') {
-    await page.getByRole('button', { name: '交付模式', exact: true }).click();
+    await page.getByRole('button', { name: '工作模式', exact: true }).click();
     await page.getByRole('button', { name: '现场问题诊断', exact: true }).click();
     await page.locator('.diagnostics-header-actions').getByRole('button', { name: '新建问题', exact: true }).click();
     const form = page.getByRole('dialog', { name: '新建现场问题', exact: true });

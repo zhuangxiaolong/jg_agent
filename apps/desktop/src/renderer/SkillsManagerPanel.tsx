@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PluginManagerApi, PluginRecord, PluginSkillRecord, Project, SkillScopeRecord, SkillUsageEvent } from '../../../../packages/domain/src';
 import { Icon } from './ui';
 import { useTransientError } from './use-transient-error';
@@ -38,6 +38,8 @@ export function SkillsManagerPanel({
   const [scopeFilter, setScopeFilter] = useState<'all' | 'global' | 'project' | 'disabled'>('all');
   const [selectedSkillId, setSelectedSkillId] = useState('');
   const [preview, setPreview] = useState<{ skill: PluginSkillRecord; content: string } | null>(null);
+  const [deletingSkill, setDeletingSkill] = useState<PluginSkillRecord | null>(null);
+  const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useTransientError();
   const [notice, setNotice] = useState('');
@@ -60,6 +62,10 @@ export function SkillsManagerPanel({
   useEffect(() => {
     void refresh('').catch(reason => setError(safeError(reason)));
   }, [api]);
+
+  useEffect(() => {
+    if (deletingSkill) deleteCancelRef.current?.focus();
+  }, [deletingSkill?.id]);
 
   const pluginMap = useMemo(() => new Map(plugins.map(plugin => [plugin.id, plugin])), [plugins]);
 
@@ -141,6 +147,25 @@ export function SkillsManagerPanel({
         ? { skillId, scope: 'project' as const, projectId: value.slice('project:'.length) }
         : { skillId, scope: 'disabled' as const };
     void run(`scope:${skillId}`, () => api.setSkillScope(input), '技能推荐范围已更新。');
+  }
+
+  async function confirmDeleteSkill() {
+    if (!deletingSkill) return;
+    const target = deletingSkill;
+    setBusy(`delete:${target.id}`);
+    setError('');
+    setNotice('');
+    try {
+      await api.deleteSkill(target.id);
+      setDeletingSkill(null);
+      if (preview?.skill.id === target.id) setPreview(null);
+      await refresh(selectedSkillId === target.id ? '' : selectedSkillId);
+      setNotice(`技能「${target.name}」已删除。`);
+    } catch (reason) {
+      setError(safeError(reason));
+    } finally {
+      setBusy('');
+    }
   }
 
   const learnedCount = useMemo(
@@ -262,6 +287,15 @@ export function SkillsManagerPanel({
                   >
                     {busy === `preview:${skill.id}` ? '读取中…' : '预览'}
                   </button>
+                  <button
+                    type="button"
+                    className="danger-button"
+                    aria-label={`删除技能 ${skill.name}`}
+                    disabled={!!busy}
+                    onClick={() => setDeletingSkill(skill)}
+                  >
+                    删除
+                  </button>
                 </div>
               </div>
             );
@@ -276,20 +310,30 @@ export function SkillsManagerPanel({
                   <h4>{selectedSkill.name}</h4>
                   <p>{selectedSkill.description || '暂无描述'}</p>
                 </div>
-                {selectedPlugin && selectedPlugin.trustStatus === 'trusted' && (
+                <div className="skills-detail-actions">
+                  {selectedPlugin && selectedPlugin.trustStatus === 'trusted' && (
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      disabled={!!busy}
+                      onClick={() => void run(
+                        `plugin-toggle:${selectedPlugin.id}`,
+                        () => api.enablePlugin(selectedPlugin.id, selectedPlugin.status === 'disabled'),
+                        selectedPlugin.status === 'disabled' ? '所属插件已启用。' : '所属插件已停用。',
+                      )}
+                    >
+                      {selectedPlugin.status === 'disabled' ? '启用所属插件' : '停用所属插件'}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="secondary-button"
+                    className="danger-button"
                     disabled={!!busy}
-                    onClick={() => void run(
-                      `plugin-toggle:${selectedPlugin.id}`,
-                      () => api.enablePlugin(selectedPlugin.id, selectedPlugin.status === 'disabled'),
-                      selectedPlugin.status === 'disabled' ? '所属插件已启用。' : '所属插件已停用。',
-                    )}
+                    onClick={() => setDeletingSkill(selectedSkill)}
                   >
-                    {selectedPlugin.status === 'disabled' ? '启用所属插件' : '停用所属插件'}
+                    删除技能
                   </button>
-                )}
+                </div>
               </div>
               <div className="skills-detail-meta">
                 <span>所属插件：{selectedPlugin?.name ?? selectedSkill.pluginId}</span>
@@ -329,6 +373,33 @@ export function SkillsManagerPanel({
           )}
         </aside>
       </div>
+      {deletingSkill && (
+        <div
+          className="modal-backdrop provider-delete-backdrop"
+          onMouseDown={event => { if (event.target === event.currentTarget && !busy) setDeletingSkill(null); }}
+          onKeyDown={event => { if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); setDeletingSkill(null); } }}
+        >
+          <div className="settings-modal provider-delete-modal" role="alertdialog" aria-modal="true" aria-labelledby="skill-delete-title" aria-describedby="skill-delete-desc">
+            <div className="modal-heading">
+              <span className="modal-icon provider-delete-icon"><Icon name="alert" /></span>
+              <div><h2 id="skill-delete-title">确认删除技能</h2><p>删除后无法撤销</p></div>
+              <button type="button" className="icon-button" aria-label="关闭删除确认" disabled={!!busy} onClick={() => setDeletingSkill(null)}><Icon name="close" /></button>
+            </div>
+            <p id="skill-delete-desc" className="provider-delete-message">
+              确认删除技能“{deletingSkill.name}”吗？
+              {pluginMap.get(deletingSkill.pluginId)?.origin === 'learned'
+                ? ' 删除后将同时清理对应的自动沉淀插件目录，且系统不会再次从同一来源重复生成。'
+                : ' 删除后该技能将从本地推荐与技能列表中移除。'}
+            </p>
+            <div className="modal-actions">
+              <button ref={deleteCancelRef} type="button" className="secondary-button" onClick={() => setDeletingSkill(null)} disabled={!!busy}>取消</button>
+              <button type="button" className="danger-button provider-delete-confirm-button" disabled={!!busy} onClick={() => void confirmDeleteSkill()}>
+                {busy === `delete:${deletingSkill.id}` ? '正在删除…' : '确认删除'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

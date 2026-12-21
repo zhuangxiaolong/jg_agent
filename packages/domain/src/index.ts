@@ -96,7 +96,7 @@ export interface SessionPluginSnapshot {
 
 export interface SessionReadDirectoryGrant { id: string; path: string }
 export interface SessionReadAccess { mode: 'full' | 'restricted'; directories: SessionReadDirectoryGrant[] }
-export type PluginAuditAction = 'import' | 'trust' | 'install' | 'uninstall' | 'enable' | 'disable' | 'mcp-test' | 'mcp-enable' | 'mcp-disable' | 'mcp-credential-save' | 'mcp-credential-clear' | 'runtime-sync' | 'session-selection' | 'skill-scope';
+export type PluginAuditAction = 'import' | 'trust' | 'install' | 'uninstall' | 'enable' | 'disable' | 'mcp-test' | 'mcp-enable' | 'mcp-disable' | 'mcp-credential-save' | 'mcp-credential-clear' | 'runtime-sync' | 'session-selection' | 'skill-scope' | 'skill-delete';
 export interface PluginAuditRecord {
   id: string; action: PluginAuditAction; pluginId?: string; runtimeKind?: RuntimeKind;
   actor: string; target?: string; result: PluginAuditResult; detailRedacted: Record<string, unknown>; createdAt: string;
@@ -141,6 +141,7 @@ export interface PluginManagerApi {
   setSkillScope(input: { skillId: string; scope: import('./skill-intelligence').SkillScope; projectId?: string }): Promise<import('./skill-intelligence').SkillScopeRecord>;
   listSkillUsageEvents(limit?: number): Promise<import('./skill-intelligence').SkillUsageEvent[]>;
   previewSkill(skillId: string): Promise<PluginSkillPreview>;
+  deleteSkill(skillId: string): Promise<void>;
   listMcpServers(pluginId?: string): Promise<PluginMcpServerRecord[]>;
   setMcpServerEnabled(serverId: string, enabled: boolean): Promise<void>;
   saveMcpCredential(serverId: string, reference: string, secret: string): Promise<void>;

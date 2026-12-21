@@ -181,3 +181,85 @@ test('包含凭据的会话内容不会发布为自动 Skill', () => {
   const draft = evaluateSessionForAutoSkill(session, events);
   assert.equal(draft, null);
 });
+
+test('一次性查询、定时任务与低复用价值会话不会自动沉淀为 Skill', () => {
+  const now = new Date().toISOString();
+  const cases: Array<{ id: string; title: string; user: string; assistant: string; tools: number }> = [
+    {
+      id: 'session-weather',
+      title: '这7天佛山的天气怎么样',
+      user: '这7天佛山的天气怎么样',
+      assistant: '未来7天佛山天气预报：\n1. 12/21 周一：阴，4.1 ~ 13.2°C，降水 0mm。\n2. 12/22 周二：多云，6.0 ~ 16.5°C，降水 0mm。\n3. 12/23 周三：小雨，8.0 ~ 14.0°C，降水 2mm。',
+      tools: 6,
+    },
+    {
+      id: 'session-scheduled-news',
+      title: '每天AI新闻',
+      user: '【精工Agent交付定时任务】检索今天最新的 AI 新闻并汇总给我。',
+      assistant: '今日 AI 资讯汇总：\n1. 核对并整理头部模型发布动态。\n2. 梳理行业开源生态更新进展。\n3. 检查关键产品价格与发布时间。',
+      tools: 4,
+    },
+    {
+      id: 'session-attachment',
+      title: '分析本轮上传的附件',
+      user: '分析本轮上传的附件',
+      assistant: '附件内容分析完成：\n1. 核对表格字段与基础统计汇总。\n2. 检查异常空值并整理关键结论。\n3. 梳理后续待补充的数据项。',
+      tools: 3,
+    },
+  ];
+  for (const item of cases) {
+    const session: Session = {
+      id: item.id,
+      title: item.title,
+      status: 'completed',
+      workspacePath: 'd:/tmp',
+      model: 'test-model',
+      createdAt: now,
+    };
+    const events: AgentEvent[] = [
+      { id: `${item.id}-u`, sessionId: session.id, type: 'user', text: item.user, createdAt: now },
+      ...Array.from({ length: item.tools }, (_, idx) => ({ id: `${item.id}-t-${idx}`, sessionId: session.id, type: 'tool' as const, text: `tool-${idx}`, createdAt: now })),
+      { id: `${item.id}-m`, sessionId: session.id, type: 'message', text: item.assistant, createdAt: now },
+      { id: `${item.id}-c`, sessionId: session.id, type: 'status', text: 'completed', createdAt: now },
+    ];
+    assert.equal(evaluateSessionForAutoSkill(session, events), null, `预期不沉淀低价值会话：${item.title}`);
+  }
+});
+
+test('删除自动沉淀技能后清理插件目录且不再重复沉淀同一会话', async t => {
+  const f = await createFixture();
+  t.after(async () => { f.store.close(); await rm(f.root, { recursive: true, force: true }); });
+
+  const session: Session = {
+    id: 'session-delete-learned',
+    projectId: f.projectId,
+    title: 'WMS 库存盘点差异排查流程',
+    system: 'WMS',
+    status: 'completed',
+    workspacePath: f.root,
+    model: 'test-model',
+    createdAt: new Date().toISOString(),
+  };
+  f.store.saveSession(session);
+  appendTurn(
+    f.store,
+    session.id,
+    'd1',
+    '请帮我把这套 WMS 库存盘点差异排查步骤沉淀为可复用技能。',
+    '已整理 WMS 库存盘点差异排查流程：\n1. 核对库位库存表与出入库流水表的汇总差异。\n2. 检查未过账盘点单与锁定库存事务状态。\n3. 执行差异修复脚本并验证库存余额一致性。',
+    3
+  );
+
+  const first = await f.service.handleSessionCompleted(session);
+  assert.equal(first.skillPublished, true);
+  const skillsBefore = await f.pluginManager.listSkills();
+  assert.equal(skillsBefore.length, 1);
+
+  await f.pluginManager.deleteSkill(skillsBefore[0].id);
+  assert.equal((await f.pluginManager.listSkills()).length, 0);
+  assert.equal((await f.pluginManager.listPlugins()).length, 0);
+
+  const second = await f.service.handleSessionCompleted(session);
+  assert.equal(second.skillPublished, false);
+  assert.equal((await f.pluginManager.listSkills()).length, 0);
+});

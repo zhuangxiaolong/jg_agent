@@ -1,5 +1,5 @@
 import type { AgentEvent, RuntimeKind } from '../../../../packages/domain/src';
-import { compactAgentEvent, compactToolEvent, engineText, hidesRuntimeToolEvents, toolPlatformText } from './branding';
+import { compactAgentEvent, compactToolEvent, engineText, hidesRuntimeToolEvents, isTransientProgressStatus, toolPlatformText } from './branding';
 
 const statusLabels: Record<string, string> = {
   idle: '就绪',
@@ -20,6 +20,15 @@ export interface RunningIndicatorDetail {
 function responseSummary(value: string): string {
   const response = value.replace(/\s+/g, ' ').trim();
   return response ? `回复进展：${response.length > 240 ? `…${response.slice(-239)}` : response}` : '';
+}
+
+function transientStatusKey(text: string): string | null {
+  const normalized = text.trim();
+  if (/^正在等待中转站响应/.test(normalized)) return 'transient:proxy-wait';
+  if (/^已连接中转站，等待模型输出/.test(normalized)) return 'transient:model-wait';
+  if (/^Antigravity 正在(?:持续)?思考/.test(normalized)) return 'transient:thinking';
+  if (/^(?:正在预检项目结构|项目预检完成)/.test(normalized)) return 'transient:precheck';
+  return null;
 }
 
 /** 主时间线保持简洁，运行指示器单独保留本轮最近的可读进度。 */
@@ -52,9 +61,12 @@ export function runningIndicatorDetails(events: AgentEvent[], limit = 5, runtime
     if (event.type === 'message' && /^### (?:代码变更(?:已)?核验|构建、测试与报告核验)/.test(event.text.trim())) continue;
     // “运行中/已完成”等生命周期状态已经在会话顶部显示，避免重复占用最新进度。
     if (event.type === 'status' && event.text in statusLabels && event.text !== 'waiting-approval') continue;
-    const compact = event.type === 'tool' && /^(?:执行命令|命令执行完成|已执行项目文件工具|已执行字典工具|已拒绝项目或字典访问|Antigravity 工具|Antigravity 子 Agent)/.test(event.text)
-      ? /^执行命令：/.test(event.text) ? `正在执行：${event.text.slice('执行命令：'.length).replace(/\s+/g, ' ').trim().slice(0, 180)}` : compactToolEvent(event.text)
-      : compactAgentEvent(event, runtimeKind);
+    const transient = event.type === 'status' && isTransientProgressStatus(event.text);
+    const compact = transient
+      ? event.text.trim()
+      : event.type === 'tool' && /^(?:执行命令|命令执行完成|已执行项目文件工具|已执行字典工具|已拒绝项目或字典访问|Antigravity 工具|Antigravity 子 Agent)/.test(event.text)
+        ? /^执行命令：/.test(event.text) ? `正在执行：${event.text.slice('执行命令：'.length).replace(/\s+/g, ' ').trim().slice(0, 180)}` : compactToolEvent(event.text)
+        : compactAgentEvent(event, runtimeKind);
     if (!compact) continue;
     const text = event.type === 'tool'
       ? toolPlatformText(compact)
@@ -62,8 +74,9 @@ export function runningIndicatorDetails(events: AgentEvent[], limit = 5, runtime
         ? `运行错误：${engineText(compact)}`
         : event.type === 'message' ? responseSummary(compact) : engineText(statusLabels[compact] ?? compact);
     const normalized = text.trim();
-    if (!normalized || seen.has(normalized)) continue;
-    seen.add(normalized);
+    const dedupeKey = transient ? (transientStatusKey(normalized) ?? normalized) : normalized;
+    if (!normalized || seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
     details.push({ id: event.id, type: event.type === 'message' ? 'response' : event.type, text: normalized, createdAt: event.createdAt });
   }
   return details.reverse();

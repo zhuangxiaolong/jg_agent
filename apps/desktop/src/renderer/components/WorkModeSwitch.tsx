@@ -8,7 +8,7 @@ export interface WorkModeSwitchProps {
 }
 
 const MODE_ITEMS: ReadonlyArray<{ value: WorkMode; label: string }> = [
-  { value: 'delivery', label: '交付模式' },
+  { value: 'delivery', label: '工作模式' },
   { value: 'development', label: '开发模式' },
 ];
 

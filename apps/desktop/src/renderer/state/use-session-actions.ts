@@ -9,6 +9,7 @@ import { runtimeForSelectedModel, sessionProviderChoices } from '../session-runt
 import { activeRuntime, message, runtimeLabel } from '../utils/session-format';
 import { mergeRendererEvents } from '../utils/timeline';
 import { SessionDraftStore, type SessionDraft } from './session-draft-store';
+import { resolveSessionProjectId } from './work-mode-guard';
 
 export type { SessionDraft };
 
@@ -428,9 +429,11 @@ export function useSessionActions(options: {
 
   function openCreateSession(targetProjectId?: string) {
     const availableProjects = mode === 'delivery' ? data?.deliveryProjects : data?.projects;
-    const lastDeliverySession = mode === 'delivery' ? [...(data?.sessions ?? [])].reverse().find(item => item.workMode === 'delivery') : undefined;
-    const preferredProjectId = targetProjectId ?? (mode === 'delivery' ? session ? session.deliveryProjectId : lastDeliverySession?.deliveryProjectId : projectId);
-    const selectedProjectId = preferredProjectId && availableProjects?.some(item => item.id === preferredProjectId) ? preferredProjectId : undefined;
+    const selectedProjectId = resolveSessionProjectId(
+      availableProjects ?? [],
+      targetProjectId ?? projectId,
+      targetProjectId === undefined ? window.localStorage.getItem(`jinggong-last-project-${mode}`) : undefined,
+    );
     if (sessionId) void discardEmptySession(sessionId, true);
     setSessionSettingsOpen(false);
     void newSession(selectedProjectId);

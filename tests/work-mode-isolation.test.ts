@@ -5,6 +5,7 @@ import {
   canApplyModeData,
   mergeModeSettingsSnapshot,
   resolveActiveBootstrap,
+  resolveSessionProjectId,
   sanitizeModeSnapshot,
   updateModeScopedSession,
 } from '../apps/desktop/src/renderer/state/work-mode-guard';
@@ -93,4 +94,19 @@ test('updateModeScopedSession ignores session updates belonging to the other mod
   const result = updateModeScopedSession(deliveryCurrent, updatedDev, 'delivery');
   assert.equal(result, deliveryCurrent);
   assert.equal(result?.sessions[0]?.title, 'del-1');
+});
+
+
+test('新建会话优先采用当前选中的项目，独立会话可恢复上次项目', () => {
+  const projects = [{ id: 'project-a' }, { id: 'project-b' }];
+  assert.equal(resolveSessionProjectId(projects, 'project-b', 'project-a'), 'project-b');
+  assert.equal(resolveSessionProjectId(projects, '', 'project-b'), 'project-b');
+  assert.equal(resolveSessionProjectId(projects, undefined, 'project-b'), 'project-b');
+});
+
+test('上次项目只在当前模式存在时恢复，已删除或跨模式的项目被忽略', () => {
+  const projects = [{ id: 'development-project' }];
+  assert.equal(resolveSessionProjectId(projects, '', 'delivery-project'), undefined);
+  assert.equal(resolveSessionProjectId(projects, 'deleted-project', 'development-project'), 'development-project');
+  assert.equal(resolveSessionProjectId([], '', 'deleted-project'), undefined);
 });

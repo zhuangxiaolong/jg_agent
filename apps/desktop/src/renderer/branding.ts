@@ -86,6 +86,11 @@ export function hidesRuntimeToolEvents(runtimeKind?: RuntimeKind): boolean {
   return runtimeKind === 'codex' || runtimeKind === 'claude_agent_sdk' || runtimeKind === 'jinggong';
 }
 
+export function isTransientProgressStatus(text: string): boolean {
+  const normalized = text.trim();
+  return /^(?:正在等待中转站响应(?:（[^）]*）)?…|已连接中转站，等待模型输出(?:（[^）]*）)?…|Antigravity 正在(?:持续)?思考(?:（[^）]*）)?…|正在预检项目结构与核心配置文件…|项目预检完成，正在等待模型响应…)$/.test(normalized);
+}
+
 export function compactAgentEvent(event: Pick<AgentEvent, 'type' | 'text'>, runtimeKind?: RuntimeKind): string | null {
   if (event.type === 'tool' || event.type === 'approval') {
     if (event.type === 'tool' && hidesRuntimeToolEvents(runtimeKind)) return null;
@@ -98,7 +103,7 @@ export function compactAgentEvent(event: Pick<AgentEvent, 'type' | 'text'>, runt
     if (compact && event.type === 'tool' && !/^(?:命令已完成|命令执行失败(?:（[^）]*）)?|修改项目文件|删除项目文件|工具访问未完成|已操作内置浏览器|已发布(?:初步)?代码修改方案|调用工具|子 Agent（[^）]+）(?:已分派|已完成))(?:：|$)/.test(compact)) return null;
     return compact;
   }
-  if (event.type === 'status' && /^(?:工具链已更新|仅允许读取应用管理的隔离工作区)/.test(event.text)) return null;
+  if (event.type === 'status' && (/^(?:工具链已更新|仅允许读取应用管理的隔离工作区)/.test(event.text) || isTransientProgressStatus(event.text))) return null;
   return event.text;
 }
 

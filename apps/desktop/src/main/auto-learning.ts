@@ -20,6 +20,8 @@ export interface ScannedSessionRecord {
 export interface AutoLearningState {
   lastScanAt?: string;
   scannedSessions: Record<string, ScannedSessionRecord>;
+  dismissedCandidateIds?: string[];
+  dismissedSkillNames?: string[];
 }
 
 export interface AutoLearningScanSummary {
@@ -45,6 +47,7 @@ interface CompletedTurn {
 }
 
 const MAX_SCANNED_SESSIONS = 500;
+const MAX_DISMISSED_ITEMS = 500;
 const MAX_SESSIONS_PER_SCAN = 50;
 const STARTUP_CATCHUP_DELAY_MS = 60_000;
 
@@ -124,6 +127,37 @@ function redactKnownSecrets(text: string, redactFn: (value: string) => string, k
   return value;
 }
 
+function isScheduledOrOneOffSession(title: string, combinedUsers: string): boolean {
+  if (/^\s*【(?:精工Agent交付)?定时任务】/.test(combinedUsers)) return true;
+  const text = `${title}\n${combinedUsers}`;
+  if (/(?:天气|气温|降雨|空气质量|穿衣建议|今日新闻|每天.{0,4}新闻|AI新闻|汇率|金价|股价|彩票|翻译一下|帮我翻译|闲聊|讲个笑话|写首诗)/i.test(text)) {
+    return true;
+  }
+  if (/^(?:分析本轮上传的?附件|读一下文件|看看这个文件|帮我看下这个文件|定时读目录并形成记忆|我验收了几个项目|把第.{1,3}页的样式改成)/i.test(title.trim())) {
+    return true;
+  }
+  if (/(?:分析本轮上传的?附件|定时读目录并形成记忆|这\s*\d+\s*天.{0,12}天气|未来\s*\d+\s*天.{0,12}天气)/i.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+function hasReusableWorkflowValue(
+  title: string,
+  combinedUsers: string,
+  combinedAssistant: string,
+  steps: string[],
+  system?: string
+): boolean {
+  const text = `${title}\n${combinedUsers}\n${combinedAssistant}`;
+  const hasDomainCue = Boolean(system && system !== 'GENERAL')
+    || /(?:MES5|MES6|WMS|ERP|QMS|SRM|APS|JZ\.IMS|iMES|Oracle|SQL|Redis|API|WebApi|Jira|Git|Docker|Electron|CI\/CD|脚本|接口|数据库|工单|过站|盘点|库存|报废|返工|部署|发布|构建|打包|排查|巡检|对账|验收|报价|合同|回款|测试|回归|规范|模板|SOP|工作流|流水线|诊断|重构|修复)/i.test(text);
+  if (!hasDomainCue) return false;
+  const actionableStepRe = /(?:检查|核对|排查|定位|执行|运行|查询|修改|调整|配置|验证|测试|回归|部署|构建|打包|备份|清理|对比|导出|同步|更新|生成|重启|修复|确认|校验|梳理|安装|卸载)/;
+  const actionableCount = steps.filter(step => actionableStepRe.test(step)).length;
+  return actionableCount >= 2;
+}
+
 export function evaluateSessionForAutoSkill(
   session: Session,
   events: AgentEvent[],
@@ -140,15 +174,21 @@ export function evaluateSessionForAutoSkill(
   const combinedAssistant = assistantTexts.join('\n\n');
   if (!userTexts.length || combinedAssistant.length < 60) return null;
 
-  const explicitSkillCue = /(?:形成|沉淀|总结|提炼|固化|整理).{0,10}(?:技能|Skill|流程|规范|步骤|模板|方法|SOP)/i.test(combinedUsers)
-    || /(?:以后|今后|每次|统一|固定|通用).{0,14}(?:按这个|流程|步骤|规范|核对|排查|校验|执行)/i.test(combinedUsers);
-  const steps = extractStructuredSteps(combinedAssistant);
-  const multiStepWorkflow = (totalTools >= 2 || turns.length >= 2) && steps.length >= 2 && combinedAssistant.length >= 80;
-  if (!explicitSkillCue && !multiStepWorkflow) return null;
+  if (/^\s*【(?:精工Agent交付)?定时任务】/.test(combinedUsers)) return null;
 
   const redactFn = options.redact ?? (value => value);
   const knownSecrets = options.knownSecrets ?? [];
   const rawTitle = (session.alias || session.title || userTexts[0] || '自动沉淀技能').replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
+
+  const explicitSkillCue = /(?:形成|沉淀|总结|提炼|固化|整理).{0,10}(?:技能|Skill|流程|规范|步骤|模板|方法|SOP)/i.test(combinedUsers)
+    || /(?:以后|今后|每次|统一|固定|通用).{0,14}(?:按这个|流程|步骤|规范|核对|排查|校验|执行)/i.test(combinedUsers);
+  const steps = extractStructuredSteps(combinedAssistant);
+  if (!explicitSkillCue && isScheduledOrOneOffSession(rawTitle, combinedUsers)) return null;
+  const multiStepWorkflow = (totalTools >= 3 || turns.length >= 2)
+    && steps.length >= 3
+    && combinedAssistant.length >= 100
+    && hasReusableWorkflowValue(rawTitle, combinedUsers, combinedAssistant, steps, session.system);
+  if (!explicitSkillCue && !multiStepWorkflow) return null;
   const title = redactKnownSecrets(rawTitle, redactFn, knownSecrets).trim() || '自动沉淀技能';
   const fingerprint = shortHash(`${normalizeTitleKey(title)}:${session.system ?? 'GENERAL'}`);
   const ascii = asciiSlug(title);
@@ -213,6 +253,8 @@ export class AutoLearningService {
     return {
       ...(saved?.lastScanAt ? { lastScanAt: saved.lastScanAt } : {}),
       scannedSessions: saved?.scannedSessions && typeof saved.scannedSessions === 'object' ? { ...saved.scannedSessions } : {},
+      ...(Array.isArray(saved?.dismissedCandidateIds) ? { dismissedCandidateIds: saved.dismissedCandidateIds.filter(item => typeof item === 'string') } : {}),
+      ...(Array.isArray(saved?.dismissedSkillNames) ? { dismissedSkillNames: saved.dismissedSkillNames.filter(item => typeof item === 'string') } : {}),
     };
   }
 
@@ -220,9 +262,17 @@ export class AutoLearningService {
     const entries = Object.entries(state.scannedSessions)
       .sort((left, right) => (right[1].scannedAt ?? '').localeCompare(left[1].scannedAt ?? ''))
       .slice(0, MAX_SCANNED_SESSIONS);
+    const dismissedCandidateIds = Array.isArray(state.dismissedCandidateIds)
+      ? [...new Set(state.dismissedCandidateIds.filter(item => typeof item === 'string' && item.trim()))].slice(-MAX_DISMISSED_ITEMS)
+      : undefined;
+    const dismissedSkillNames = Array.isArray(state.dismissedSkillNames)
+      ? [...new Set(state.dismissedSkillNames.filter(item => typeof item === 'string' && item.trim()))].slice(-MAX_DISMISSED_ITEMS)
+      : undefined;
     this.options.store.saveAutoLearningState<AutoLearningState>({
       ...(state.lastScanAt ? { lastScanAt: state.lastScanAt } : {}),
       scannedSessions: Object.fromEntries(entries),
+      ...(dismissedCandidateIds?.length ? { dismissedCandidateIds } : {}),
+      ...(dismissedSkillNames?.length ? { dismissedSkillNames } : {}),
     });
   }
 
@@ -233,6 +283,10 @@ export class AutoLearningService {
   private async publishAutoSkill(session: Session, draft: AutoSkillDraft, scopePreference: MemorySettings['defaultLearnedSkillScope']): Promise<string | undefined> {
     const safeSessionId = session.id.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || shortHash(session.id);
     const candidateId = `auto-session-${safeSessionId}`;
+    const state = this.getState();
+    if (state.dismissedCandidateIds?.includes(candidateId) || state.dismissedSkillNames?.includes(draft.skillName)) {
+      return undefined;
+    }
     const existingPlugins = this.options.store.listPlugins().filter(plugin => plugin.origin === 'learned');
     if (existingPlugins.some(plugin => plugin.sourceCandidateId === candidateId || plugin.name === `learned-${draft.skillName}`)) {
       return undefined;

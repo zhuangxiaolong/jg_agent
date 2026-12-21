@@ -180,7 +180,7 @@ export function useSessionStream(options: {
     const off = api.onEvent(event => {
       if (!alive) return;
       const otherMode: WorkMode = mode === 'delivery' ? 'development' : 'delivery';
-      const otherModeLabel = otherMode === 'delivery' ? '交付模式' : '开发模式';
+      const otherModeLabel = otherMode === 'delivery' ? '工作模式' : '开发模式';
       if (event.type === 'status' && event.text in statusLabels) {
         if (event.text !== 'waiting-approval') attentionNotifiedSessions.current.delete(event.sessionId);
         else if (!attentionNotifiedSessions.current.has(event.sessionId)) {

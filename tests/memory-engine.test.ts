@@ -33,6 +33,18 @@ test('只提取用户明确的长期规则，排除引用、代码、附件、�
   assert.equal(candidates[0].evidence[0].eventId, 'a');
   const [preference] = extractMemoryCandidates([{ eventId: 'f', createdAt: now, text: '以后回答先给结论，再给分析。' }], 'session');
   assert.equal(preference.category, 'preference');
+
+  const filtered = extractMemoryCandidates([
+    { eventId: 'g', createdAt: now, text: '【精工Agent交付定时任务】已决定每天汇总最新 AI 新闻。' },
+    { eventId: 'h', createdAt: now, text: '已确认这个接口报错需要重启一下。' },
+    { eventId: 'i', createdAt: now, text: '这7天佛山的天气怎么样。' },
+  ], 'session');
+  assert.equal(filtered.length, 0);
+
+  const [durableDecision] = extractMemoryCandidates([
+    { eventId: 'j', createdAt: now, text: '已决定长期统一采用 PostgreSQL 规范作为主库方案。' },
+  ], 'session');
+  assert.equal(durableDecision.category, 'working_style');
 });
 
 test('兼容旧记忆时待复核自动记忆不注入，活动记录保持有效且敏感预览脱敏', () => {

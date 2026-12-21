@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Bootstrap, DesktopApi, LayoutPreferences, RuntimeHealth, RuntimeKind, Session, SettingsSnapshot, WorkMode } from '../../../../../packages/domain/src';
 import type { InspectorTab } from '../components/RightInspectorDock';
 import { message } from '../utils/session-format';
-import { canApplyModeData, mergeModeSettingsSnapshot, sanitizeModeSnapshot, updateModeScopedSession } from './work-mode-guard';
+import { canApplyModeData, mergeModeSettingsSnapshot, resolveSessionProjectId, sanitizeModeSnapshot, updateModeScopedSession } from './work-mode-guard';
 import { clearModeSessionUnread, emptyModeUnread, markModeSessionUnread, modeUnreadCounts, syncModeUnreadFromSnapshot, updateCachedModeSession, type ModeUnreadMap } from './work-mode-unread';
 
 export interface ModeSelection { projectId: string; sessionId: string }
@@ -98,7 +98,7 @@ export function useBootstrap(options: {
     const remembered = modeSelections.current[targetMode];
     const rememberedSession = sanitized.sessions.find(item => item.id === remembered?.sessionId);
     const projects = targetMode === 'delivery' ? sanitized.deliveryProjects ?? [] : sanitized.projects;
-    const rememberedProject = projects.some(item => item.id === remembered?.projectId) ? remembered?.projectId : undefined;
+    const rememberedProject = resolveSessionProjectId(projects, remembered?.projectId, window.localStorage.getItem(`jinggong-last-project-${targetMode}`));
     setProjectId(rememberedProject ?? (rememberedSession ? targetMode === 'delivery' ? rememberedSession.deliveryProjectId || '' : rememberedSession.projectId || '' : projects[0]?.id || ''));
     setSessionId(rememberedSession?.id ?? '');
   }, [resetLayout, setSessionId]);
@@ -215,6 +215,10 @@ export function useBootstrap(options: {
     if (data?.mode === mode) {
       modeSnapshots.current[mode] = data;
       modeSelections.current[mode] = { projectId, sessionId };
+      const projects = mode === 'delivery' ? data.deliveryProjects ?? [] : data.projects;
+      if (projectId && projects.some(item => item.id === projectId)) {
+        window.localStorage.setItem(`jinggong-last-project-${mode}`, projectId);
+      }
     }
   }, [data, mode, projectId, sessionId]);
 

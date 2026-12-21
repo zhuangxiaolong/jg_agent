@@ -89,23 +89,27 @@ export function extractMemoryCandidates(messages: MemoryInputMessage[], sessionI
       .split(/\r?\n?【本轮上传附件】/, 1)[0]
       .replace(/```[\s\S]*?(?:```|$)/g, '')
       .replace(/~~~[\s\S]*?(?:~~~|$)/g, '');
+    if (/^\s*【(?:精工Agent交付)?定时任务】/.test(sanitized)) continue;
     for (const line of sanitized.split(/\r?\n/)) {
       if (/^\s*(?:>|["'“”「」『』])/.test(line)) continue;
       for (const sentence of line.split(/(?<=[。！？!?])\s*/)) {
         const text = sentence.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)、]\s*)+/, '').replace(/\*\*|__/g, '').trim().normalize('NFKC').replace(/\s+/g, ' ');
         if (text.length < 6 || text.length > 360 || /[?？]$/.test(text)) continue;
         if (/(?:是否|能否|要不要|是不是|建议|或许|可能|如果|假如|例如|比如|示例|假设|待确认|待验证|未验证)/.test(text)) continue;
-        if (/(?:本次|这次|今天|明天|昨天|刚才|稍后|暂时|当前轮|这一轮|这轮|本轮)/.test(text)) continue;
+        if (/(?:本次|这次|今天|明天|昨天|刚才|稍后|暂时|当前轮|这一轮|这轮|本轮|这\s*\d+\s*天|近\s*\d+\s*天)/.test(text)) continue;
         if (/(?:不要|不用|无需|不必|别|禁止)(?:自动)?(?:记住|记忆|保存为记忆|记录为记忆)/.test(text)) continue;
         const explicit = /^(?:请)?(?:记住|长期记住)[:：，,\s]/.test(text);
         const durable = /(?:以后|今后|后续|始终|一直|每次|一律|统一|默认|长期|固定|团队约定|项目约定|开发约定|发布约定)/.test(text);
+        if (!explicit && /(?:天气|气温|天气预报|每日新闻|热点新闻|汇率|翻译一下)/.test(text)) continue;
         if (/^(?:请)?(?:帮我|帮我们|检查|查看|分析|查询|解释|说明|修改|修复|实现|新增|添加|删除|调整|优化|生成|整理|测试|验证|运行|执行|搜索|审阅|设计|展示|对比|总结|为什么|如何|怎么)/.test(text) && !durable && !explicit) continue;
         const cleanContent = text.replace(/^(?:请)?(?:记住|长期记住)[:：，,\s]+/, '').trim();
-        if (!cleanContent || !scanMemoryText(cleanContent, knownSecrets).safe) continue;
-        const preference = /(?:我|我们)(?:的|更|比较|通常|一般)?(?:喜欢|偏好|习惯|倾向)/.test(cleanContent) || (durable && /(?:回答|回复)/.test(cleanContent) && /(?:先|优先|简洁|详细|中文|英文|结论|格式|语气)/.test(cleanContent));
+        if (!cleanContent || cleanContent.length < 6 || !scanMemoryText(cleanContent, knownSecrets).safe) continue;
+        const preference = (cleanContent.length >= 8 && /(?:我|我们)(?:的|更|比较|通常|一般)?(?:喜欢|偏好|习惯|倾向)/.test(cleanContent)) || (durable && /(?:回答|回复|输出|沟通|汇报)/.test(cleanContent) && /(?:先|优先|简洁|详细|中文|英文|结论|格式|语气)/.test(cleanContent));
         const tool = /(?:Runtime|模型|工具|Codex|Claude|Gemini|精工 Agent)/i.test(cleanContent) && /(?:使用|采用|切换|默认|偏好|优先)/.test(cleanContent);
         const role = /(?:我负责|我的职责|我的工作是|我的岗位是|我长期从事)/.test(cleanContent);
-        const decision = /(?:已(?:经)?(?:决定|确认|确定)|最终(?:决定|确认|确定)|确认(?:采用|使用|选择|保留|取消)|决定(?:采用|使用|选择|保留|取消))/.test(cleanContent);
+        const decision = cleanContent.length >= 10
+          && /(?:已(?:经)?(?:决定|确认|确定)|最终(?:决定|确认|确定)|确认(?:采用|使用|选择|保留|取消)|决定(?:采用|使用|选择|保留|取消))/.test(cleanContent)
+          && (durable || /(?:长期|统一|默认|架构|技术栈|方案|规范|流程|标准|口径|原则|策略|约定)/.test(cleanContent));
         const experience = /^(?:经验|教训|已验证的经验|确认的经验)[:：]/.test(cleanContent) && /(?:因为|导致|所以|避免|优先|应当|不要|不能|必须)/.test(cleanContent);
         const specificRule = /(?:必须|禁止|不得|不要|不能|需要|只能|先|优先|保持|保留|采用|使用|执行|回复|回答|输出)/.test(cleanContent);
         if (!explicit && !preference && !role && !decision && !experience && !(durable && specificRule)) continue;

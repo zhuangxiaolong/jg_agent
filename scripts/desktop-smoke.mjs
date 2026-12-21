@@ -51,7 +51,7 @@ async function checkDeliveryMemorySettings(page) {
   const memoryPanel = page.getByRole('region', { name: '记忆管理' });
   const options = ['自动学习', '全局记忆注入', '项目上下文注入', '自动读取 Codex 记忆']
     .map(name => memoryPanel.getByRole('checkbox', { name, exact: true }));
-  await page.getByRole('button', { name: '交付模式', exact: true }).click();
+  await page.getByRole('button', { name: '工作模式', exact: true }).click();
   await settingsButton.click();
   await memoryTab.click();
   for (const option of options) {
@@ -72,10 +72,10 @@ async function checkDeliveryMemorySettings(page) {
   await closeButton.click();
   await page.getByRole('button', { name: '开发模式', exact: true }).click();
   await expect(page.getByRole('heading', { name: '研发任务工作台', exact: true })).toBeVisible();
-  checks.push('交付模式的四项本地记忆偏好默认开启，可独立关闭和开启，重新打开设置时正确回显');
+  checks.push('工作模式的四项本地记忆偏好默认开启，可独立关闭和开启，重新打开设置时正确回显');
 }
 async function checkDeliverySessionBinding(page) {
-  await page.getByRole('button', { name: '交付模式', exact: true }).click();
+  await page.getByRole('button', { name: '工作模式', exact: true }).click();
   await page.locator('#project-sidebar').getByRole('button', { name: '新建交付项目', exact: true }).click();
   await page.getByLabel('项目名称', { exact: true }).fill('交付会话关联验收');
   await page.getByRole('button', { name: '创建项目', exact: true }).click();
@@ -230,7 +230,7 @@ async function runDesktopSmoke() {
     return;
   }
   await expect(page.getByRole('button', { name: '现场问题诊断', exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: '交付模式', exact: true }).click();
+  await page.getByRole('button', { name: '工作模式', exact: true }).click();
   await page.getByRole('button', { name: '现场问题诊断', exact: true }).click();
   await page.locator('.diagnostics-header-actions').getByRole('button', { name: '新建问题', exact: true }).click();
   const diagnosticsDialog = page.getByRole('dialog', { name: '新建现场问题', exact: true });
@@ -259,7 +259,7 @@ async function runDesktopSmoke() {
   await page.getByRole('button', { name: '开发模式', exact: true }).click();
   await expect(page.getByRole('heading', { name: '研发任务工作台', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '现场问题诊断', exact: true })).toHaveCount(0);
-  checks.push('开发模式不显示现场问题诊断按钮；在交付模式侧栏可登记现场问题、修改产品并返回交付工作台，诊断档案信息栏与工作区无重叠');
+  checks.push('开发模式不显示现场问题诊断按钮；在工作模式侧栏可登记现场问题、修改产品并返回交付工作台，诊断档案信息栏与工作区无重叠');
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('textbox', { name: '输入任务' }).waitFor();
@@ -702,7 +702,7 @@ async function runDesktopSmoke() {
     const development = await window.jinggong.bootstrap('development');
     return delivery.sessions.find(item => !development.sessions.some(visible => visible.id === item.id))?.id;
   });
-  assert.ok(otherModeSessionId, '交付模式应包含开发模式看不到的会话');
+  assert.ok(otherModeSessionId, '工作模式应包含开发模式看不到的会话');
   await app.evaluate(({ BrowserWindow }, sessionId) => {
     const contents = BrowserWindow.getAllWindows()[0].webContents;
     const createdAt = new Date().toISOString();

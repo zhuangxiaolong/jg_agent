@@ -1,5 +1,13 @@
 import type { Bootstrap, Session, WorkMode } from '../../../../../packages/domain/src';
 
+export function resolveSessionProjectId(
+  projects: ReadonlyArray<{ id: string }>,
+  selectedProjectId?: string | null,
+  lastProjectId?: string | null,
+): string | undefined {
+  return [selectedProjectId, lastProjectId].find(id => !!id && projects.some(project => project.id === id)) || undefined;
+}
+
 export function sessionWorkMode(session: Pick<Session, 'workMode'>): WorkMode {
   return session.workMode === 'delivery' ? 'delivery' : 'development';
 }

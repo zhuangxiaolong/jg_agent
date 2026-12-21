@@ -637,6 +637,46 @@ export class PluginManagerService {
     const bytes = await readFile(file); const truncated = bytes.byteLength > MAX_SKILL_PREVIEW;
     return { skill, content: bytes.subarray(0, MAX_SKILL_PREVIEW).toString('utf8'), truncated };
   }
+  async deleteSkill(skillId: string): Promise<void> {
+    const skill = this.store.getPluginSkill(skillId);
+    if (!skill) throw new Error('Skill 不存在');
+    const plugin = this.store.getPlugin(skill.pluginId);
+    const siblingSkills = plugin ? this.store.listPluginSkills(plugin.id).filter(item => item.id !== skill.id) : [];
+    const mcpServers = plugin ? this.store.listPluginMcpServers(plugin.id) : [];
+    const removeWholePlugin = Boolean(plugin && (plugin.origin === 'learned' || (siblingSkills.length === 0 && mcpServers.length === 0)));
+    if (removeWholePlugin && plugin) {
+      const managerBinding = this.store.listRuntimePluginBindings(plugin.id).find(binding => binding.runtimeKind === 'codex' && binding.profileId === 'plugin-manager' && binding.installState !== 'not-installed');
+      if (managerBinding) {
+        const remaining = this.store.listPlugins().filter(item => item.id !== plugin.id && item.enabled && item.trustStatus === 'trusted');
+        const sync = await this.syncSelected('plugin-manager', remaining);
+        if (sync.errors.length) throw new Error(`Codex 插件卸载失败：${sync.errors.join('；')}`);
+      }
+      let rootToRemove: string | undefined;
+      try {
+        const resolved = this.pluginRoot(plugin);
+        if (inside(this.storeRoot(), resolved)) rootToRemove = resolved;
+      } catch {
+        rootToRemove = undefined;
+      }
+      this.store.deletePlugin(plugin.id);
+      if (rootToRemove) await rm(rootToRemove, { recursive: true, force: true }).catch(() => undefined);
+      if (plugin.origin === 'learned') {
+        const saved = this.store.getAutoLearningState<{ lastScanAt?: string; scannedSessions?: Record<string, unknown>; dismissedCandidateIds?: string[]; dismissedSkillNames?: string[] }>();
+        const dismissedCandidateIds = [...new Set([...(saved?.dismissedCandidateIds ?? []), ...(plugin.sourceCandidateId ? [plugin.sourceCandidateId] : [])])].slice(-500);
+        const dismissedSkillNames = [...new Set([...(saved?.dismissedSkillNames ?? []), skill.name])].slice(-500);
+        this.store.saveAutoLearningState({
+          ...(saved?.lastScanAt ? { lastScanAt: saved.lastScanAt } : {}),
+          scannedSessions: saved?.scannedSessions && typeof saved.scannedSessions === 'object' ? saved.scannedSessions : {},
+          ...(dismissedCandidateIds.length ? { dismissedCandidateIds } : {}),
+          ...(dismissedSkillNames.length ? { dismissedSkillNames } : {}),
+        });
+      }
+      this.audit(audit(undefined, 'skill-delete', 'success', { pluginId: plugin.id, skillId: skill.id, skillName: skill.name, removedPlugin: true, origin: plugin.origin ?? 'imported' }, skill.id));
+      return;
+    }
+    this.store.deletePluginSkill(skill.id);
+    this.audit(audit(skill.pluginId, 'skill-delete', 'success', { skillId: skill.id, skillName: skill.name, removedPlugin: false }, skill.id));
+  }
   async listMcpServers(pluginId?: string): Promise<PluginMcpServerRecord[]> { return this.store.listPluginMcpServers(pluginId); }
   private mcpCredentialScope(server: PluginMcpServerRecord): string { return `mcp:${server.pluginId}:${server.id}`; }
   private assertMcpCredentialReference(server: PluginMcpServerRecord, reference: string): void {

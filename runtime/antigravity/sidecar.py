@@ -481,19 +481,19 @@ class PersistentSession:
                 if "first_chunk_ms" not in self.timings:
                     self.timings["first_chunk_ms"] = _elapsed_ms(turn_started)
                 if isinstance(chunk, types.Thought):
-                    # 仅透出通用思考进度，不转发模型隐藏推理文本，并做时间节流避免刷屏。
+                    # 仅透出通用思考进度，不转发模型隐藏推理文本，并做跨工具轮次节流避免刷屏。
                     now = time.monotonic()
                     if thinking_started is None:
                         thinking_started = now
-                        last_thought_emit = now
-                        emit_status("Antigravity 正在思考…")
+                        if last_thought_emit == 0.0 or now - last_thought_emit >= THOUGHT_HEARTBEAT_SECONDS:
+                            last_thought_emit = now
+                            emit_status("Antigravity 正在思考…")
                     elif now - last_thought_emit >= THOUGHT_HEARTBEAT_SECONDS:
                         last_thought_emit = now
                         elapsed_sec = max(1, int(now - thinking_started))
                         emit_status(f"Antigravity 正在持续思考（已用时 {elapsed_sec} 秒）…")
                 elif isinstance(chunk, types.Text):
                     thinking_started = None
-                    last_thought_emit = 0.0
                     token = chunk.text
                     if token and "first_token_ms" not in self.timings:
                         self.timings["first_token_ms"] = _elapsed_ms(turn_started)
@@ -501,7 +501,6 @@ class PersistentSession:
                         emit("delta", text=token[offset:offset + 4096])
                 elif isinstance(chunk, types.ToolCall) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
                     thinking_started = None
-                    last_thought_emit = 0.0
                     args = chunk.args if isinstance(chunk.args, dict) else {}
                     sub_name = str(args.get("subagent_type") or args.get("type_name") or args.get("name") or args.get("role") or "subagent")[:120]
                     detail = str(args.get("role") or args.get("description") or args.get("prompt") or "")[:300]
@@ -510,13 +509,11 @@ class PersistentSession:
                     emit("subagent", action="start", name=sub_name, detail=detail)
                 elif isinstance(chunk, types.ToolResult) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
                     thinking_started = None
-                    last_thought_emit = 0.0
                     sub_name = subagent_calls.pop(chunk.id, "subagent") if chunk.id else "subagent"
                     detail = str(chunk.error)[:300] if chunk.error else ""
                     emit("subagent", action="done", name=sub_name, detail=detail)
                 elif isinstance(chunk, (types.ToolCall, types.ToolResult)):
                     thinking_started = None
-                    last_thought_emit = 0.0
         finally:
             turn_active = False
             if self.proxy is not None:

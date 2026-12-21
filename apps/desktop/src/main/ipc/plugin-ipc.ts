@@ -53,6 +53,7 @@ export function registerPluginIpc(ctx: MainIpcContext): void {
   });
   handle('plugin:skill-events', (value?: unknown) => pluginManager.listSkillUsageEvents(value === undefined ? 100 : z.number().int().min(1).max(500).parse(value)));
   handle('plugin:skill-preview', (value: unknown) => pluginManager.previewSkill(pluginIdentifierSchema.parse(value)));
+  handle('plugin:skill-delete', (value: unknown) => pluginManager.deleteSkill(pluginIdentifierSchema.parse(value)));
   handle('plugin:mcp-list', (value?: unknown) => pluginManager.listMcpServers(value === undefined ? undefined : pluginIdentifierSchema.parse(value)));
   handle('plugin:mcp-enable', async (value: unknown, enabledValue: unknown) => {
     assertIdle();

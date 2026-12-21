@@ -302,7 +302,7 @@ export function safeSnapshot(snapshot: SessionPluginSnapshot): SessionPluginSnap
 }
 
 export function safePluginAudit(record: PluginAuditRecord): PluginAuditRecord {
-  const actions: PluginAuditAction[] = ['import', 'trust', 'install', 'uninstall', 'enable', 'disable', 'mcp-test', 'mcp-enable', 'mcp-disable', 'mcp-credential-save', 'mcp-credential-clear', 'runtime-sync', 'session-selection', 'skill-scope'];
+  const actions: PluginAuditAction[] = ['import', 'trust', 'install', 'uninstall', 'enable', 'disable', 'mcp-test', 'mcp-enable', 'mcp-disable', 'mcp-credential-save', 'mcp-credential-clear', 'runtime-sync', 'session-selection', 'skill-scope', 'skill-delete'];
   if (!record || typeof record !== 'object' || !actions.includes(record.action) || !['success', 'failure', 'cancelled'].includes(record.result) || !record.detailRedacted || typeof record.detailRedacted !== 'object' || Array.isArray(record.detailRedacted) || !['jinggong', 'codex', 'claude_agent_sdk', 'antigravity_sdk', 'antigravity_cli', undefined].includes(record.runtimeKind)) throw new Error('插件审计记录格式无效');
   const sanitize = (value: unknown, depth: number): unknown => {
     if (depth > 8) throw new Error('插件审计明细层级超出限制');

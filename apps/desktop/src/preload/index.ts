@@ -130,6 +130,7 @@ const api: DesktopApi = {
     setSkillScope: input => invoke('plugin:skill-scope-set', input),
     listSkillUsageEvents: limit => invoke('plugin:skill-events', limit),
     previewSkill: id => invoke('plugin:skill-preview', id),
+    deleteSkill: id => invoke('plugin:skill-delete', id),
     listMcpServers: pluginId => invoke('plugin:mcp-list', pluginId),
     setMcpServerEnabled: (id, enabled) => invoke('plugin:mcp-enable', id, enabled),
     saveMcpCredential: (serverId, reference, secret) => invoke('plugin:mcp-credential-save', { serverId, reference, secret }),

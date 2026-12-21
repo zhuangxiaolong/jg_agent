@@ -541,3 +541,31 @@ test('Codex 列表来源路径不属于受控 Store 时拒绝校准绑定', asyn
   }
 });
 
+test('PluginManagerService.deleteSkill 支持删除单技能插件及多技能插件中的单个技能', async () => {
+  const root = await mkdtemp(join(process.env.TEMP ?? process.env.TMP ?? '.', 'jinggong-plugin-delete-skill-'));
+  const store = await LocalStore.open(join(root, 'agent.db'));
+  try {
+    const service = new PluginManagerService({ store, dataRoot: join(root, 'data'), executable: process.execPath, environment: home => ({ ...process.env, CODEX_HOME: home }) });
+    const singleSource = await makePlugin(root, false, 'single-skill-plugin');
+    const singleImported = await service.importPlugin({ path: singleSource, sourceType: 'folder' });
+    const [singleSkill] = await service.listSkills(singleImported.plugin.id);
+    await service.deleteSkill(singleSkill.id);
+    assert.equal((await service.listSkills(singleImported.plugin.id)).length, 0);
+    assert.equal((await service.listPlugins()).some(item => item.id === singleImported.plugin.id), false);
+    await assert.rejects(() => lstat(singleImported.plugin.installPath), { code: 'ENOENT' });
+
+    const multiSource = await makePlugin(root, false, 'multi-skill-plugin');
+    await mkdir(join(multiSource, 'skills', 'audit'), { recursive: true });
+    await writeFile(join(multiSource, 'skills', 'audit', 'SKILL.md'), '---\nname: audit\ndescription: audit checklist\n---\nAudit steps.');
+    const multiImported = await service.importPlugin({ path: multiSource, sourceType: 'folder' });
+    const multiSkills = await service.listSkills(multiImported.plugin.id);
+    assert.equal(multiSkills.length, 2);
+    await service.deleteSkill(multiSkills[0].id);
+    assert.equal((await service.listSkills(multiImported.plugin.id)).length, 1);
+    assert.equal((await service.listPlugins()).some(item => item.id === multiImported.plugin.id), true);
+  } finally {
+    store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+

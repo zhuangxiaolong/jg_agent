@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { WorkModeSwitch } from '../apps/desktop/src/renderer/components/WorkModeSwitch';
 import type { Bootstrap, Session, WorkMode } from '../packages/domain/src';
 import {
   clearModeSessionUnread,
@@ -165,4 +168,24 @@ test('shouldClearActiveSessionUnread clears unread only when active session is v
     conversationVisible: true,
     unreadBySession: { 'del-1': 'evt-1' },
   }), false);
+});
+
+test('模式切换按钮及未读提示使用工作模式名称', () => {
+  for (const count of [0, 2]) {
+    const html = renderToStaticMarkup(createElement(WorkModeSwitch, {
+      mode: 'delivery',
+      unreadCounts: { delivery: count, development: 0 },
+      onSwitch: () => undefined,
+    }));
+    assert.ok(html.includes('<span class="work-mode-label">工作模式</span>'));
+    assert.ok(html.includes('<span class="work-mode-label">开发模式</span>'));
+    assert.match(html, /aria-pressed="true"/);
+    assert.doesNotMatch(html, /交付模式/);
+    assert.ok(html.includes(count > 0
+      ? 'aria-label="工作模式，2 个已完成未查看会话"'
+      : 'aria-label="工作模式"'));
+    assert.ok(html.includes(count > 0
+      ? 'title="工作模式（2 个已完成未查看会话）"'
+      : 'title="工作模式"'));
+  }
 });

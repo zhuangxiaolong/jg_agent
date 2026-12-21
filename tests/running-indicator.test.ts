@@ -84,3 +84,18 @@ test('Antigravity 运行指示器实时展示工具调用与子 Agent 进度', (
   );
   assert.equal(latestRunningIndicator(events, 'antigravity_sdk'), '子 Agent（architecture_researcher）已分派：调研项目架构');
 });
+
+test('运行中指示器保留最新瞬态思考与等待进度并按类别去重', () => {
+  const events = [
+    event('1', 'status', 'running'),
+    event('2', 'status', '正在等待中转站响应（已等待 5 秒）…'),
+    event('3', 'status', 'Antigravity 正在思考…'),
+    event('4', 'status', '正在等待中转站响应（已等待 10 秒）…'),
+    event('5', 'status', 'Antigravity 正在持续思考（已用时 15 秒）…'),
+  ];
+  assert.deepEqual(
+    runningIndicatorDetails(events, 5, 'antigravity_sdk').map(item => item.text),
+    ['正在等待中转站响应（已等待 10 秒）…', 'Antigravity 正在持续思考（已用时 15 秒）…'],
+  );
+  assert.equal(latestRunningIndicator(events, 'antigravity_sdk'), 'Antigravity 正在持续思考（已用时 15 秒）…');
+});
