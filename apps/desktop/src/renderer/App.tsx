@@ -3,6 +3,7 @@ import type { Bootstrap, BrowserPanelState, ConversationAttachment, LayoutPrefer
 import { requiresRequirementAdmission } from '../../../../packages/domain/src/jira-requirements';
 import { isRetiredRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import { agentTasksToReveal } from './agent-task-state';
+import { resolveExecutionMonitorRunKey, shouldAutoRevealExecutionMonitor } from './execution-monitor-model';
 import { engineText, sessionDisplayName, toolPlatformText } from './branding';
 import { BrowserPanel } from './BrowserPanel';
 import { ComposerBar } from './components/ComposerBar';
@@ -72,6 +73,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const newSessionMenuRef = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
   const revealedAgentTasks = useRef(new Set<string>());
+  const lastAutoRevealedRunKey = useRef<string | undefined>(undefined);
   const activityEndRef = useRef<HTMLDivElement>(null);
   const setDataRef = useRef<React.Dispatch<React.SetStateAction<Bootstrap | null>> | null>(null);
   const refreshDiffRef = useRef<(id?: string, background?: boolean) => Promise<void>>(async () => {});
@@ -173,6 +175,20 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     setInspector('agents');
     if (!layoutRef.current.rightVisible) changeLayout({ rightVisible: true });
   }, [agentTasks.tasks, agentTasks.events, sessionId, changeLayout, layoutRef]);
+  useEffect(() => {
+    const runKey = resolveExecutionMonitorRunKey(sessionId, running, stream.sessionEvents);
+    if (!shouldAutoRevealExecutionMonitor({
+      sessionId,
+      running,
+      runKey,
+      lastRevealedRunKey: lastAutoRevealedRunKey.current,
+      browserOpen,
+      showSettings,
+    })) return;
+    lastAutoRevealedRunKey.current = runKey;
+    setInspector('performance');
+    if (!layoutRef.current.rightVisible) changeLayout({ rightVisible: true });
+  }, [sessionId, running, stream.sessionEvents, browserOpen, showSettings, changeLayout, layoutRef]);
   useEffect(() => { if (!hasAgentTasks) setInspector(current => current === 'agents' ? 'jira' : current); }, [hasAgentTasks, sessionId]);
   useEffect(() => {
     if (!sessionId) return;
@@ -437,7 +453,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
         </div>}
         {attachmentPreview && <ConversationAttachmentPreviewModal preview={attachmentPreview} onClose={() => setAttachmentPreview(null)} onCopyText={() => copyConversationAttachment(attachmentPreview.attachment, 'text', attachmentPreview.sessionId)} onCopyFile={() => copyConversationAttachment(attachmentPreview.attachment, 'file', attachmentPreview.sessionId)} onSaveAs={() => saveConversationAttachment(attachmentPreview.attachment, attachmentPreview.sessionId)} onOpenExternal={() => openExternalConversationAttachment(attachmentPreview.attachment, attachmentPreview.sessionId)} onOpenMessageFile={openMessageFile} onShowMessageFileContextMenu={showMessageFileContextMenu} />}
         {browserOpen && browserState && <BrowserPanel key={sessionId} api={api} state={browserState} suspended={showSettings || sessionSettingsOpen || !!gitDiff.fileContextMenu || !!messageFileContextMenu || !!contextMessage} onClose={() => { void closeBrowser(); }} onError={reason => setError(message(reason))} />}
-        <RightInspectorDock api={api} mode={mode} data={data} layout={layout} browserOpen={browserOpen} showSettings={showSettings} currentInspector={currentInspector} setInspector={setInspector} hasAgentTasks={hasAgentTasks} project={project} sessionProject={sessionProject} session={session} sessionId={sessionId} sessionRuntimeKind={sessionRuntimeKind} configuredProvider={actions.configuredProvider} configuredBackend={configuredBackend} jiraAssociationId={jiraAssociationId} setJiraLocalProjectId={setJiraLocalProjectId} onCreateJiraSession={actions.sessionFromJira} busy={busy} running={running} projectBindingChanged={actions.projectBindingChanged} agentTasks={agentTasks} diffs={gitDiff.diffs} activeDiff={gitDiff.activeDiff} diffBusy={gitDiff.diffBusy} diffError={gitDiff.diffError} diffExpanded={gitDiff.diffExpanded} setDiffExpanded={gitDiff.setDiffExpanded} setSelectedFile={gitDiff.setSelectedFile} gitDiffHeight={gitDiff.gitDiffHeight} setGitDiffHeight={gitDiff.setGitDiffHeight} fileContextMenu={gitDiff.fileContextMenu} setFileContextMenu={gitDiff.setFileContextMenu} fileAction={gitDiff.fileAction} filePreviewPath={filePreviewPath} onRefresh={refresh} onRefreshDiff={gitDiff.refreshDiff} onRunFileAction={gitDiff.runFileAction} onExecuteGovernanceStep={actions.executeGovernanceStep} onResumeGovernedTask={actions.resumeGovernedTask} onOpenSettings={openSettings} onBeginResize={beginResize} onAdjustResize={adjustResize} onChangeLayout={changeLayout} setError={setError} setNotice={setNotice} />
+        <RightInspectorDock api={api} mode={mode} data={data} layout={layout} browserOpen={browserOpen} showSettings={showSettings} currentInspector={currentInspector} setInspector={setInspector} hasAgentTasks={hasAgentTasks} project={project} sessionProject={sessionProject} session={session} sessionId={sessionId} sessionRuntimeKind={sessionRuntimeKind} configuredProvider={actions.configuredProvider} configuredBackend={configuredBackend} jiraAssociationId={jiraAssociationId} setJiraLocalProjectId={setJiraLocalProjectId} onCreateJiraSession={actions.sessionFromJira} busy={busy} running={running} status={status} sessionEvents={stream.sessionEvents} latestWorkingInfo={stream.latestWorkingInfo} runningSessionIds={stream.runningSessionIds} projectBindingChanged={actions.projectBindingChanged} agentTasks={agentTasks} diffs={gitDiff.diffs} activeDiff={gitDiff.activeDiff} diffBusy={gitDiff.diffBusy} diffError={gitDiff.diffError} diffExpanded={gitDiff.diffExpanded} setDiffExpanded={gitDiff.setDiffExpanded} setSelectedFile={gitDiff.setSelectedFile} gitDiffHeight={gitDiff.gitDiffHeight} setGitDiffHeight={gitDiff.setGitDiffHeight} fileContextMenu={gitDiff.fileContextMenu} setFileContextMenu={gitDiff.setFileContextMenu} fileAction={gitDiff.fileAction} filePreviewPath={filePreviewPath} onRefresh={refresh} onRefreshDiff={gitDiff.refreshDiff} onRunFileAction={gitDiff.runFileAction} onExecuteGovernanceStep={actions.executeGovernanceStep} onResumeGovernedTask={actions.resumeGovernedTask} onOpenSettings={openSettings} onBeginResize={beginResize} onAdjustResize={adjustResize} onChangeLayout={changeLayout} setError={setError} setNotice={setNotice} />
       </div>
       <section id="bottom-panel" className="activity-panel" aria-label="运行输出和工具活动" hidden={!layout.bottomVisible}>
         <button type="button" className="panel-resize-handle activity-resize-handle" role="separator" aria-label="调整会话输出栏高度" aria-orientation="horizontal" aria-valuemin={100} aria-valuemax={480} aria-valuenow={layout.bottomHeight ?? 180} title="拖动调整会话输出栏高度" onPointerDown={event => beginResize('bottom', event)} onKeyDown={event => adjustResize('bottom', event)} onDoubleClick={() => changeLayout({ bottomHeight: 180 })} />

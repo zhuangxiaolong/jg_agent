@@ -1,5 +1,5 @@
 import { useMemo, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactElement } from 'react';
-import type { AgentTask, AgentTaskEvent, Bootstrap, DesktopApi, FileDiff, LayoutPreferences, Project, RuntimeKind, Session, WorkMode } from '../../../../../packages/domain/src';
+import type { AgentEvent, AgentTask, AgentTaskEvent, Bootstrap, DesktopApi, FileDiff, LayoutPreferences, Project, RuntimeKind, Session, SessionStatus, WorkMode } from '../../../../../packages/domain/src';
 import { AgentTasksPanel } from '../AgentTasksPanel';
 import { engineVersion } from '../branding';
 import { ContextInspector } from '../ContextInspector';
@@ -43,6 +43,10 @@ export interface RightInspectorDockProps {
   onCreateJiraSession: (key: string, jiraProjectKey: string) => Promise<Session | undefined>;
   busy: string;
   running: boolean;
+  status: SessionStatus;
+  sessionEvents: readonly AgentEvent[];
+  latestWorkingInfo?: string;
+  runningSessionIds?: ReadonlySet<string>;
   projectBindingChanged: boolean;
   agentTasks: { tasks: AgentTask[]; events: AgentTaskEvent[]; refreshTasks: () => Promise<void> };
   diffs: FileDiff[];
@@ -75,7 +79,7 @@ export function RightInspectorDock(props: RightInspectorDockProps) {
   const {
     api, mode, data, layout, browserOpen, showSettings, currentInspector, setInspector, hasAgentTasks,
     project, sessionProject, session, sessionId, sessionRuntimeKind, configuredProvider, configuredBackend,
-    jiraAssociationId, setJiraLocalProjectId, onCreateJiraSession, busy, running, projectBindingChanged,
+    jiraAssociationId, setJiraLocalProjectId, onCreateJiraSession, busy, running, status, sessionEvents, latestWorkingInfo, runningSessionIds, projectBindingChanged,
     agentTasks, diffs, activeDiff, diffBusy, diffError, diffExpanded, setDiffExpanded, setSelectedFile,
     gitDiffHeight, setGitDiffHeight, fileContextMenu, setFileContextMenu, fileAction, filePreviewPath,
     onRefresh, onRefreshDiff, onRunFileAction, onExecuteGovernanceStep, onResumeGovernedTask,
@@ -87,7 +91,7 @@ export function RightInspectorDock(props: RightInspectorDockProps) {
       <button type="button" className="panel-resize-handle inspector-resize-handle" role="separator" aria-label="调整右侧面板宽度" aria-orientation="vertical" aria-valuemin={320} aria-valuemax={840} aria-valuenow={Math.min(layout.rightWidth ?? 420, 840)} title="拖动调整右侧面板宽度" onPointerDown={event => onBeginResize('right', event)} onKeyDown={event => onAdjustResize('right', event)} onDoubleClick={() => onChangeLayout({ rightWidth: 420 })} />
       <div className="inspector-tabs" role="group" aria-label="右侧面板分类">
         <button id="context-panel-tab" className={currentInspector === 'context' ? 'active' : ''} aria-pressed={currentInspector === 'context'} aria-controls="context-panel" onClick={() => setInspector('context')}>会话与数据</button>
-        <button id="performance-panel-tab" className={currentInspector === 'performance' ? 'active' : ''} aria-pressed={currentInspector === 'performance'} aria-controls="performance-panel" onClick={() => setInspector('performance')}>执行监控</button>
+        <button id="performance-panel-tab" className={currentInspector === 'performance' ? 'active' : ''} aria-pressed={currentInspector === 'performance'} aria-controls="performance-panel" onClick={() => setInspector('performance')}>执行监控{running && <i className="inspector-live-dot" aria-hidden="true" />}</button>
         <button id="knowledge-panel-tab" className={currentInspector === 'knowledge' ? 'active' : ''} aria-pressed={currentInspector === 'knowledge'} aria-controls="knowledge-panel" onClick={() => setInspector('knowledge')}>知识中心</button>
       </div>
       <div id="knowledge-panel" className="inspector-panel" role="region" aria-labelledby="knowledge-panel-tab" hidden={currentInspector !== 'knowledge'}><div className="inspector-empty"><div className="empty-icon"><Icon name="layers" /></div><strong>知识中心</strong><p>统一管理知识来源、数据字典与产品手册</p></div></div>
@@ -100,7 +104,7 @@ export function RightInspectorDock(props: RightInspectorDockProps) {
               engine={engineVersion(data.runtime.version)} onManage={onOpenSettings} />
           : <p className="inspector-empty">选择会话后查看会话与数据。</p>)}
       </div>
-      <div id="performance-panel" className="inspector-panel" role="region" aria-label="执行监控" hidden={currentInspector !== 'performance'}>{currentInspector === 'performance' && <PerformancePanel api={api} session={session} />}</div>
+      <div id="performance-panel" className="inspector-panel" role="region" aria-label="执行监控" hidden={currentInspector !== 'performance'}>{currentInspector === 'performance' && <PerformancePanel api={api} session={session} running={running} status={status} runtimeKind={sessionRuntimeKind} sessionEvents={sessionEvents} latestWorkingInfo={latestWorkingInfo} runningSessionIds={runningSessionIds} allSessions={data?.sessions} />}</div>
     </aside>;
   }
 
@@ -112,14 +116,14 @@ export function RightInspectorDock(props: RightInspectorDockProps) {
       <button id="iteration-panel-tab" className={currentInspector === 'iteration' ? 'active' : ''} aria-pressed={currentInspector === 'iteration'} aria-controls="iteration-panel" disabled={!project && !sessionProject} onClick={() => setInspector('iteration')}>项目工作台</button>
       <button id="git-panel-tab" className={currentInspector === 'git' ? 'active' : ''} aria-pressed={currentInspector === 'git'} aria-controls="git-panel" disabled={!project && !sessionProject} onClick={() => setInspector('git')}>Git{diffs.length > 0 && <span>{diffs.length}</span>}</button>
       <button id="files-panel-tab" className={currentInspector === 'files' ? 'active' : ''} aria-pressed={currentInspector === 'files'} aria-controls="files-panel" disabled={!project && !sessionProject} onClick={() => setInspector('files')}>项目文件</button>
-      <button id="performance-panel-tab" className={currentInspector === 'performance' ? 'active' : ''} aria-pressed={currentInspector === 'performance'} aria-controls="performance-panel" onClick={() => setInspector('performance')}>执行监控</button>
+      <button id="performance-panel-tab" className={currentInspector === 'performance' ? 'active' : ''} aria-pressed={currentInspector === 'performance'} aria-controls="performance-panel" onClick={() => setInspector('performance')}>执行监控{running && <i className="inspector-live-dot" aria-hidden="true" />}</button>
       <button id="context-panel-tab" className={currentInspector === 'context' ? 'active' : ''} aria-pressed={currentInspector === 'context'} aria-controls="context-panel" onClick={() => setInspector('context')}>上下文</button>
       <button className={`icon-button ${diffBusy ? 'spinning' : ''}`} onClick={() => { void onRefreshDiff(); }} disabled={!session?.projectId || diffBusy} title="刷新代码差异" aria-label="刷新代码差异"><Icon name="refresh" /></button>
     </div>
     <div id="jira-panel" className="inspector-panel jira-inspector-panel" role="region" aria-label="右侧 Jira 任务" hidden={currentInspector !== 'jira'}>{data?.settings && <JiraPanel compact api={api} settings={data.settings.jira} projects={data.projects} projectId={jiraAssociationId} onProjectChange={setJiraLocalProjectId} onConfigure={() => onOpenSettings('jira')} onCreateIssue={onCreateJiraSession} creating={isJiraSessionCreating(busy)} />}</div>
     {hasAgentTasks && <div id="agents-panel" className="inspector-panel" role="region" aria-labelledby="agents-panel-tab" hidden={currentInspector !== 'agents'}><AgentTasksPanel api={api} session={session} providers={data?.settings.providers} antigravityEnabled={data?.settings.antigravity?.antigravity_sdk} tasks={agentTasks.tasks} events={agentTasks.events} refreshTasks={agentTasks.refreshTasks} onError={text => setError(message(text))} /></div>}
     <div id="iteration-panel" className="inspector-panel" role="region" aria-labelledby="iteration-panel-tab" hidden={currentInspector !== 'iteration'}>{currentInspector === 'iteration' && layout.rightVisible && !browserOpen && !showSettings && ((sessionProject || project) ? <IterationWorkbench project={sessionProject || project} session={session} runActive={running} onExecuteStep={onExecuteGovernanceStep} onResume={onResumeGovernedTask} /> : <div className="inspector-empty"><strong>选择项目后打开项目工作台</strong></div>)}</div>
-    <div id="performance-panel" className="inspector-panel" role="region" aria-label="执行监控" hidden={currentInspector !== 'performance'}>{currentInspector === 'performance' && <PerformancePanel api={api} session={session} />}</div>
+    <div id="performance-panel" className="inspector-panel" role="region" aria-label="执行监控" hidden={currentInspector !== 'performance'}>{currentInspector === 'performance' && <PerformancePanel api={api} session={session} running={running} status={status} runtimeKind={sessionRuntimeKind} sessionEvents={sessionEvents} latestWorkingInfo={latestWorkingInfo} agentTasks={agentTasks.tasks} runningSessionIds={runningSessionIds} allSessions={data?.sessions} onOpenAgents={hasAgentTasks ? () => setInspector('agents') : undefined} />}</div>
     <div id="git-panel" className="inspector-panel" role="region" aria-labelledby="git-panel-tab" hidden={currentInspector !== 'git'} style={{ '--git-diff-flex': gitDiffHeight === null ? '3 1 0' : `0 1 ${gitDiffHeight}px` } as CSSProperties}>
       {diffs.length ? <div id="diff-panel" className="diff-content"><GitChangesTree files={diffs} selectedPath={activeDiff?.path || ''} onSelect={path => { setSelectedFile(path); setDiffExpanded(true); }} onContextMenu={(file, x, y) => { setFileContextMenu({ file, x, y }); }} />{activeDiff && <DiffPreview key={sessionId} file={activeDiff} expanded={diffExpanded} onToggle={() => setDiffExpanded(value => !value)} />}</div> : <div id="diff-panel" className="inspector-empty"><div className="empty-icon"><Icon name="layers" /></div><strong>{diffBusy ? '正在读取 Git 差异' : session ? diffError ? '项目目录暂不可用' : '本次会话暂无代码变更' : '代码差异将在这里显示'}</strong><p>{session ? diffError || '仅展示本会话任务产生的修改；历史未采集修改不推断归属。' : '选择项目并创建会话，即可查看文件变更。'}</p></div>}
       {fileContextMenu && <div className="file-context-menu" role="menu" aria-label={`文件 Git 操作：${fileContextMenu.file.path}`} style={{ left: Math.min(fileContextMenu.x, Math.max(8, window.innerWidth - 230)), top: Math.min(fileContextMenu.y, Math.max(8, window.innerHeight - 340)) }}>
