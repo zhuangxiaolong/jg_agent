@@ -180,8 +180,11 @@ export class SettingsRepository {
       ...(value?.verificationMaxAgeHours ? { verificationMaxAgeHours: value.verificationMaxAgeHours } : {}),
       startWithWindows: value?.startWithWindows !== false,
     };
-    if (value?.conversationTextTheme === 'blue' || value?.conversationTextTheme === 'plain') {
+    if (value?.conversationTextTheme === 'semantic' || value?.conversationTextTheme === 'blue' || value?.conversationTextTheme === 'plain') {
       preferences.conversationTextTheme = value.conversationTextTheme;
+    }
+    if (typeof value?.webImageSearch === 'boolean') {
+      preferences.webImageSearch = value.webImageSearch;
     }
     if (isFontFamily(value?.conversationFont)) preferences.conversationFont = value.conversationFont;
     const fontSize = value?.conversationFontSize;
@@ -207,6 +210,7 @@ export class SettingsRepository {
       startWithWindows: preferences.startWithWindows !== false,
     };
     if (preferences.conversationTextTheme) value.conversationTextTheme = preferences.conversationTextTheme;
+    if (typeof preferences.webImageSearch === 'boolean') value.webImageSearch = preferences.webImageSearch;
     if (preferences.conversationFont !== undefined) value.conversationFont = preferences.conversationFont;
     if (preferences.conversationFontSize !== undefined) value.conversationFontSize = preferences.conversationFontSize;
     if (preferences.verificationMaxAgeHours !== undefined) value.verificationMaxAgeHours = preferences.verificationMaxAgeHours;

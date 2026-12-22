@@ -1,6 +1,6 @@
 import { INTERACTIVE_GUIDANCE_INSTRUCTIONS } from './interactive-guidance';
 
-export const RUNTIME_EXECUTION_RULES_VERSION = 8;
+export const RUNTIME_EXECUTION_RULES_VERSION = 9;
 
 /** 原生 Runtime 共用执行指引；保留用户任务、模型、推理强度和工具权限。 */
 export function buildRuntimeExecutionInstructions(instructions?: string, platform = process.platform): string {

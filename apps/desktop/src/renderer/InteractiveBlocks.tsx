@@ -246,10 +246,10 @@ export function hasAnyFormAnswer(spec: InteractiveFormSpec, answers: Interactive
   });
 }
 
-export function InteractiveBlockLoading({ kind }: { kind: 'form' | 'followups' }) {
+export function InteractiveBlockLoading({ kind }: { kind: 'form' | 'followups' | 'cards' }) {
   return <div className="interactive-block-loading" role="status" aria-live="polite">
     <span className="interactive-loading-dots" aria-hidden="true"><span /><span /><span /></span>
-    <span>{kind === 'form' ? '正在生成交互选项表单…' : '正在生成后续深入引导…'}</span>
+    <span>{kind === 'form' ? '正在生成交互选项表单…' : kind === 'cards' ? '正在生成图文卡片…' : '正在生成后续深入引导…'}</span>
   </div>;
 }
 

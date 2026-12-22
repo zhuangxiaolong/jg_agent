@@ -9,6 +9,13 @@ import {
   parseInteractiveForm,
   type InteractiveBlockSubmit,
 } from './InteractiveBlocks';
+import {
+  LocalMarkdownImage,
+  normalizeBadgeTone,
+  parseRichCards,
+  RichCardsBlock,
+  SemanticBadge,
+} from './RichMediaBlocks';
 import { Icon } from './ui';
 
 function isDevelopmentWarning(line: string): boolean { return /需求不完整[，,:：、\s]*暂不修改/.test(line); }
@@ -112,15 +119,38 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
 
 function inline(value: string, keyPrefix: string, onFilePath?: (path: string) => void, onFileContextMenu?: FileContextHandler, jiraIssue?: JiraIssue, sessionId?: string): ReactNode[] {
   const output: ReactNode[] = [];
-  const pattern = /(![^!\r\n]+!|\[[^\]]+\]\((?:<[^>]+>|[^)\s]+)\)|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|https?:\/\/[^\s<>]+|(?:[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]+|(?:\.\.?\/)?(?:[\w.@+-]+\/)+[\w.@+-]+(?:\.[\w.@+-]+)?))/g;
+  const pattern = /(!\[[^\]]*\]\((?:<[^>]+>|[^)\s]+)\)|\[!badge:[^\]\r\n]+\]|![^!\r\n]+!|\[[^\]]+\]\((?:<[^>]+>|[^)\s]+)\)|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|https?:\/\/[^\s<>]+|(?:[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]+|(?:\.\.?\/)?(?:[\w.@+-]+\/)+[\w.@+-]+(?:\.[\w.@+-]+)?))/g;
   let cursor = 0;
   for (const match of value.matchAll(pattern)) {
     const index = match.index ?? 0;
     if (index > cursor) output.push(value.slice(cursor, index));
     const token = match[0];
+    const markdownImage = /^!\[([^\]]*)\]\((?:<([^>]+)>|([^\s)]+))\)$/.exec(token);
+    const badgeToken = /^\[!badge:([^\]\r\n]+)\]$/.exec(token);
     const jiraImage = /^!([^!]+)!$/.exec(token);
     const markdownLink = /^\[([^\]]+)\]\((?:<([^>]+)>|([^\s)]+))\)$/.exec(token);
-    if (jiraImage) {
+    if (markdownImage) {
+      let target = markdownImage[2] ?? markdownImage[3] ?? '';
+      if (!/^file:\/\//i.test(target)) {
+        try { target = decodeURI(target); } catch { /* 保留原始路径 */ }
+      }
+      const fileTarget = localFileTarget(target);
+      if (fileTarget) {
+        output.push(<LocalMarkdownImage key={`${keyPrefix}-${index}`} file={fileTarget} alt={markdownImage[1]} sessionId={sessionId} onFilePath={onFilePath} />);
+      } else if (/^https?:\/\//i.test(target)) {
+        output.push(<a key={`${keyPrefix}-${index}`} href={target} target="_blank" rel="noreferrer">{markdownImage[1] || target}</a>);
+      } else {
+        output.push(token);
+      }
+    }
+    else if (badgeToken) {
+      const raw = badgeToken[1].trim();
+      const sep = raw.indexOf('|');
+      const tone = sep > 0 ? raw.slice(0, sep).trim() : undefined;
+      const label = (sep > 0 ? raw.slice(sep + 1) : raw).trim();
+      output.push(label ? <SemanticBadge key={`${keyPrefix}-${index}`} label={label} tone={normalizeBadgeTone(tone, label)} /> : token);
+    }
+    else if (jiraImage) {
       const attachment = jiraImageAttachment(token, jiraIssue);
       output.push(jiraIssue && attachment && sessionId ? <JiraInlineImagePreview key={`${keyPrefix}-${index}`} issueKey={jiraIssue.key} attachment={attachment} sessionId={sessionId} /> : token);
     }
@@ -199,6 +229,17 @@ export const MarkdownContent = memo(function MarkdownContent({ text, onFilePath,
           continue;
         }
       }
+      if (language === 'jinggong-cards' || language === 'jg-cards') {
+        if (!closed) {
+          blocks.push(<InteractiveBlockLoading key={`jg-cards-loading-${start}`} kind="cards" />);
+          continue;
+        }
+        const cardsSpec = parseRichCards(rawContent);
+        if (cardsSpec) {
+          blocks.push(<RichCardsBlock key={`jg-cards-${start}`} spec={cardsSpec} sessionId={sessionId} />);
+          continue;
+        }
+      }
       blocks.push(<CodeBlock key={`code-${start}`} code={rawContent} language={fence[1]} />);
       continue;
     }
@@ -227,6 +268,18 @@ export const MarkdownContent = memo(function MarkdownContent({ text, onFilePath,
     if (/^\s*>/.test(line)) {
       const quote: string[] = [];
       while (index < lines.length && /^\s*>/.test(lines[index])) quote.push(lines[index++].replace(/^\s*>\s?/, ''));
+      const calloutMatch = /^\[!(TIP|NOTE|WARNING|CAUTION|IMPORTANT)\]\s*(.*)$/i.exec(quote[0]?.trim() ?? '');
+      if (calloutMatch) {
+        const kind = calloutMatch[1].toLowerCase() as 'tip' | 'note' | 'warning' | 'caution' | 'important';
+        const defaultTitles: Record<typeof kind, string> = { tip: '实用建议', note: '说明', warning: '注意事项', caution: '风险警告', important: '重点提示' };
+        const title = calloutMatch[2].trim() || defaultTitles[kind];
+        const body = quote.slice(1).join('\n').trim();
+        blocks.push(<section className={`markdown-callout callout-${kind}`} key={`callout-${index}`} aria-label={title}>
+          <div className="markdown-callout-title">{title}</div>
+          {body && <div className="markdown-callout-body"><MarkdownContent text={body} onFilePath={onFilePath} onFileContextMenu={onFileContextMenu} jiraIssue={jiraIssue} sessionId={sessionId} /></div>}
+        </section>);
+        continue;
+      }
       blocks.push(<blockquote key={`quote-${index}`}>{renderInline(quote.join(' '), `quote-${index}`)}</blockquote>);
       continue;
     }
@@ -256,8 +309,9 @@ export const MarkdownContent = memo(function MarkdownContent({ text, onFilePath,
     while (index < lines.length && lines[index].trim() && !isBlockStart(lines, index)) paragraph.push(lines[index++]);
     if (paragraph.length) {
       const value = paragraph.join(' ');
-      const containsJiraImage = !!jiraIssue && !!sessionId && jiraWikiImageAttachments(value, jiraIssue).length > 0;
-      blocks.push(containsJiraImage
+      const containsInlineBlock = (!!jiraIssue && !!sessionId && jiraWikiImageAttachments(value, jiraIssue).length > 0)
+        || /!\[[^\]]*\]\((?:<[^>]+>|[^)\s]+)\)/.test(value);
+      blocks.push(containsInlineBlock
         ? <div className="markdown-content-paragraph" key={`paragraph-${index}`}>{renderInline(value, `paragraph-${index}`)}</div>
         : <p key={`paragraph-${index}`}>{renderInline(value, `paragraph-${index}`)}</p>);
     } else {

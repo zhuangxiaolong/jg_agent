@@ -130,6 +130,8 @@ export interface MainIpcContext {
   recordAgentRun: (ticket: RunTicket, type: AgentRunEvent['type'], summary: string, status?: AgentRunRecord['status'], data?: Record<string, unknown>) => void;
   saveAgentRunCheckpoint: (ticket: RunTicket, completed: string[], pending: string[], validation: string[], knownRisks: string[]) => void;
   conversationImageDataUrl: (sessionId: string, attachmentId: string, fullSize: boolean) => Promise<string>;
+  messageLocalImageDataUrl: (sessionId: string, file: string, fullSize: boolean) => Promise<string>;
+  searchWebCardImage: (query: string) => Promise<{ ok: true; dataUrl: string; source?: string } | { ok: false; reason: 'disabled' | 'unavailable' }>;
   conversationAttachmentFilePath: (sessionId: string, attachmentId: string) => Promise<string>;
   resolveConversationAttachmentFile: (sessionId: string, attachmentId: string) => Promise<{ attachment: ConversationAttachment; filePath: string }>;
   prepareOpenConversationAttachment: (sessionId: string, attachmentId: string) => Promise<{ attachment: ConversationAttachment; filePath: string }>;

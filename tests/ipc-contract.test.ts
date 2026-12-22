@@ -125,6 +125,8 @@ test('主进程 IPC 注册完整覆盖 Preload 全部 invoke 通道且无重复�
     recordAgentRun: () => undefined,
     saveAgentRunCheckpoint: () => undefined,
     conversationImageDataUrl: async () => '',
+    messageLocalImageDataUrl: async () => '',
+    searchWebCardImage: async () => ({ ok: false, reason: 'unavailable' }),
     conversationAttachmentFilePath: async () => '',
     resolveConversationAttachmentFile: async () => { throw new Error('unused'); },
     prepareOpenConversationAttachment: async () => { throw new Error('unused'); },

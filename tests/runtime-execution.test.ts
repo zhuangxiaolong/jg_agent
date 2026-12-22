@@ -22,7 +22,9 @@ test('共享查询指引按实际 Shell 提供兼容建议并保留原任务', (
   assert.match(windows, /localObsDateTime/);
   assert.match(windows, /只有工具返回明确的权限拒绝\/安全拦截结果，才能报告/);
   assert.match(windows, /用户明确授权的测试环境数据库写入/);
-  assert.equal(RUNTIME_EXECUTION_RULES_VERSION, 8);
+  assert.equal(RUNTIME_EXECUTION_RULES_VERSION, 9);
+  assert.match(windows, /【富媒体排版与图文卡片】/);
+  assert.match(windows, /jinggong-cards/);
   assert.match(windows, /【交互引导与深入推进】/);
   assert.match(windows, /jinggong-followups/);
   assert.match(windows, /jinggong-form/);

@@ -32,6 +32,7 @@ import { useTransientError } from './use-transient-error';
 import { defaultUserProfile, message, statusLabels, time } from './utils/session-format';
 import './context-inspector.css';
 import './interactive-blocks.css';
+import './rich-media.css';
 import './runtime-approval.css';
 
 type MessageFileContextMenu = { kind: 'path'; path: string; x: number; y: number } | { kind: 'attachment'; sessionId: string; attachment: ConversationAttachment; x: number; y: number };

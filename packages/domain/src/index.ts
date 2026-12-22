@@ -271,7 +271,8 @@ export interface UserProfile { name: string; avatar: string; profession: string 
 export interface Preferences {
   theme: 'dark' | 'light' | 'system' | 'purple' | 'black' | 'sky' | 'grass';
   style: 'jinggong' | 'minimal';
-  conversationTextTheme?: 'blue' | 'plain';
+  conversationTextTheme?: 'semantic' | 'blue' | 'plain';
+  webImageSearch?: boolean;
   conversationFont?: string;
   conversationFontSize?: number;
   completionSound: CompletionSound;
@@ -499,6 +500,8 @@ export interface DesktopApi {
   pickAttachments(sessionId: string): Promise<ConversationAttachment[]>;
   addConversationAttachments(sessionId: string, files: File[]): Promise<ConversationAttachment[]>;
   getConversationImage(sessionId: string, attachmentId: string, fullSize?: boolean): Promise<string>;
+  getMessageLocalImage?(sessionId: string, file: string, fullSize?: boolean): Promise<string>;
+  searchCardImage?(query: string): Promise<{ ok: true; dataUrl: string; source?: string } | { ok: false; reason: 'disabled' | 'unavailable' }>;
   openConversationAttachment(sessionId: string, attachmentId: string): Promise<void>;
   revealConversationAttachment(sessionId: string, attachmentId: string): Promise<void>;
   readConversationAttachmentPreview(sessionId: string, attachmentId: string): Promise<{ name: string; mimeType: string; size: number; kind: 'markdown' | 'text'; content: string; truncated: boolean }>;

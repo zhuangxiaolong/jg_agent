@@ -17,6 +17,14 @@ export const modelApiKeySchema = z.string().trim().min(1, '请填写 API Key').m
 export const promptSchema = z.string().trim().min(1).max(50000);
 export const sessionSendSchema = z.object({ prompt: promptSchema, attachmentIds: z.array(idSchema).default([]) }).strict();
 export const sessionConversationImageSchema = z.object({ sessionId: idSchema, attachmentId: idSchema, fullSize: z.boolean().default(false) }).strict();
+export const sessionMessageImageSchema = z.object({
+  sessionId: idSchema,
+  file: z.string().min(1).max(4096).refine(value => !/[\x00-\x1f\x7f]/.test(value), '图片路径无效'),
+  fullSize: z.boolean().default(false),
+}).strict();
+export const cardImageSearchSchema = z.object({
+  query: z.string().trim().min(1).max(120).refine(value => !/[\x00-\x1f\x7f]/.test(value), '图片关键词无效'),
+}).strict();
 export const sessionConversationAttachmentSchema = z.object({ sessionId: idSchema, attachmentId: idSchema }).strict();
 export const sessionConversationAttachmentCopySchema = z.object({ sessionId: idSchema, attachmentId: idSchema, mode: z.enum(['default', 'file', 'text']).default('default') }).strict();
 export const sessionAttachmentPathsSchema = z.object({ sessionId: idSchema, paths: z.array(z.string().min(1).max(4096).refine(value => !value.includes('\0'), '附件路径无效')).min(1) }).strict();
@@ -44,7 +52,8 @@ const avatarSchema = z.string().refine(value => value.startsWith('preset-') || /
 export const preferencesSchema = z.object({
   theme: z.enum(['dark', 'light', 'system', 'purple', 'black', 'sky', 'grass']),
   style: z.enum(['jinggong', 'minimal']),
-  conversationTextTheme: z.enum(['blue', 'plain']).optional(),
+  conversationTextTheme: z.enum(['semantic', 'blue', 'plain']).optional(),
+  webImageSearch: z.boolean().optional(),
   conversationFont: z.string().trim().refine(isFontFamily, '字体名称无效').optional(),
   conversationFontSize: z.number().int().min(CONVERSATION_FONT_SIZE.min).max(CONVERSATION_FONT_SIZE.max).optional(),
   completionSound: z.enum(['chime', 'bright', 'soft', 'off']).default('chime'),

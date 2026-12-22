@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { JiraIssue } from '../packages/domain/src';
 import { jiraWikiImageAttachments, JiraInlineImagePreview, MarkdownContent, removeJiraWikiImageAttachment } from '../apps/desktop/src/renderer/MarkdownContent';
 import { createInitialFormAnswers, formatInteractiveFormSubmission, parseInteractiveFollowups, parseInteractiveForm } from '../apps/desktop/src/renderer/InteractiveBlocks';
+import { normalizeBadgeTone, parseRichCards } from '../apps/desktop/src/renderer/RichMediaBlocks';
 
 test('会话 Markdown 中文链接显示可读标题并解码文件路径', () => {
   const html = renderToStaticMarkup(createElement(MarkdownContent, {
@@ -123,4 +124,65 @@ test('jinggong-followups 代码块渲染、流式未闭合占位与损坏 JSON �
     text: '```jinggong-followups\n{bad json}\n```',
   }));
   assert.match(broken, /markdown-code/);
+});
+
+test('jinggong-cards 图文卡片解析、渲染、流式占位与损坏 JSON 回退', () => {
+  const rawJson = JSON.stringify({
+    title: '痛风适合喝哪些茶？',
+    items: [
+      { title: '1. 绿茶', badge: '可以喝', badgeTone: 'green', imageQuery: '绿茶 茶杯', description: '嘌呤低，适量饮用即可。' },
+      { title: '2. 浓茶', badge: '不建议', description: '可能影响休息。' },
+    ],
+  });
+  const spec = parseRichCards(rawJson);
+  assert.ok(spec);
+  assert.equal(spec.items.length, 2);
+  assert.equal(spec.items[0].badgeTone, 'green');
+  assert.equal(spec.items[1].badgeTone, 'red');
+
+  const rendered = renderToStaticMarkup(createElement(MarkdownContent, {
+    text: `\`\`\`jinggong-cards\n${rawJson}\n\`\`\``,
+    sessionId: 'session-1',
+  }));
+  assert.match(rendered, /rich-cards-block/);
+  assert.match(rendered, /1\. 绿茶/);
+  assert.match(rendered, /semantic-badge tone-green">可以喝/);
+  assert.match(rendered, /semantic-badge tone-red">不建议/);
+
+  const streaming = renderToStaticMarkup(createElement(MarkdownContent, {
+    text: '```jinggong-cards\n{"title":"未闭合',
+  }));
+  assert.match(streaming, /正在生成图文卡片/);
+
+  const broken = renderToStaticMarkup(createElement(MarkdownContent, {
+    text: '```jinggong-cards\n{bad}\n```',
+  }));
+  assert.match(broken, /markdown-code/);
+});
+
+test('语义徽章、Callout 提示框与本地/外链 Markdown 图片安全渲染', () => {
+  assert.equal(normalizeBadgeTone(undefined, '可以喝'), 'green');
+  assert.equal(normalizeBadgeTone(undefined, '适量'), 'amber');
+  assert.equal(normalizeBadgeTone(undefined, '禁止'), 'red');
+
+  const html = renderToStaticMarkup(createElement(MarkdownContent, {
+    text: [
+      '结论：[!badge:green|可以喝] [!badge:amber|注意浓度]',
+      '',
+      '> [!TIP] 饮茶建议',
+      '> 避免空腹喝浓茶。',
+      '',
+      '![趋势图](docs/chart.png)',
+      '',
+      '![外链图](https://example.invalid/pic.png)',
+    ].join('\n'),
+    sessionId: 'session-1',
+  }));
+  assert.match(html, /semantic-badge tone-green">可以喝/);
+  assert.match(html, /semantic-badge tone-amber">注意浓度/);
+  assert.match(html, /markdown-callout callout-tip/);
+  assert.match(html, /饮茶建议/);
+  assert.match(html, /data-local-image="docs\/chart\.png"/);
+  assert.match(html, /href="https:\/\/example\.invalid\/pic\.png"/);
+  assert.doesNotMatch(html, /<img[^>]+https:\/\/example\.invalid/);
 });

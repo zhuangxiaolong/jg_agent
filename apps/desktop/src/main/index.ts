@@ -1,5 +1,5 @@
 import './logging';
-import { app, BrowserWindow, dialog, ipcMain, net, shell, type IpcMainInvokeEvent, type Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, shell, type IpcMainInvokeEvent, type Tray } from 'electron';
 import type { AppUpdater } from 'electron-updater';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -47,6 +47,7 @@ import { UsageTracker } from './usage-tracker';
 import { PluginManagerService } from './plugin-manager';
 import type { RuntimeEventBatcher } from './runtime-event-batcher';
 import { RuntimePrewarmService } from './runtime-prewarm';
+import { readLocalImageAsDataUrl, WebCardImageService, type ImageResizer } from './rich-media';
 import { idSchema, jiraIssueKeySchema, jiraProjectScopeSchema, redact } from './security';
 import { SessionFollowups } from './session-followups';
 import { SessionGitService } from './session-git';
@@ -488,6 +489,22 @@ if (primaryInstance) app.whenReady().then(async () => {
   // Antigravity 预热池走速度优先默认值（15 分钟 / 5 个），共享设置只沿用开关且只能调高，避免被 Codex 默认值覆盖。
   await antigravityPrewarm.updatePolicy(resolveAntigravityPrewarmPolicy(performanceSettings));
   images = new JiraImageStore(dataRoot);
+  const resizeRichImage: ImageResizer = (bytes, _mimeType, maxWidth, maxHeight) => {
+    const image = nativeImage.createFromBuffer(bytes);
+    if (image.isEmpty()) return null;
+    const { width, height } = image.getSize();
+    if (width <= 0 || height <= 0 || width > 32768 || height > 32768 || width * height > 100_000_000) return null;
+    const scale = Math.min(1, maxWidth / width, maxHeight / height);
+    if (scale >= 1) return null;
+    const resized = image.resize({ width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)), quality: 'good' }).toPNG();
+    return { bytes: resized, mimeType: 'image/png' };
+  };
+  const webCardImages = new WebCardImageService(
+    dataRoot,
+    () => store.getPreferences().webImageSearch !== false,
+    fetch,
+    resizeRichImage,
+  );
   const windowIcon = process.platform === 'win32' ? path.join(resourcesRoot, 'branding/app.ico') : path.join(__dirname, 'renderer/assets/app-icon.png');
   window = new BrowserWindow({
     title: '精工Agent', icon: windowIcon, width: 1440, height: 960, minWidth: 1000, minHeight: 700,
@@ -532,6 +549,16 @@ if (primaryInstance) app.whenReady().then(async () => {
     recordAgentRun: (ticket, type, summary, status, data) => turnService.recordAgentRun(ticket, type, summary, status, data),
     saveAgentRunCheckpoint: (ticket, completed, pending, validation, knownRisks) => turnService.saveAgentRunCheckpoint(ticket, completed, pending, validation, knownRisks),
     conversationImageDataUrl: (sid, aid, full) => attachments.imageDataUrl(sid, aid, full),
+    messageLocalImageDataUrl: async (sid, file, full) => {
+      const session = sessionById(sid);
+      return readLocalImageAsDataUrl({
+        file,
+        fullSize: full,
+        resizeImage: resizeRichImage,
+        resolveRelativePath: async relativeFile => safeWorkspaceFile(await sessionWithWorkspace(session.id), relativeFile),
+      });
+    },
+    searchWebCardImage: query => webCardImages.search(query),
     conversationAttachmentFilePath: (sid, aid) => attachments.attachmentFilePath(sid, aid),
     resolveConversationAttachmentFile: (sid, aid) => attachments.resolveAttachmentFile(sid, aid),
     prepareOpenConversationAttachment: (sid, aid) => attachments.prepareOpenFilePath(sid, aid),

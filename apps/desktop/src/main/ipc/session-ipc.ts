@@ -8,7 +8,7 @@ import { requiresRequirementAdmission } from '../../../../../packages/domain/src
 import { isAntigravityRuntime, isRetiredRuntime, resolveModelRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
 import { calculateRequirementAdmission, hashRequirementSnapshot, validateRequirementResolution } from '../../../../../packages/requirements/src';
 import { detectProductSystem } from '../../../../../packages/system-detection/src';
-import { gitFileSchema, idSchema, projectIdSchema, requirementResolutionSchema, sessionAliasSchema, sessionAttachmentsSchema, sessionConversationAttachmentCopySchema, sessionConversationAttachmentSchema, sessionConversationImageSchema, sessionOptionsSchema } from '../security';
+import { cardImageSearchSchema, gitFileSchema, idSchema, projectIdSchema, requirementResolutionSchema, sessionAliasSchema, sessionAttachmentsSchema, sessionConversationAttachmentCopySchema, sessionConversationAttachmentSchema, sessionConversationImageSchema, sessionMessageImageSchema, sessionOptionsSchema } from '../security';
 import { conversationFilename } from '../conversation-attachments';
 import { allocateProjectSessionWorkspace, assertCleanSessionWorktree, isManagedWorktreeSession, removeSessionWorktree } from '../session-workspace';
 import type { MainIpcContext } from './context';
@@ -26,7 +26,7 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     jiraCacheScope, assertJiraScope, checkedJiraIssue, saveSessionJiraIssue,
     markAdmissionUnavailable, requirementAdmissionFor, failedRequirementAdmission,
     createSession, sendSessionTurn, recordAgentRun, saveAgentRunCheckpoint,
-    conversationImageDataUrl, conversationAttachmentFilePath,
+    conversationImageDataUrl, messageLocalImageDataUrl, searchWebCardImage, conversationAttachmentFilePath,
     resolveConversationAttachmentFile, prepareOpenConversationAttachment,
     readConversationAttachmentPreview, copyConversationAttachment,
     addConversationAttachments, addConversationAttachmentPaths,
@@ -117,6 +117,14 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
   handle('session:conversation-image', async (value: unknown) => {
     const input = sessionConversationImageSchema.parse(value);
     return conversationImageDataUrl(input.sessionId, input.attachmentId, input.fullSize);
+  });
+  handle('session:message-image', async (value: unknown) => {
+    const input = sessionMessageImageSchema.parse(value);
+    return messageLocalImageDataUrl(input.sessionId, input.file, input.fullSize);
+  });
+  handle('media:search-card-image', async (value: unknown) => {
+    const input = cardImageSearchSchema.parse(value);
+    return searchWebCardImage(input.query);
   });
   handle('session:attachment-open', async (value: unknown) => {
     const input = sessionConversationAttachmentSchema.parse(value);

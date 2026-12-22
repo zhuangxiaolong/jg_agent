@@ -541,14 +541,17 @@ function Appearance({ preferences, api, pending, act }: Operations & { preferenc
     <div className="theme-options" role="group" aria-label="界面主题">{([{ value: 'dark', label: '深色' }, { value: 'light', label: '浅色' }, { value: 'system', label: '跟随系统' }, { value: 'purple', label: '紫色' }, { value: 'black', label: '黑色' }, { value: 'sky', label: '天空蓝' }, { value: 'grass', label: '草绿色' }] as const).map(option => <button className={preferences.theme === option.value ? 'selected' : ''} key={option.value} aria-pressed={preferences.theme === option.value} disabled={pending} onClick={() => act(() => api.savePreferences({ ...preferences, theme: option.value }), '主题已保存。')}>{option.label}{preferences.theme === option.value && <Icon name="check" />}</button>)}</div>
     <h4>会话文字颜色</h4>
     <div className="theme-options" role="group" aria-label="会话文字颜色">
-      {([{ value: 'blue', label: '蓝色强调' }, { value: 'plain', label: '与正文同色' }] as const).map(option => {
-        const selected = (preferences.conversationTextTheme ?? 'blue') === option.value;
+      {([{ value: 'semantic', label: '多色语义' }, { value: 'blue', label: '蓝色强调' }, { value: 'plain', label: '与正文同色' }] as const).map(option => {
+        const selected = (preferences.conversationTextTheme ?? 'semantic') === option.value;
         return <button type="button" key={option.value} className={selected ? 'selected' : ''} aria-pressed={selected} disabled={pending} onClick={() => act(() => api.savePreferences({ ...preferences, conversationTextTheme: option.value }), '会话文字颜色已保存。')}>
           {option.label}{selected && <Icon name="check" />}
         </button>;
       })}
     </div>
-    <p className="section-description">应用于助理回复的标题和粗体文字。</p>
+    <p className="section-description">应用于助理回复的标题层次与重点文字，多色语义可区分主标题、小标题与加粗重点。</p>
+    <h4>图文卡片联网配图</h4>
+    <label className="inline-check"><input type="checkbox" checked={preferences.webImageSearch !== false} disabled={pending} onChange={event => void act(() => api.savePreferences({ ...preferences, webImageSearch: event.target.checked }), event.target.checked ? '已开启图文卡片联网配图。' : '已关闭图文卡片联网配图。')} />为助理图文卡片自动联网获取缩略图</label>
+    <p className="section-description">由桌面端主进程代理拉取并缓存至本机；内网或离线环境可关闭，关闭后自动降级为彩色图标卡片。</p>
     <ConversationTypography preferences={preferences} api={api} pending={pending} act={act} />
     <h4>会话完成提示音</h4><div className="completion-sounds" aria-label="会话完成提示音">{sounds.map(sound => <button type="button" className={preferences.completionSound === sound.value ? 'selected' : ''} key={sound.value} aria-pressed={preferences.completionSound === sound.value} disabled={pending} onClick={() => act(() => api.savePreferences({ ...preferences, completionSound: sound.value }), '完成提示音已保存。')}><span><strong>{sound.label}</strong><small>{sound.detail}</small></span>{preferences.completionSound === sound.value && <Icon name="check" />}</button>)}</div><button type="button" className="secondary-button sound-preview" disabled={pending} onClick={() => playCompletionSound(preferences.completionSound)}>试听当前提示音</button><p className="section-description">偏好保存在本机，重新启动后仍然生效。提示音在会话完成时播放。</p>
     <h4>启动</h4>

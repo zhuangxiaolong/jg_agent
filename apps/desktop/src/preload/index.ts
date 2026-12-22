@@ -226,6 +226,8 @@ const api: DesktopApi = {
   getEvents: id => invoke('session:events', id),
   prewarmSession: id => invoke('session:prewarm', id),
   getConversationImage: (sessionId, attachmentId, fullSize = false) => invoke('session:conversation-image', { sessionId, attachmentId, fullSize }),
+  getMessageLocalImage: (sessionId, file, fullSize = false) => invoke('session:message-image', { sessionId, file, fullSize }),
+  searchCardImage: query => invoke('media:search-card-image', { query }),
   openConversationAttachment: (sessionId, attachmentId) => invoke('session:attachment-open', { sessionId, attachmentId }),
   revealConversationAttachment: (sessionId, attachmentId) => invoke('session:attachment-reveal', { sessionId, attachmentId }),
   readConversationAttachmentPreview: (sessionId, attachmentId) => invoke('session:attachment-preview', { sessionId, attachmentId }),
