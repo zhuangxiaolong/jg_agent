@@ -98,8 +98,19 @@ export function useBootstrap(options: {
     const remembered = modeSelections.current[targetMode];
     const rememberedSession = sanitized.sessions.find(item => item.id === remembered?.sessionId);
     const projects = targetMode === 'delivery' ? sanitized.deliveryProjects ?? [] : sanitized.projects;
-    const rememberedProject = resolveSessionProjectId(projects, remembered?.projectId, window.localStorage.getItem(`jinggong-last-project-${targetMode}`));
-    setProjectId(rememberedProject ?? (rememberedSession ? targetMode === 'delivery' ? rememberedSession.deliveryProjectId || '' : rememberedSession.projectId || '' : projects[0]?.id || ''));
+    const storedLastProject = window.localStorage.getItem(`jinggong-last-project-${targetMode}`);
+    const latestSession = sanitized.sessions[0];
+    const latestSessionProject = latestSession
+      ? (targetMode === 'delivery' ? latestSession.deliveryProjectId || '' : latestSession.projectId || '')
+      : undefined;
+    const rememberedProject = resolveSessionProjectId(
+      projects,
+      remembered ? remembered.projectId : undefined,
+      storedLastProject !== null ? storedLastProject : latestSessionProject,
+    );
+    const explicitNoProject = (remembered !== undefined && remembered.projectId === '')
+      || (remembered === undefined && (storedLastProject === '' || (storedLastProject === null && latestSessionProject === '')));
+    setProjectId(rememberedProject ?? (explicitNoProject ? '' : rememberedSession ? (targetMode === 'delivery' ? rememberedSession.deliveryProjectId || '' : rememberedSession.projectId || '') : (projects[0]?.id || '')));
     setSessionId(rememberedSession?.id ?? '');
   }, [resetLayout, setSessionId]);
 
@@ -218,6 +229,8 @@ export function useBootstrap(options: {
       const projects = mode === 'delivery' ? data.deliveryProjects ?? [] : data.projects;
       if (projectId && projects.some(item => item.id === projectId)) {
         window.localStorage.setItem(`jinggong-last-project-${mode}`, projectId);
+      } else if (projectId === '' && sessionId) {
+        window.localStorage.setItem(`jinggong-last-project-${mode}`, '');
       }
     }
   }, [data, mode, projectId, sessionId]);

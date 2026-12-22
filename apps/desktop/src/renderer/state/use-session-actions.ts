@@ -429,10 +429,14 @@ export function useSessionActions(options: {
 
   function openCreateSession(targetProjectId?: string) {
     const availableProjects = mode === 'delivery' ? data?.deliveryProjects : data?.projects;
+    const activeSessionProjectId = session
+      ? (mode === 'delivery' ? (session.deliveryProjectId ?? '') : (session.projectId ?? ''))
+      : undefined;
+    const storedLastProject = targetProjectId === undefined ? window.localStorage.getItem(`jinggong-last-project-${mode}`) : undefined;
     const selectedProjectId = resolveSessionProjectId(
       availableProjects ?? [],
-      targetProjectId ?? projectId,
-      targetProjectId === undefined ? window.localStorage.getItem(`jinggong-last-project-${mode}`) : undefined,
+      targetProjectId !== undefined ? targetProjectId : (activeSessionProjectId !== undefined ? activeSessionProjectId : (projectId || undefined)),
+      storedLastProject,
     );
     if (sessionId) void discardEmptySession(sessionId, true);
     setSessionSettingsOpen(false);

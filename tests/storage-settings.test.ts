@@ -446,3 +446,26 @@ test('Claude Runtime 会话默认持久化 delegationMode 为 native 并支持�
     assert.equal(store.getSession(session.id)?.delegationMode, 'off');
   } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
+
+test('旧版默认蓝色主题首次读取自动迁移为多色语义，后续手动切换保留', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jinggong-semantic-theme-migration-'));
+  const filename = join(root, 'agent.db');
+  let store = await LocalStore.open(filename);
+  store.close();
+  const raw = new DatabaseSync(filename);
+  raw.prepare('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(
+    'preferences',
+    JSON.stringify({ theme: 'dark', style: 'jinggong', completionSound: 'chime', updateMode: 'automatic', startWithWindows: true, conversationTextTheme: 'blue' }),
+  );
+  raw.prepare('DELETE FROM settings WHERE key = ?').run('conversation-text-theme-semantic-migrated');
+  raw.close();
+  store = await LocalStore.open(filename);
+  try {
+    const migrated = store.getPreferences();
+    assert.equal(migrated.conversationTextTheme, 'semantic');
+    store.savePreferences({ ...migrated, conversationTextTheme: 'blue' });
+    store.close();
+    store = await LocalStore.open(filename);
+    assert.equal(store.getPreferences().conversationTextTheme, 'blue');
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});

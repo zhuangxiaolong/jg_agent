@@ -196,6 +196,16 @@ export class SettingsRepository {
       avatar,
       profession: typeof profile.profession === 'string' ? profile.profession.trim().slice(0, 100) : '',
     };
+    const semanticMigrated = this.db.rows<boolean>('SELECT value FROM settings WHERE key = ?', ['conversation-text-theme-semantic-migrated'])[0] === true;
+    if (!semanticMigrated) {
+      this.db.transaction(() => {
+        if (preferences.conversationTextTheme === 'blue') {
+          preferences.conversationTextTheme = 'semantic';
+          this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['preferences', JSON.stringify(preferences)]);
+        }
+        this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['conversation-text-theme-semantic-migrated', JSON.stringify(true)]);
+      });
+    }
     return preferences;
   }
 
@@ -219,7 +229,10 @@ export class SettingsRepository {
       avatar: profile.avatar || 'preset-green',
       profession: profile.profession?.trim() || '',
     };
-    this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['preferences', JSON.stringify(value)]));
+    this.db.transaction(() => {
+      this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['preferences', JSON.stringify(value)]);
+      this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['conversation-text-theme-semantic-migrated', JSON.stringify(true)]);
+    });
   }
 
   getLayout(): LayoutPreferences {

@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { access, mkdtemp, mkdir, readFile, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { CodexRuntime, CodexRuntimeAdapter, JinggongRuntimeAdapter, runtimeConfigOverrides, runtimeEnvironment, type RuntimeOptions } from '../packages/agent-runtime/src';
+import { buildDeveloperInstructions, CodexRuntime, CodexRuntimeAdapter, JinggongRuntimeAdapter, runtimeConfigOverrides, runtimeEnvironment, type RuntimeOptions } from '../packages/agent-runtime/src';
 import { COMPUTER_TOOL, normalizeComputerToolInput, parseComputerAction } from '../packages/agent-runtime/src/computer-tool';
 import { buildRuntimeExecutionInstructions, RUNTIME_EXECUTION_RULES_VERSION } from '../packages/agent-runtime/src/execution-instructions';
+import { INTERACTIVE_GUIDANCE_INSTRUCTIONS } from '../packages/agent-runtime/src/interactive-guidance';
 
 const waitFor = (predicate: () => boolean, timeout = 500): Promise<void> => new Promise((resolve, reject) => {
   const started = Date.now();
@@ -22,7 +23,7 @@ test('共享查询指引按实际 Shell 提供兼容建议并保留原任务', (
   assert.match(windows, /localObsDateTime/);
   assert.match(windows, /只有工具返回明确的权限拒绝\/安全拦截结果，才能报告/);
   assert.match(windows, /用户明确授权的测试环境数据库写入/);
-  assert.equal(RUNTIME_EXECUTION_RULES_VERSION, 9);
+  assert.equal(RUNTIME_EXECUTION_RULES_VERSION, 10);
   assert.match(windows, /【富媒体排版与图文卡片】/);
   assert.match(windows, /jinggong-cards/);
   assert.match(windows, /【交互引导与深入推进】/);
@@ -36,6 +37,7 @@ test('共享查询指引按实际 Shell 提供兼容建议并保留原任务', (
   assert.match(windows, /项目文件工具和项目文件 IPC 只接受当前项目\/工作区根目录内的相对路径/);
   assert.match(windows, /禁止传入 Windows 盘符绝对路径、UNC 绝对路径/);
   assert.doesNotMatch(buildRuntimeExecutionInstructions('原始业务要求', 'linux'), /Windows Shell|wttr.in\/Nanjing/);
+  assert.ok(buildDeveloperInstructions({ developerInstructions: '项目规范' }).endsWith(INTERACTIVE_GUIDANCE_INSTRUCTIONS));
 });
 
 test('平台子 Agent 工具随 Runtime start/resume 注册并绑定当前会话轮次', async () => {

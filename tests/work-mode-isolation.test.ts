@@ -97,16 +97,17 @@ test('updateModeScopedSession ignores session updates belonging to the other mod
 });
 
 
-test('新建会话优先采用当前选中的项目，独立会话可恢复上次项目', () => {
+test('新建会话优先采用当前选中的项目，不归属项目时记住空项目，未指定时恢复上次项目', () => {
   const projects = [{ id: 'project-a' }, { id: 'project-b' }];
   assert.equal(resolveSessionProjectId(projects, 'project-b', 'project-a'), 'project-b');
-  assert.equal(resolveSessionProjectId(projects, '', 'project-b'), 'project-b');
+  assert.equal(resolveSessionProjectId(projects, '', 'project-b'), undefined);
   assert.equal(resolveSessionProjectId(projects, undefined, 'project-b'), 'project-b');
+  assert.equal(resolveSessionProjectId(projects, undefined, ''), undefined);
 });
 
 test('上次项目只在当前模式存在时恢复，已删除或跨模式的项目被忽略', () => {
   const projects = [{ id: 'development-project' }];
-  assert.equal(resolveSessionProjectId(projects, '', 'delivery-project'), undefined);
+  assert.equal(resolveSessionProjectId(projects, undefined, 'delivery-project'), undefined);
   assert.equal(resolveSessionProjectId(projects, 'deleted-project', 'development-project'), 'development-project');
-  assert.equal(resolveSessionProjectId([], '', 'deleted-project'), undefined);
+  assert.equal(resolveSessionProjectId([], undefined, 'deleted-project'), undefined);
 });

@@ -5,7 +5,11 @@ export function resolveSessionProjectId(
   selectedProjectId?: string | null,
   lastProjectId?: string | null,
 ): string | undefined {
-  return [selectedProjectId, lastProjectId].find(id => !!id && projects.some(project => project.id === id)) || undefined;
+  if (selectedProjectId === '') return undefined;
+  if (selectedProjectId && projects.some(project => project.id === selectedProjectId)) return selectedProjectId;
+  if (lastProjectId === '') return undefined;
+  if (lastProjectId && projects.some(project => project.id === lastProjectId)) return lastProjectId;
+  return undefined;
 }
 
 export function sessionWorkMode(session: Pick<Session, 'workMode'>): WorkMode {
