@@ -1,0 +1,358 @@
+.interactive-block-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 4px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.interactive-loading-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.interactive-loading-dots span {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  opacity: 0.45;
+  animation: interactive-dot-pulse 1.2s infinite ease-in-out;
+}
+
+.interactive-loading-dots span:nth-child(2) { animation-delay: 0.2s; }
+.interactive-loading-dots span:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes interactive-dot-pulse {
+  0%, 80%, 100% { opacity: 0.35; transform: scale(0.9); }
+  40% { opacity: 1; transform: scale(1.1); }
+}
+
+/* 提问式交互表单卡片 */
+.interactive-form-card {
+  margin: 12px 0 6px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface-0);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--shadow) 45%, transparent);
+}
+
+.interactive-form-card.readonly:not(.submitted) {
+  opacity: 0.82;
+}
+
+.interactive-form-header {
+  margin-bottom: 14px;
+}
+
+.interactive-form-title {
+  display: block;
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.interactive-form-desc {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.interactive-form-questions {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.interactive-question {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.interactive-question-label {
+  display: block;
+  margin-bottom: 8px;
+  padding: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.interactive-text-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 38px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.interactive-text-input::placeholder {
+  color: var(--muted);
+}
+
+.interactive-text-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.interactive-text-input:disabled {
+  opacity: 0.72;
+  cursor: not-allowed;
+}
+
+.interactive-custom-input {
+  margin-top: 6px;
+}
+
+.interactive-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.interactive-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.45;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.interactive-option:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.interactive-option.selected {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent-bg) 55%, transparent);
+}
+
+.interactive-option input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.interactive-option-indicator {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1.5px solid var(--muted);
+  background: transparent;
+  box-sizing: border-box;
+  position: relative;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.interactive-option-indicator.radio {
+  border-radius: 50%;
+}
+
+.interactive-option-indicator.checkbox {
+  border-radius: 4px;
+}
+
+.interactive-option.selected .interactive-option-indicator.radio {
+  border-color: var(--text);
+  background: var(--text);
+}
+
+.interactive-option.selected .interactive-option-indicator.radio::after {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: var(--surface-0);
+}
+
+.interactive-option.selected .interactive-option-indicator.checkbox {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.interactive-option.selected .interactive-option-indicator.checkbox::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 1px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--accent-text);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.interactive-option-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.interactive-option-label {
+  color: inherit;
+}
+
+.interactive-option-desc {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.interactive-form-footer {
+  margin-top: 16px;
+}
+
+.interactive-form-submit {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 16px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: var(--text);
+  color: var(--surface-0);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: opacity 0.15s ease, transform 0.1s ease;
+}
+
+.interactive-form-submit:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.interactive-form-submit:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.interactive-form-submit:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.interactive-form-card.submitted .interactive-form-submit {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--text);
+  opacity: 0.9;
+}
+
+/* 继续深入引导卡片 */
+.interactive-followups {
+  margin: 12px 0 4px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-0);
+}
+
+.interactive-followups.readonly:not(.submitted) {
+  opacity: 0.78;
+}
+
+.interactive-followups-title {
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.interactive-followups-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.interactive-followup-button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.interactive-followup-button:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.interactive-followup-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.interactive-followup-button.chosen {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  opacity: 1;
+}
+
+.interactive-followup-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.interactive-followup-label {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.interactive-followup-desc {
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.interactive-followup-button .icon {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--muted);
+}
+
+.interactive-followup-button:hover:not(:disabled) .icon,
+.interactive-followup-button.chosen .icon {
+  color: var(--accent);
+}

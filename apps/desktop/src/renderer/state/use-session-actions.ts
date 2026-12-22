@@ -511,6 +511,44 @@ export function useSessionActions(options: {
     }
   }
 
+  async function sendDirectPrompt(rawText: string): Promise<boolean> {
+    if (!session || busy) return false;
+    const text = rawText.trim();
+    if (!text) return false;
+    if (runtimeRetired) { setError('该运行时已停用，请先切换为 Claude Runtime。'); return false; }
+    if (!configuredProvider?.hasKey) { setSessionSettingsOpen(true); setError('请先在当前会话设置中选择已配置密钥的中转站，或管理中转站凭据。'); return false; }
+    if (projectBindingChanged) { setError('请先应用本地项目选择，再发送任务。'); return false; }
+    const id = session.id;
+    const wasRunning = isSessionRunActive(id, runningSessions.current, sendingSessions);
+    pendingSendCounts.current.set(id, (pendingSendCounts.current.get(id) ?? 0) + 1);
+    markSessionRunning(id);
+    setWorkingExpanded(false); setError(''); setNotice('');
+    setSendingSessions(current => new Set(current).add(id));
+    setStatuses(current => ({ ...current, [id]: 'running' }));
+    try {
+      const result = await api.sendTurn(id, text, []);
+      if (selectedSessionRef.current === id && result?.queued) setNotice('补充任务已排队，将在当前任务结束后依次执行。');
+      else if (selectedSessionRef.current === id && result?.steered) setNotice('补充任务已发送到当前运行任务。');
+      const next = await refresh();
+      reconcileRunningSessions(next);
+      if (!result?.queued && !result?.steered && !(next.activeSessionIds ?? []).includes(id)) clearSessionRunning(id);
+      const latest = next.sessions.find(item => item.id === id);
+      if (latest) setStatuses(current => ({ ...current, [id]: latest.status }));
+      const saved = await api.getEvents(id);
+      setEvents(current => ({ ...current, [id]: mergeRendererEvents(saved, current[id] || [], runtimeKindsRef.current.get(id)) }));
+      return true;
+    } catch (reason) {
+      if (!wasRunning) clearSessionRunning(id);
+      if (selectedSessionRef.current === id) setError(message(reason));
+      if (!wasRunning) setStatuses(current => ({ ...current, [id]: 'failed' }));
+      return false;
+    } finally {
+      const remaining = (pendingSendCounts.current.get(id) ?? 1) - 1;
+      if (remaining > 0) pendingSendCounts.current.set(id, remaining);
+      else { pendingSendCounts.current.delete(id); setSendingSessions(current => { const next = new Set(current); next.delete(id); return next; }); }
+    }
+  }
+
   async function sendGovernancePrompt(targetSessionId: string, text: string) {
     if (isSessionRunActive(targetSessionId, runningSessions.current, sendingSessionIdsRef.current) || pendingSendCounts.current.has(targetSessionId)) throw new Error('当前会话已有任务运行，请等待结束后再执行计划阶段');
     pendingSendCounts.current.set(targetSessionId, 1);
@@ -594,7 +632,7 @@ export function useSessionActions(options: {
     configure, configureSelectedModel, selectSessionProvider, switchSessionRuntime,
     respondApproval, bindCurrentSession, bindCurrentDeliveryProject, switchSessionBranch,
     pickConversationAttachments, handleComposerPaste, handleComposerDragOver, handleComposerDrop,
-    openCreateSession, openIndependentSession, sessionFromJira, send,
+    openCreateSession, openIndependentSession, sessionFromJira, send, sendDirectPrompt,
     executeGovernanceStep, resumeGovernedTask, cancel,
   };
 }

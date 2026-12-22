@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { antigravityEnvironment, killAntigravityProcessTree } from './antigravity-adapter';
 import { normalizeRuntimeUsage, type RuntimeUsage } from '../../domain/src/usage';
 import { redactRuntimeText, type RuntimeEvent, type RuntimeOptions } from './index';
+import { INTERACTIVE_GUIDANCE_INSTRUCTIONS } from './interactive-guidance';
 import type { RuntimeAdapter } from './manager';
 
 export const ANTIGRAVITY_CLI_VERSION = '1.5.29';
@@ -196,7 +197,7 @@ export class AntigravityCliRuntimeAdapter implements RuntimeAdapter {
     const work = path.join(this.options.home, 'workspace');
     await mkdir(work, { recursive: true });
     if (abort.signal.aborted) throw new Error('Antigravity CLI 已取消');
-    const input = JSON.stringify({ event: 'user', message: { content: [this.options.developerInstructions, prompt].filter(Boolean).join('\n\n') } }) + '\n';
+    const input = JSON.stringify({ event: 'user', message: { content: [INTERACTIVE_GUIDANCE_INSTRUCTIONS, this.options.developerInstructions, prompt].filter(Boolean).join('\n\n') } }) + '\n';
     if (Buffer.byteLength(input) > MAX_LINE_BYTES) throw new Error('AGY_PROTOCOL_ERROR：输入超过单行限制');
     const timeout = this.options.timeoutMs ?? 180000;
     const args = antigravityCliArguments(this.options.model, binding.vendorId, timeout);

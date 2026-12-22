@@ -13,6 +13,7 @@ import { AUTHORIZED_DIRECTORY_TOOLS, AuthorizedDirectoryBroker } from './authori
 import { DICTIONARY_TOOLS, DictionaryBroker } from '../../dictionary-context/src';
 import { RuntimeApprovals } from './runtime-approvals';
 import { BROWSER_TOOL } from './browser-tool';
+import { INTERACTIVE_GUIDANCE_INSTRUCTIONS } from './interactive-guidance';
 
 export const ANTIGRAVITY_SDK_VERSION = '0.1.24';
 export const ANTIGRAVITY_CAPABILITIES_VERSION = 4;
@@ -570,7 +571,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
       const projectMountInstruction = includeProjectTools && this.options.projectName
         ? `【当前已挂载项目】项目名：${this.options.projectName}；本地路径：${binding.cwd}。请直接调用 search_project_files、list_project_files、read_project_file、write_project_file 与 execute_command 访问和修改该项目源码。`
         : '';
-      const instructions = [includeProjectTools && PROJECT_TOOL_INSTRUCTIONS, projectMountInstruction, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', this.options.developerInstructions].filter(Boolean).join('\n\n');
+      const instructions = [includeProjectTools && PROJECT_TOOL_INSTRUCTIONS, projectMountInstruction, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', INTERACTIVE_GUIDANCE_INSTRUCTIONS, this.options.developerInstructions].filter(Boolean).join('\n\n');
       turnSentAt = performance.now();
       this.writeToWorker(worker, { event: 'turn', persistent: this.options.persistent !== false, threadId, nativeId: binding.nativeId, model: this.options.model, baseUrl: this.options.baseUrl, apiKey: this.options.apiKey, cwd: privateWorkspace, home: this.options.home, projectName: includeProjectTools ? this.options.projectName : undefined, prompt: prompt + overview, images, instructions, reasoning: this.options.reasoningEffort, maxModelCalls: this.options.maxModelCalls, enableSubagents, tools });
     } catch {

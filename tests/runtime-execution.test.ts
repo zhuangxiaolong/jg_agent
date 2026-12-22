@@ -22,7 +22,10 @@ test('共享查询指引按实际 Shell 提供兼容建议并保留原任务', (
   assert.match(windows, /localObsDateTime/);
   assert.match(windows, /只有工具返回明确的权限拒绝\/安全拦截结果，才能报告/);
   assert.match(windows, /用户明确授权的测试环境数据库写入/);
-  assert.equal(RUNTIME_EXECUTION_RULES_VERSION, 7);
+  assert.equal(RUNTIME_EXECUTION_RULES_VERSION, 8);
+  assert.match(windows, /【交互引导与深入推进】/);
+  assert.match(windows, /jinggong-followups/);
+  assert.match(windows, /jinggong-form/);
   assert.match(windows, /先调用当前 Runtime 的原生文件或 Shell 工具实际检查路径，包括工作区外的路径/);
   assert.match(windows, /-LiteralPath/);
   assert.match(windows, /接口改动需要验证时，自动构建并启动受影响服务/);

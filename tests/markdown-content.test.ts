@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { JiraIssue } from '../packages/domain/src';
 import { jiraWikiImageAttachments, JiraInlineImagePreview, MarkdownContent, removeJiraWikiImageAttachment } from '../apps/desktop/src/renderer/MarkdownContent';
+import { createInitialFormAnswers, formatInteractiveFormSubmission, parseInteractiveFollowups, parseInteractiveForm } from '../apps/desktop/src/renderer/InteractiveBlocks';
 
 test('会话 Markdown 中文链接显示可读标题并解码文件路径', () => {
   const html = renderToStaticMarkup(createElement(MarkdownContent, {
@@ -59,4 +60,67 @@ test('未关联到 Jira 图片附件的 wiki 标记保持纯文本，不加载�
   const markup = renderToStaticMarkup(createElement(MarkdownContent, { text: '!https://example.invalid/tracker.png!' }));
   assert.match(markup, /!https:\/\/example\.invalid\/tracker\.png!/);
   assert.doesNotMatch(markup, /<img/);
+});
+
+test('jinggong-form 代码块解析、默认值初始化、提交格式化与渲染', () => {
+  const rawJson = JSON.stringify({
+    title: '细化管理方案',
+    submitLabel: '提交，完善管理方案',
+    questions: [
+      { id: 'weight', label: '1. 你的体重是多少？', type: 'text', placeholder: '例如：75公斤' },
+      { id: 'alcohol', label: '2. 平时喝酒吗？', type: 'single', defaultValue: '偶尔喝', options: ['从不喝', '偶尔喝', '经常喝'] },
+      { id: 'focus', label: '3. 关注方向', type: 'multi', defaultValues: ['饮食'], options: ['饮食', '运动'], allowCustom: true },
+    ],
+  });
+  const spec = parseInteractiveForm(rawJson);
+  assert.ok(spec);
+  const initial = createInitialFormAnswers(spec);
+  assert.equal(initial.singleValues.alcohol, '偶尔喝');
+  assert.deepEqual(initial.multiValues.focus, ['饮食']);
+  initial.textValues.weight = '75公斤';
+  initial.customValues.focus = '控制尿酸';
+  const submitted = formatInteractiveFormSubmission(spec, initial);
+  assert.equal(submitted, '【细化管理方案】\n1. 你的体重是多少？：75公斤\n2. 平时喝酒吗？：偶尔喝\n3. 关注方向：饮食、控制尿酸');
+
+  const markup = renderToStaticMarkup(createElement(MarkdownContent, {
+    text: `补充以下信息：\n\n\`\`\`jinggong-form\n${rawJson}\n\`\`\``,
+    interactive: true,
+    onInteractiveSubmit: () => true,
+  }));
+  assert.match(markup, /细化管理方案/);
+  assert.match(markup, /提交，完善管理方案/);
+  assert.match(markup, /偶尔喝/);
+  assert.doesNotMatch(markup, /markdown-code/);
+});
+
+test('jinggong-followups 代码块渲染、流式未闭合占位与损坏 JSON 回退', () => {
+  const rawJson = JSON.stringify({
+    title: '接下来想继续哪一步？',
+    items: [
+      { label: '查未来 7 天天气趋势', prompt: '请继续帮我查询未来 7 天天气趋势', description: '含降水与温差变化' },
+      { label: '查看穿衣与出行建议', prompt: '根据天气给出穿衣与出行建议' },
+    ],
+  });
+  const spec = parseInteractiveFollowups(rawJson);
+  assert.ok(spec);
+  assert.equal(spec.items.length, 2);
+
+  const rendered = renderToStaticMarkup(createElement(MarkdownContent, {
+    text: `今天多云 22°C。\n\n\`\`\`jinggong-followups\n${rawJson}\n\`\`\``,
+    interactive: true,
+    onInteractiveSubmit: () => true,
+  }));
+  assert.match(rendered, /接下来想继续哪一步？/);
+  assert.match(rendered, /查未来 7 天天气趋势/);
+  assert.match(rendered, /含降水与温差变化/);
+
+  const streaming = renderToStaticMarkup(createElement(MarkdownContent, {
+    text: '今天多云 22°C。\n\n```jinggong-followups\n{"title":"未闭合',
+  }));
+  assert.match(streaming, /interactive-block-loading/);
+
+  const broken = renderToStaticMarkup(createElement(MarkdownContent, {
+    text: '```jinggong-followups\n{bad json}\n```',
+  }));
+  assert.match(broken, /markdown-code/);
 });

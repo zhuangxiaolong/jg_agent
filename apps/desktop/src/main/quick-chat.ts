@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
+import { INTERACTIVE_GUIDANCE_INSTRUCTIONS } from '../../../../packages/agent-runtime/src/interactive-guidance';
 import { normalizeRuntimeUsage, type RuntimeUsage } from '../../../../packages/domain/src/usage';
 
 export type QuickChatBackend = 'responses' | 'chat_completions' | 'messages';
@@ -26,7 +27,7 @@ export interface QuickChatRequest {
 
 interface ConversationEvent { type: string; text: string }
 
-const SYSTEM_INSTRUCTIONS = '你是通用对话助手。简洁回答。你没有项目文件、命令执行或实时联网工具；遇到需要实时数据的问题，明确说明无法实时查询，不得编造。';
+const SYSTEM_INSTRUCTIONS = `你是通用对话助手。简洁回答。你没有项目文件、命令执行或实时联网工具；遇到需要实时数据的问题，明确说明无法实时查询，不得编造。\n${INTERACTIVE_GUIDANCE_INSTRUCTIONS}`;
 const MAX_INPUT_BYTES = 48 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 const MAX_OUTPUT_CHARS = 256 * 1024;

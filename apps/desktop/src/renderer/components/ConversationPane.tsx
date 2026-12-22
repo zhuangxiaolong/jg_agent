@@ -6,6 +6,7 @@ import { ConversationFilePreview } from '../ConversationFilePreview';
 import { ConversationImagePreview } from '../ConversationImagePreview';
 import { ExpertAvatar } from '../ExpertAvatar';
 import { MarkdownContent } from '../MarkdownContent';
+import type { InteractiveBlockSubmit } from '../InteractiveBlocks';
 import { formatDuration } from '../message-timing';
 import { Icon, Mark } from '../ui';
 import { displayUserMessageText, runtimeLabel, statusLabels, time } from '../utils/session-format';
@@ -40,6 +41,7 @@ export interface ConversationPaneProps {
   onScroll: (event: UIEvent<HTMLDivElement>) => void;
   onReturnToLatest: () => void;
   onSelectSuggestion: (text: string) => void;
+  onInteractiveSubmit?: InteractiveBlockSubmit;
   onCopyMessageMarkdown: (text: string, id: string) => void;
   onShowReplyContextMenu: (event: ReactMouseEvent<HTMLElement>, messageId: string) => void;
   onOpenMessageFile: (filePath: string) => void;
@@ -57,12 +59,22 @@ export function ConversationPane(props: ConversationPaneProps) {
     api, session, sessionId, project, assistantName, userProfile, sessionRuntimeKind, rows,
     runtimeApprovals, approvalBusy, approvalSubmitted, copiedMessage, running,
     workingExpanded, setWorkingExpanded, latestWorkingInfo, workingDetails, showReturnLatest,
-    messagesRef, onScroll, onReturnToLatest, onSelectSuggestion, onCopyMessageMarkdown,
+    messagesRef, onScroll, onReturnToLatest, onSelectSuggestion, onInteractiveSubmit, onCopyMessageMarkdown,
     onShowReplyContextMenu, onOpenMessageFile, onShowMessageFileContextMenu,
     onOpenConversationAttachment, onOpenExternalConversationAttachment,
     onCopyConversationAttachment, onSaveConversationAttachment,
     onShowConversationAttachmentContextMenu, onRespondApproval,
   } = props;
+
+  let latestInteractiveRowId: string | undefined;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const candidate = rows[i];
+    if (candidate.type === 'user') break;
+    if (candidate.type === 'message' || candidate.type === 'delta') {
+      latestInteractiveRowId = candidate.id;
+      break;
+    }
+  }
 
   return <div className="messages" ref={messagesRef} onScroll={onScroll} aria-live="polite" aria-label="会话消息">
     {!rows.length && <div className="session-welcome">
@@ -88,7 +100,7 @@ export function ConversationPane(props: ConversationPaneProps) {
             <time>{time(row.createdAt)}</time>
             {canCopy && <button type="button" className="icon-button message-copy-button" aria-label={copied ? '已复制 Markdown 回复' : '复制 Markdown 回复'} title={copied ? '已复制 Markdown' : '复制 Markdown'} onClick={() => onCopyMessageMarkdown(row.text, row.id)}><Icon name={copied ? 'check' : 'copy'} /></button>}
           </div>
-          <div className="message-text">{row.type === 'user' ? session?.jiraIssue ? <MarkdownContent text={displayUserMessageText(row.text)} jiraIssue={session.jiraIssue} sessionId={sessionId} onFilePath={onOpenMessageFile} onFileContextMenu={onShowMessageFileContextMenu} /> : displayUserMessageText(row.text) : <MarkdownContent text={row.type === 'error' ? engineText(row.text) : row.text} onFilePath={onOpenMessageFile} onFileContextMenu={onShowMessageFileContextMenu} />}</div>
+          <div className="message-text">{row.type === 'user' ? session?.jiraIssue ? <MarkdownContent text={displayUserMessageText(row.text)} jiraIssue={session.jiraIssue} sessionId={sessionId} onFilePath={onOpenMessageFile} onFileContextMenu={onShowMessageFileContextMenu} /> : displayUserMessageText(row.text) : <MarkdownContent text={row.type === 'error' ? engineText(row.text) : row.text} onFilePath={onOpenMessageFile} onFileContextMenu={onShowMessageFileContextMenu} interactive={!running && row.type !== 'error' && row.id === latestInteractiveRowId} onInteractiveSubmit={onInteractiveSubmit} />}</div>
           {row.citations && (row.citations.refs.length > 0 || row.citations.report.unknownRefs.length > 0) && <details className="message-citations">
             <summary>来源引用（{row.citations.refs.length} 条） · 覆盖率 {Math.round(row.citations.report.coverage * 100)}%</summary>
             {row.citations.refs.map(ref => <details key={ref.id}><summary>{ref.title}</summary><p>{ref.locator} · {ref.trust}{ref.version ? ' · ' + ref.version : ''}</p></details>)}

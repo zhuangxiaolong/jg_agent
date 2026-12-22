@@ -1,6 +1,14 @@
 import { createElement, memo, useEffect, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import type { JiraAttachment, JiraIssue } from '../../../../packages/domain/src';
 import { readableError } from './dictionary-index';
+import {
+  InteractiveBlockLoading,
+  InteractiveFollowupsCard,
+  InteractiveFormCard,
+  parseInteractiveFollowups,
+  parseInteractiveForm,
+  type InteractiveBlockSubmit,
+} from './InteractiveBlocks';
 import { Icon } from './ui';
 
 function isDevelopmentWarning(line: string): boolean { return /需求不完整[，,:：、\s]*暂不修改/.test(line); }
@@ -151,7 +159,7 @@ function isBlockStart(lines: string[], index: number): boolean {
   return isDevelopmentWarning(line) || /^\s*```/.test(line) || /^#{1,6}\s/.test(line) || /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(line) || /^\s*>/.test(line) || /^\s*(?:---+|___+|\*\*\*+)\s*$/.test(line) || (index + 1 < lines.length && line.includes('|') && /^\s*\|?\s*:?-{3,}/.test(lines[index + 1]));
 }
 
-export const MarkdownContent = memo(function MarkdownContent({ text, onFilePath, onFileContextMenu, jiraIssue, sessionId }: { text: string; onFilePath?: (path: string) => void; onFileContextMenu?: FileContextHandler; jiraIssue?: JiraIssue; sessionId?: string }) {
+export const MarkdownContent = memo(function MarkdownContent({ text, onFilePath, onFileContextMenu, jiraIssue, sessionId, interactive = false, onInteractiveSubmit }: { text: string; onFilePath?: (path: string) => void; onFileContextMenu?: FileContextHandler; jiraIssue?: JiraIssue; sessionId?: string; interactive?: boolean; onInteractiveSubmit?: InteractiveBlockSubmit }) {
   const renderInline = (value: string, key: string) => inline(value, key, onFilePath, onFileContextMenu, jiraIssue, sessionId);
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const blocks: ReactNode[] = [];
@@ -162,11 +170,36 @@ export const MarkdownContent = memo(function MarkdownContent({ text, onFilePath,
     const fence = /^\s*```([\w+-]*)\s*$/.exec(line);
     if (fence) {
       const start = index;
+      const language = fence[1].toLowerCase();
       const code: string[] = [];
       index++;
       while (index < lines.length && !/^\s*```\s*$/.test(lines[index])) code.push(lines[index++]);
-      if (index < lines.length) index++;
-      blocks.push(<CodeBlock key={`code-${start}`} code={code.join('\n')} language={fence[1]} />);
+      const closed = index < lines.length;
+      if (closed) index++;
+      const rawContent = code.join('\n');
+      if (language === 'jinggong-form' || language === 'jg-form') {
+        if (!closed) {
+          blocks.push(<InteractiveBlockLoading key={`jg-form-loading-${start}`} kind="form" />);
+          continue;
+        }
+        const formSpec = parseInteractiveForm(rawContent);
+        if (formSpec) {
+          blocks.push(<InteractiveFormCard key={`jg-form-${start}`} spec={formSpec} interactive={interactive} onSubmit={onInteractiveSubmit} />);
+          continue;
+        }
+      }
+      if (language === 'jinggong-followups' || language === 'jg-followups') {
+        if (!closed) {
+          blocks.push(<InteractiveBlockLoading key={`jg-followups-loading-${start}`} kind="followups" />);
+          continue;
+        }
+        const followupsSpec = parseInteractiveFollowups(rawContent);
+        if (followupsSpec) {
+          blocks.push(<InteractiveFollowupsCard key={`jg-followups-${start}`} spec={followupsSpec} interactive={interactive} onSelect={onInteractiveSubmit} />);
+          continue;
+        }
+      }
+      blocks.push(<CodeBlock key={`code-${start}`} code={rawContent} language={fence[1]} />);
       continue;
     }
     const heading = /^(#{1,6})\s+(.+)$/.exec(line);
