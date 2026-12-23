@@ -5,6 +5,7 @@ import {
   canApplyModeData,
   mergeModeSettingsSnapshot,
   resolveActiveBootstrap,
+  resolveInitialProjectSelection,
   resolveSessionProjectId,
   sanitizeModeSnapshot,
   updateModeScopedSession,
@@ -110,4 +111,13 @@ test('上次项目只在当前模式存在时恢复，已删除或跨模式的�
   assert.equal(resolveSessionProjectId(projects, undefined, 'delivery-project'), undefined);
   assert.equal(resolveSessionProjectId(projects, 'deleted-project', 'development-project'), 'development-project');
   assert.equal(resolveSessionProjectId([], undefined, 'deleted-project'), undefined);
+});
+
+test('首次进入工作模式或开发模式时不默认选中第一个项目，仅在切回已选模式时保留原选择', () => {
+  const projects = [{ id: 'project-a' }, { id: 'project-b' }];
+  assert.equal(resolveInitialProjectSelection(projects, undefined, ''), '');
+  assert.equal(resolveInitialProjectSelection(projects, '', ''), '');
+  assert.equal(resolveInitialProjectSelection(projects, 'project-b', ''), 'project-b');
+  assert.equal(resolveInitialProjectSelection(projects, undefined, 'project-a'), 'project-a');
+  assert.equal(resolveInitialProjectSelection(projects, 'deleted-project', ''), '');
 });

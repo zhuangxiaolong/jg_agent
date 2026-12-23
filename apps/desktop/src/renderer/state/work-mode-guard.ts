@@ -12,6 +12,19 @@ export function resolveSessionProjectId(
   return undefined;
 }
 
+export function resolveInitialProjectSelection(
+  projects: ReadonlyArray<{ id: string }>,
+  rememberedProjectId?: string,
+  rememberedSessionProjectId?: string,
+): string {
+  const rememberedProject = resolveSessionProjectId(
+    projects,
+    rememberedProjectId !== undefined ? rememberedProjectId : '',
+    undefined,
+  );
+  return rememberedProject ?? (rememberedSessionProjectId && projects.some(project => project.id === rememberedSessionProjectId) ? rememberedSessionProjectId : '');
+}
+
 export function sessionWorkMode(session: Pick<Session, 'workMode'>): WorkMode {
   return session.workMode === 'delivery' ? 'delivery' : 'development';
 }
