@@ -45,6 +45,14 @@ test('只提取用户明确的长期规则，排除引用、代码、附件、�
     { eventId: 'j', createdAt: now, text: '已决定长期统一采用 PostgreSQL 规范作为主库方案。' },
   ], 'session');
   assert.equal(durableDecision.category, 'working_style');
+
+  const naturalExplicit = extractMemoryCandidates([
+    { eventId: 'k', createdAt: now, text: '帮我记住：以后如果遇到 Oracle 锁表，先查 v$locked_object。' },
+    { eventId: 'l', createdAt: now, text: '永久记住，所有接口交付文档必须给出文件绝对路径。' },
+  ], 'session');
+  assert.equal(naturalExplicit.length, 2);
+  assert.equal(naturalExplicit[0].confidence, 0.98);
+  assert.equal(naturalExplicit[1].confidence, 0.98);
 });
 
 test('兼容旧记忆时待复核自动记忆不注入，活动记录保持有效且敏感预览脱敏', () => {

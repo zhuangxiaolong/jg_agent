@@ -339,6 +339,8 @@ export interface Memory {
 }
 export interface MemorySettings { autoCaptureEnabled: boolean; globalInjectionEnabled: boolean; projectInjectionEnabled: boolean; codexMemoryInjectionEnabled: boolean; maxItems: number; maxChars: number; autoSkillCaptureEnabled: boolean; periodicScanEnabled: boolean; periodicScanIntervalHours: number; defaultLearnedSkillScope: 'global' | 'project' | 'disabled' }
 export interface MemoryDiagnostics { retrievedAt: string; durationMs: number; totalCandidates: number; injectedCount: number; injectedChars: number; skippedCount: number; contextHash: string; categories: MemoryCategory[] }
+export interface AutoLearningStatus { lastScanAt?: string; scannedSessionsCount: number; totalMemoriesSaved: number; totalSkillsPublished: number; learnedSkillsCount: number; activeMemoriesCount: number; periodicTimerActive: boolean }
+export interface AutoLearningScanResult { scannedCount: number; memoriesSaved: number; skillsPublished: number; skippedReason?: string }
 export interface UpdateStatus { state: UpdateState; version?: string; progress?: number; message?: string }
 export interface RequirementsSync { url: string; automatic: boolean; version?: string; lastChecked?: string; lastUpdated?: string; message?: string; error?: string }
 export interface ShareExportInput { kind: 'session' | 'memories'; sessionId?: string; memoryIds?: string[] }
@@ -348,7 +350,7 @@ export interface BrowserTabState { id: string; title: string; url: string; activ
 export interface BrowserPanelState { sessionId: string; visible: boolean; tabs: BrowserTabState[]; downloads: string[] }
 export interface BrowserViewport { sessionId: string; visible: boolean; bounds?: { x: number; y: number; width: number; height: number } }
 export interface SessionModelDefaults { providerId: string; model: string; reasoningEffort?: ReasoningEffort }
-export interface SettingsSnapshot { runtimeAccess?: RuntimeAccess; antigravity?: AntigravitySettings; modelRouting?: ModelRoutingPolicy; sessionModelDefaults?: SessionModelDefaults; preferences: Preferences; providers: ProviderProfile[]; jira: JiraSettings; documents: ManagedDocument[]; memories: Memory[]; memorySettings: MemorySettings; memoryDiagnostics?: MemoryDiagnostics; update: UpdateStatus; appVersion: string; updateUrl: string; runtimeKind?: RuntimeKind; requirementsSync?: RequirementsSync; wecom?: WeComNotificationSettings; claude?: ClaudeRuntimeSettings; notificationWorkspaces?: Array<{ id: string; name: string }> }
+export interface SettingsSnapshot { runtimeAccess?: RuntimeAccess; antigravity?: AntigravitySettings; modelRouting?: ModelRoutingPolicy; sessionModelDefaults?: SessionModelDefaults; preferences: Preferences; providers: ProviderProfile[]; jira: JiraSettings; documents: ManagedDocument[]; memories: Memory[]; memorySettings: MemorySettings; memoryDiagnostics?: MemoryDiagnostics; autoLearningStatus?: AutoLearningStatus; update: UpdateStatus; appVersion: string; updateUrl: string; runtimeKind?: RuntimeKind; requirementsSync?: RequirementsSync; wecom?: WeComNotificationSettings; claude?: ClaudeRuntimeSettings; notificationWorkspaces?: Array<{ id: string; name: string }> }
 export interface GitCommit { hash: string; shortHash: string; author: string; date: string; message: string }
 export interface GitState { branch: string; upstream?: string; commits: GitCommit[]; remotes: string[]; dirty: boolean; changesBlockedReason?: string }
 export interface GitFileEntry { path: string; status?: string }
@@ -600,6 +602,7 @@ export interface DesktopApi {
   saveMemory(input: { id?: string; title: string; content: string; category?: MemoryCategory }): Promise<Memory>;
   setMemoryStatus(id: string, status: MemoryStatus): Promise<void>;
   saveMemorySettings(input: MemorySettings): Promise<MemorySettings>;
+  runAutoLearningScan?: () => Promise<AutoLearningScanResult>;
   deleteMemory(id: string): Promise<void>;
   getGitState(sessionId: string): Promise<GitState>;
   getProjectGitState(target: string | { projectId: string }): Promise<GitState>;

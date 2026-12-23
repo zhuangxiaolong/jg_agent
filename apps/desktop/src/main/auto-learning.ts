@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { AgentEvent, MemorySettings, Session, SkillScope } from '../../../../packages/domain/src';
+import type { AgentEvent, AutoLearningStatus, MemorySettings, Session, SkillScope } from '../../../../packages/domain/src';
 import { normalizeMemorySettings, scanMemoryText } from '../../../../packages/memory-engine/src';
 import { inspectPluginDirectory } from '../../../../packages/plugin-manager/src';
 import type { LocalStore } from '../../../../packages/storage/src';
@@ -104,15 +104,18 @@ function inferSystemScope(session: Session, combinedText: string): Array<'MES5' 
   return [...scopes];
 }
 
+const NON_STEP_BULLET_RE = /^(?:已修改|修改了|新增了|删除了|文件路径|推送时间|新闻数量|采集范围|企业微信回执|耗时|结果|结论|当前状态|备注|说明|链接|来源)[:：]/;
+
 function extractStructuredSteps(text: string): string[] {
   const withoutCode = text.replace(/```[\s\S]*?(?:```|$)/g, '').replace(/~~~[\s\S]*?(?:~~~|$)/g, '');
   const steps: string[] = [];
   for (const rawLine of withoutCode.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.length < 8 || line.length > 260) continue;
-    if (/^(?:\d+[.)、]|[-*+]\s+|#{2,4}\s+)/.test(line)) {
-      const cleaned = line.replace(/^(?:\d+[.)、]\s*|[-*+]\s+|#{2,4}\s+)/, '').replace(/\*\*|__/g, '').trim();
-      if (cleaned.length >= 6 && !steps.includes(cleaned)) steps.push(cleaned);
+    if (/^(?:\d+[.)、]|[-*+]\s+|#{2,4}\s+|第[一二三四五六七八九十\d]+步[:：])/.test(line)) {
+      const cleaned = line.replace(/^(?:\d+[.)、]\s*|[-*+]\s+|#{2,4}\s+|第[一二三四五六七八九十\d]+步[:：]\s*)/, '').replace(/\*\*|__/g, '').trim();
+      if (cleaned.length < 6 || NON_STEP_BULLET_RE.test(cleaned)) continue;
+      if (!steps.includes(cleaned)) steps.push(cleaned);
       if (steps.length >= 8) break;
     }
   }
@@ -127,19 +130,32 @@ function redactKnownSecrets(text: string, redactFn: (value: string) => string, k
   return value;
 }
 
-function isScheduledOrOneOffSession(title: string, combinedUsers: string): boolean {
+function isScheduledOrOneOffSession(session: Session, title: string, combinedUsers: string): boolean {
   if (/^\s*【(?:精工Agent交付)?定时任务】/.test(combinedUsers)) return true;
+  const trimmedTitle = title.trim();
+  if (session.jiraIssue?.key) return true;
+  if (/^[A-Z][A-Z0-9]{1,12}-\d+\s*[·:：\-\s]/i.test(trimmedTitle)) return true;
+  if (/(?:请处理关联的\s*Jira\s*任务|处理\s*Jira\s*任务\s*[A-Z][A-Z0-9]+-\d+)/i.test(combinedUsers)) return true;
+  if (/[A-Za-z]:\\/.test(trimmedTitle) || /^\/?api\/[A-Za-z0-9_/-]+/i.test(trimmedTitle)) return true;
+  if (/[?？]$/.test(trimmedTitle) || /(?:怎么样|吗|么|呢)$/.test(trimmedTitle)) return true;
+  if (/^(?:为什么|怎么|如何|能不能|可以吗|感觉|分析一下这个项目的后续|规划这个项目的后续|这个.+怎么帮)/.test(trimmedTitle)) return true;
   const text = `${title}\n${combinedUsers}`;
-  if (/(?:天气|气温|降雨|空气质量|穿衣建议|今日新闻|每天.{0,4}新闻|AI新闻|汇率|金价|股价|彩票|翻译一下|帮我翻译|闲聊|讲个笑话|写首诗)/i.test(text)) {
+  if (/(?:天气|气温|降雨|空气质量|穿衣建议|今日新闻|每天.{0,4}新闻|AI新闻|汇率|金价|股价|彩票|翻译一下|帮我翻译|闲聊|讲个笑话|写首诗|生成.{0,12}(?:图片|视频)|画一张|能喝茶吗|好听吗)/i.test(text)) {
     return true;
   }
-  if (/^(?:分析本轮上传的?附件|读一下文件|看看这个文件|帮我看下这个文件|定时读目录并形成记忆|我验收了几个项目|把第.{1,3}页的样式改成)/i.test(title.trim())) {
+  if (/^(?:分析本轮上传的?附件|读一下(?:目录|文件|这个)|看看这个(?:文件|目录)|帮我看下这个(?:文件|目录)|定时读目录并形成记忆|我验收了几个项目|把第.{1,3}页的样式改成|写(?:个|一)?封感谢信|给我报价|停止\s*\d+\s*端口|修复\s*openclaw)/i.test(trimmedTitle)) {
     return true;
   }
   if (/(?:分析本轮上传的?附件|定时读目录并形成记忆|这\s*\d+\s*天.{0,12}天气|未来\s*\d+\s*天.{0,12}天气)/i.test(text)) {
     return true;
   }
   return false;
+}
+
+const ACTIONABLE_STEP_RE = /(?:检查|核对|排查|定位|执行|运行|查询|修改|调整|配置|验证|测试|回归|部署|构建|打包|备份|清理|对比|导出|同步|更新|生成|重启|修复|确认|校验|梳理|安装|卸载|补齐)/;
+
+function countActionableSteps(steps: string[]): number {
+  return steps.filter(step => ACTIONABLE_STEP_RE.test(step)).length;
 }
 
 function hasReusableWorkflowValue(
@@ -151,11 +167,11 @@ function hasReusableWorkflowValue(
 ): boolean {
   const text = `${title}\n${combinedUsers}\n${combinedAssistant}`;
   const hasDomainCue = Boolean(system && system !== 'GENERAL')
-    || /(?:MES5|MES6|WMS|ERP|QMS|SRM|APS|JZ\.IMS|iMES|Oracle|SQL|Redis|API|WebApi|Jira|Git|Docker|Electron|CI\/CD|脚本|接口|数据库|工单|过站|盘点|库存|报废|返工|部署|发布|构建|打包|排查|巡检|对账|验收|报价|合同|回款|测试|回归|规范|模板|SOP|工作流|流水线|诊断|重构|修复)/i.test(text);
+    || /(?:MES5|MES6|WMS|ERP|QMS|SRM|APS|JZ\.IMS|iMES|Oracle|SQL|Redis|WebApi|Git|Docker|Electron|CI\/CD|数据库|工单|过站|盘点|库存|报废|返工|部署|发布|构建|打包|排查|巡检|对账|验收|测试|回归|SOP|工作流|流水线|诊断)/i.test(text);
   if (!hasDomainCue) return false;
-  const actionableStepRe = /(?:检查|核对|排查|定位|执行|运行|查询|修改|调整|配置|验证|测试|回归|部署|构建|打包|备份|清理|对比|导出|同步|更新|生成|重启|修复|确认|校验|梳理|安装|卸载)/;
-  const actionableCount = steps.filter(step => actionableStepRe.test(step)).length;
-  return actionableCount >= 2;
+  const hasMethodologyCue = /(?:流程|步骤|排查|验收|规范|标准|模板|SOP|巡检|发布|打包|回归|清单|指南|手册|一致性)/.test(`${title}\n${combinedUsers}\n${combinedAssistant}`);
+  if (!hasMethodologyCue) return false;
+  return countActionableSteps(steps) >= 3;
 }
 
 export function evaluateSessionForAutoSkill(
@@ -180,15 +196,24 @@ export function evaluateSessionForAutoSkill(
   const knownSecrets = options.knownSecrets ?? [];
   const rawTitle = (session.alias || session.title || userTexts[0] || '自动沉淀技能').replace(/[\r\n]+/g, ' ').trim().slice(0, 60);
 
-  const explicitSkillCue = /(?:形成|沉淀|总结|提炼|固化|整理).{0,10}(?:技能|Skill|流程|规范|步骤|模板|方法|SOP)/i.test(combinedUsers)
-    || /(?:以后|今后|每次|统一|固定|通用).{0,14}(?:按这个|流程|步骤|规范|核对|排查|校验|执行)/i.test(combinedUsers);
+  const isMetaSkillInquiry = /(?:有哪些|有什么|什么可以|看看.{0,12}(?:哪些|能否|可以)|是否可以|能不能).{0,16}(?:记忆|技能|Skill)/i.test(combinedUsers);
+  const explicitSkillCue = !isMetaSkillInquiry && (
+    /(?:把|将).{0,24}(?:沉淀|整理|提炼|固化|保存|生成|总结)(?:为|成).{0,8}(?:可复用)?(?:技能|Skill|SOP|标准流程|规范)/i.test(combinedUsers)
+    || /(?:形成|沉淀|提炼|固化)(?:一套|一个|为|成)?(?:可复用)?(?:技能|Skill|SOP)/i.test(combinedUsers)
+    || /(?:以后|今后|每次|统一|固定|通用).{0,14}(?:都?按这个|流程|步骤|规范|核对|排查|校验|执行)/i.test(combinedUsers)
+  );
   const steps = extractStructuredSteps(combinedAssistant);
-  if (!explicitSkillCue && isScheduledOrOneOffSession(rawTitle, combinedUsers)) return null;
-  const multiStepWorkflow = (totalTools >= 3 || turns.length >= 2)
-    && steps.length >= 3
-    && combinedAssistant.length >= 100
-    && hasReusableWorkflowValue(rawTitle, combinedUsers, combinedAssistant, steps, session.system);
-  if (!explicitSkillCue && !multiStepWorkflow) return null;
+  if (explicitSkillCue) {
+    if (steps.length < 3 || countActionableSteps(steps) < 2) return null;
+  } else {
+    if (isScheduledOrOneOffSession(session, rawTitle, combinedUsers)) return null;
+    const multiStepWorkflow = turns.length >= 2
+      && totalTools >= 3
+      && steps.length >= 3
+      && combinedAssistant.length >= 100
+      && hasReusableWorkflowValue(rawTitle, combinedUsers, combinedAssistant, steps, session.system);
+    if (!multiStepWorkflow) return null;
+  }
   const title = redactKnownSecrets(rawTitle, redactFn, knownSecrets).trim() || '自动沉淀技能';
   const fingerprint = shortHash(`${normalizeTitleKey(title)}:${session.system ?? 'GENERAL'}`);
   const ascii = asciiSlug(title);
@@ -255,6 +280,22 @@ export class AutoLearningService {
       scannedSessions: saved?.scannedSessions && typeof saved.scannedSessions === 'object' ? { ...saved.scannedSessions } : {},
       ...(Array.isArray(saved?.dismissedCandidateIds) ? { dismissedCandidateIds: saved.dismissedCandidateIds.filter(item => typeof item === 'string') } : {}),
       ...(Array.isArray(saved?.dismissedSkillNames) ? { dismissedSkillNames: saved.dismissedSkillNames.filter(item => typeof item === 'string') } : {}),
+    };
+  }
+
+  getStatusSummary(): AutoLearningStatus {
+    const state = this.getState();
+    const entries = Object.values(state.scannedSessions);
+    const learnedSkillsCount = this.options.store.listPlugins().filter(plugin => plugin.origin === 'learned').length;
+    const activeMemoriesCount = this.options.store.listMemories().filter(memory => (memory.status ?? (memory.source === 'session' ? 'pending_review' : 'active')) === 'active').length;
+    return {
+      ...(state.lastScanAt ? { lastScanAt: state.lastScanAt } : {}),
+      scannedSessionsCount: entries.length,
+      totalMemoriesSaved: entries.reduce((sum, item) => sum + (item.memoriesSaved || 0), 0),
+      totalSkillsPublished: entries.filter(item => item.skillPublished).length,
+      learnedSkillsCount,
+      activeMemoriesCount,
+      periodicTimerActive: Boolean(this.intervalTimer),
     };
   }
 
@@ -374,9 +415,9 @@ export class AutoLearningService {
     return { memoriesSaved, skillPublished: Boolean(publishedPluginId), ...(publishedPluginId ? { publishedPluginId } : {}) };
   }
 
-  async runPeriodicScan(): Promise<AutoLearningScanSummary> {
+  async runPeriodicScan(options: { force?: boolean } = {}): Promise<AutoLearningScanSummary> {
     const memorySettings = this.getSettings();
-    if (!memorySettings.periodicScanEnabled) return { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'disabled' };
+    if (!options.force && !memorySettings.periodicScanEnabled) return { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'disabled' };
     if (this.scanning || this.stopped) return { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'busy' };
     if (this.options.isBusy?.()) return { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'app-busy' };
 

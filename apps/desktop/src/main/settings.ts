@@ -6,7 +6,7 @@ import { parseJiraLocation } from '../../../../packages/jira-connector/src';
 import { parsePolicy } from '../../../../packages/policy/src';
 import { DEFAULT_UPDATE_URL, updateFeed } from '../../../../packages/domain/src/updates';
 import type { LocalStore } from '../../../../packages/storage/src';
-import type { ClaudeRuntimeSettings, ManagedDocument, Memory, MemorySettings, MemoryStatus, ProviderModel, ProviderProfile, ProviderSettings, RuntimeKind, SessionModelDefaults, SettingsSnapshot, UpdateStatus, WeComTargetSummary, WorkMode } from '../../../../packages/domain/src';
+import type { AutoLearningStatus, ClaudeRuntimeSettings, ManagedDocument, Memory, MemorySettings, MemoryStatus, ProviderModel, ProviderProfile, ProviderSettings, RuntimeKind, SessionModelDefaults, SettingsSnapshot, UpdateStatus, WeComTargetSummary, WorkMode } from '../../../../packages/domain/src';
 import type { WeComDeliveryRecord } from '../../../../packages/wecom-notification/src/desktop-service';
 import type { WeComNotificationTarget } from '../../../../packages/wecom-notification/src';
 import { normalizeMemory, normalizeMemorySettings, scanMemoryText } from '../../../../packages/memory-engine/src';
@@ -26,7 +26,7 @@ function containsProviderCredential(value: string, secret: string, kind: 'text' 
 
 /** 凭据在主进程解密，常规快照只返回配置状态；Jira 密码仅在明确查看时单独读取。 */
 export class SettingsService {
-  constructor(private readonly store: LocalStore, private readonly dataRoot: string, private readonly assertIdle: () => void, private readonly appVersion = '开发版') {}
+  constructor(private readonly store: LocalStore, private readonly dataRoot: string, private readonly assertIdle: () => void, private readonly appVersion = '开发版', private readonly getAutoLearningStatus?: () => AutoLearningStatus | undefined) {}
 
   credential(id: string): CredentialStore {
     profileIdSchema.parse(id);
@@ -86,7 +86,9 @@ export class SettingsService {
     const memories = this.store.listMemories().filter(memory => development || !memory.projectId).map(memory => normalizeMemory(memory));
     const memorySettings = normalizeMemorySettings(this.store.getMemorySettings());
     const sessionModelDefaults = this.sessionModelDefaults();
-    return { modelRouting: this.store.getModelRouting(), ...(sessionModelDefaults ? { sessionModelDefaults } : {}), runtimeAccess: this.store.getRuntimeAccess(), antigravity: this.store.getAntigravitySettings(), preferences: this.store.getPreferences(), providers: this.profiles(), jira: development ? { ...this.store.getJira(), hasPassword: this.jiraCredential().hasKey } : { baseUrl: '', account: '', hasPassword: false, projectKey: '', dateFieldId: '' }, documents: development ? this.store.listDocuments() : [], memories, memorySettings, ...(development && getLatestMemoryDiagnostics() ? { memoryDiagnostics: getLatestMemoryDiagnostics() } : {}), update, appVersion: this.appVersion, updateUrl: this.store.getUpdateUrl() ?? DEFAULT_UPDATE_URL, runtimeKind: this.store.getRuntimeKind(), ...(development ? { requirementsSync: this.store.getRequirementsSync() } : {}), claude: this.claudeRuntime(), notificationWorkspaces: development ? this.store.listProjects().map(({ id, name }) => ({ id, name })) : [], wecom: { targets: this.wecomTargets(), deliveries: this.store.listWeComDeliveries().map((record: WeComDeliveryRecord) => ({ id: record.id, kind: record.kind, status: record.status, targetId: record.targetId, targetName: record.targetName, eventType: record.eventType, content: record.content, attempts: record.attempts, createdAt: record.createdAt, updatedAt: record.updatedAt, errorCode: record.errorCode, errorSummary: record.errorSummary, retryOfId: record.retryOfId })) } };
+    const autoLearningStatus = this.getAutoLearningStatus?.();
+    const memoryDiagnostics = getLatestMemoryDiagnostics();
+    return { modelRouting: this.store.getModelRouting(), ...(sessionModelDefaults ? { sessionModelDefaults } : {}), runtimeAccess: this.store.getRuntimeAccess(), antigravity: this.store.getAntigravitySettings(), preferences: this.store.getPreferences(), providers: this.profiles(), jira: development ? { ...this.store.getJira(), hasPassword: this.jiraCredential().hasKey } : { baseUrl: '', account: '', hasPassword: false, projectKey: '', dateFieldId: '' }, documents: development ? this.store.listDocuments() : [], memories, memorySettings, ...(memoryDiagnostics ? { memoryDiagnostics } : {}), ...(autoLearningStatus ? { autoLearningStatus } : {}), update, appVersion: this.appVersion, updateUrl: this.store.getUpdateUrl() ?? DEFAULT_UPDATE_URL, runtimeKind: this.store.getRuntimeKind(), ...(development ? { requirementsSync: this.store.getRequirementsSync() } : {}), claude: this.claudeRuntime(), notificationWorkspaces: development ? this.store.listProjects().map(({ id, name }) => ({ id, name })) : [], wecom: { targets: this.wecomTargets(), deliveries: this.store.listWeComDeliveries().map((record: WeComDeliveryRecord) => ({ id: record.id, kind: record.kind, status: record.status, targetId: record.targetId, targetName: record.targetName, eventType: record.eventType, content: record.content, attempts: record.attempts, createdAt: record.createdAt, updatedAt: record.updatedAt, errorCode: record.errorCode, errorSummary: record.errorSummary, retryOfId: record.retryOfId })) } };
   }
   saveModelRouting(value: unknown) {
     const policy = modelRoutingSchema.parse(value);

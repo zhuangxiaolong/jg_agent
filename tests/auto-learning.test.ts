@@ -206,11 +206,47 @@ test('一次性查询、定时任务与低复用价值会话不会自动沉淀�
       assistant: '附件内容分析完成：\n1. 核对表格字段与基础统计汇总。\n2. 检查异常空值并整理关键结论。\n3. 梳理后续待补充的数据项。',
       tools: 3,
     },
+    {
+      id: 'session-jira-ticket',
+      title: 'CD-578 · 请处理关联的 Jira 任务 CD-578：安灯呼叫群机器人',
+      user: '请处理关联的 Jira 任务 CD-578：安灯呼叫群机器人异常修复',
+      assistant: '已完成 CD-578 修复：\n1. 检查机器人推送接口参数并修复空指针。\n2. 核对数据库配置表并补充单元测试。\n3. 验证构建通过并提交代码。',
+      tools: 8,
+    },
+    {
+      id: 'session-local-path',
+      title: '读一下目录：C:\\Users\\Administrator\\Desktop\\汇报',
+      user: '读一下目录：C:\\Users\\Administrator\\Desktop\\汇报',
+      assistant: '已读取目录内容：\n1. 检查目录下全部文档与表格。\n2. 核对版本日期与命名规范。\n3. 梳理待归档清单。',
+      tools: 4,
+    },
+    {
+      id: 'session-meta-inquiry',
+      title: '总结一下我最近的开发任务，看有哪些可以形成记忆或技能的',
+      user: '总结一下我最近的开发任务，看有哪些可以形成记忆或技能的',
+      assistant: '根据近期会话梳理结果：\n1. 检查近期的 MES5 接口修复记录。\n2. 核对可复用的排查步骤与约束。\n3. 整理待补充的回归测试清单。',
+      tools: 5,
+    },
+    {
+      id: 'session-thank-you-letter',
+      title: '写个封感谢信，甲方：广东声凯乐器有限公司，WMS项目',
+      user: '写个封感谢信，甲方：广东声凯乐器有限公司，WMS项目',
+      assistant: '感谢信初稿如下：\n1. 核对项目背景与感谢对象信息。\n2. 梳理 WMS 上线阶段关键成果。\n3. 确认落款与日期格式。',
+      tools: 4,
+    },
+    {
+      id: 'session-single-api',
+      title: 'api/Laser/GetLaserSn 要改成不按equip过滤',
+      user: 'api/Laser/GetLaserSn 要改成不按equip过滤',
+      assistant: '已完成接口调整：\n1. 检查 LaserController 参数定义。\n2. 修改仓储 SQL 去掉 equip 条件。\n3. 执行单元测试并验证返回结果。',
+      tools: 6,
+    },
   ];
   for (const item of cases) {
     const session: Session = {
       id: item.id,
       title: item.title,
+      system: item.id === 'session-jira-ticket' || item.id === 'session-single-api' ? 'MES5' : undefined,
       status: 'completed',
       workspacePath: 'd:/tmp',
       model: 'test-model',
@@ -262,4 +298,55 @@ test('删除自动沉淀技能后清理插件目录且不再重复沉淀同一�
   const second = await f.service.handleSessionCompleted(session);
   assert.equal(second.skillPublished, false);
   assert.equal((await f.pluginManager.listSkills()).length, 0);
+});
+
+test('自动学习状态汇总与手动触发扫描在定期扫描关闭时仍可生效', async t => {
+  const f = await createFixture();
+  t.after(async () => { f.store.close(); await rm(f.root, { recursive: true, force: true }); });
+
+  const session: Session = {
+    id: 'session-manual-scan',
+    projectId: f.projectId,
+    title: '开发约定记录',
+    system: 'MES6',
+    status: 'completed',
+    workspacePath: f.root,
+    model: 'test-model',
+    createdAt: new Date().toISOString(),
+  };
+  f.store.saveSession(session);
+  appendTurn(
+    f.store,
+    session.id,
+    'm1',
+    '帮我记住：以后如果遇到 Oracle 锁表，先查 v$locked_object 再定位会话。',
+    '已收到并按该排查顺序处理。',
+    0
+  );
+
+  f.store.saveMemorySettings({
+    autoCaptureEnabled: true,
+    globalInjectionEnabled: true,
+    projectInjectionEnabled: true,
+    codexMemoryInjectionEnabled: true,
+    maxItems: 20,
+    maxChars: 10000,
+    autoSkillCaptureEnabled: true,
+    periodicScanEnabled: false,
+    periodicScanIntervalHours: 4,
+    defaultLearnedSkillScope: 'global',
+  });
+
+  const forced = await f.service.runPeriodicScan({ force: true });
+  assert.equal(forced.scannedCount, 1);
+  assert.equal(forced.memoriesSaved, 1);
+  assert.equal(forced.skillsPublished, 0);
+
+  const status = f.service.getStatusSummary();
+  assert.equal(status.scannedSessionsCount, 1);
+  assert.equal(status.totalMemoriesSaved, 1);
+  assert.equal(status.activeMemoriesCount, 1);
+  assert.equal(status.learnedSkillsCount, 0);
+  assert.equal(status.periodicTimerActive, false);
+  assert.ok(status.lastScanAt);
 });

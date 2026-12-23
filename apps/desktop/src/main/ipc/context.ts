@@ -144,5 +144,6 @@ export interface MainIpcContext {
   removeEmptyConversationWorkspace: (session: Session) => Promise<void>;
   emitToRenderer: (channel: string, payload: unknown) => void;
   onMemorySettingsChanged?: () => void;
+  runAutoLearningScan?: () => Promise<{ scannedCount: number; memoriesSaved: number; skillsPublished: number; skippedReason?: string }>;
   registerDeliverySchedules: (handle: RegisterHandle) => void;
 }

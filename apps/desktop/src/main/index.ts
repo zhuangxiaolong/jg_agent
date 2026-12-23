@@ -306,9 +306,12 @@ function emit(sessionId: string, type: AgentEvent['type'], text: string, request
     if (session) {
       const completed = { ...session, status: 'completed' as const, unreadCompletionId: event.id };
       store.saveSession(completed);
-      try { rememberCompletedSession(store, completed, { enabled: store.getMemorySettings()?.autoCaptureEnabled !== false, knownSecrets: settings.memorySecrets() }); }
-      catch { console.warn('[session-memory] 本轮内容未通过记忆检查，已跳过自动摘录'); }
-      if (autoLearningService) void autoLearningService.handleSessionCompleted(completed, { skipMemory: true }).catch(() => undefined);
+      if (autoLearningService) {
+        void autoLearningService.handleSessionCompleted(completed).catch(() => undefined);
+      } else {
+        try { rememberCompletedSession(store, completed, { enabled: store.getMemorySettings()?.autoCaptureEnabled !== false, knownSecrets: settings.memorySecrets() }); }
+        catch { console.warn('[session-memory] 本轮内容未通过记忆检查，已跳过自动摘录'); }
+      }
     }
   }
   if (type === 'status' && ['completed', 'failed', 'interrupted'].includes(text) && wecomNotifications) {
@@ -406,7 +409,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   git = new GitConnector(path.join(dataRoot, 'workspaces'));
   sessionGit = new SessionGitService(git, path.join(dataRoot, 'session-git'));
   await migrateLegacySessionWorkspaces();
-  settings = new SettingsService(store, dataRoot, assertIdle, app.getVersion());
+  settings = new SettingsService(store, dataRoot, assertIdle, app.getVersion(), () => autoLearningService?.getStatusSummary());
   autoLearningService = new AutoLearningService({
     store,
     dataRoot,
@@ -571,6 +574,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     removeEmptyConversationWorkspace,
     emitToRenderer: (channel, payload) => { if (window && !window.isDestroyed()) window.webContents.send(channel, payload); },
     onMemorySettingsChanged: () => { autoLearningService?.reschedule(false); },
+    runAutoLearningScan: async () => (autoLearningService ? autoLearningService.runPeriodicScan({ force: true }) : { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'unavailable' }),
     registerDeliverySchedules: h => {
       deliverySchedules = new DeliverySchedules({
         store, handle: h, providers: () => settings.profiles(),

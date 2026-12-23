@@ -134,7 +134,15 @@ function GeneralSettings({ snapshot, api, act, pending }: Operations & { snapsho
             </select>
           </label>
         </div>
-        <p className="field-hint">混合模式默认开启：会话完成时自动评估并沉淀，同时按固定周期（默认 4 小时）在后台静默补扫已完成会话，默认全局生效且自动拦截凭据与敏感信息。</p>
+        <p className="field-hint">混合模式：会话完成时自动提取长期记忆，仅对具备可复用流程/SOP 价值的会话沉淀技能（自动跳过一次性查询、Jira 单据、读文件与定时任务），并拦截凭据与敏感信息。</p>
+        {snapshot.autoLearningStatus && <p className="field-hint">运行状态：{snapshot.autoLearningStatus.periodicTimerActive ? '后台定时扫描运行中' : '后台定时扫描未启用'} · 已扫描 {snapshot.autoLearningStatus.scannedSessionsCount} 个会话 · 生效记忆 {snapshot.autoLearningStatus.activeMemoriesCount} 条 · 自动沉淀技能 {snapshot.autoLearningStatus.learnedSkillsCount} 个{snapshot.autoLearningStatus.lastScanAt ? ` · 上次补扫 ${new Date(snapshot.autoLearningStatus.lastScanAt).toLocaleString('zh-CN')}` : ' · 尚未执行定期补扫'}</p>}
+        {api.runAutoLearningScan && <div className="settings-actions">
+          <button type="button" className="secondary-button" disabled={pending} onClick={() => void act(async () => {
+            const res = await api.runAutoLearningScan!();
+            if (res.skippedReason) throw new Error(`扫描已跳过（${res.skippedReason}）`);
+            return res;
+          }, '自动记忆与技能扫描已完成。')}>立即扫描已完成会话</button>
+        </div>}
       </div>
     </section>
     <ProfileSettings preferences={snapshot.preferences} pending={pending} act={act} api={api} />

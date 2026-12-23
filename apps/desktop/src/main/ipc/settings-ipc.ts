@@ -69,6 +69,10 @@ export function registerSettingsIpc(ctx: MainIpcContext): void {
     ctx.onMemorySettingsChanged?.();
     return saved;
   });
+  handle('settings:auto-learning-scan', async () => {
+    if (!ctx.runAutoLearningScan) return { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'unavailable' };
+    return ctx.runAutoLearningScan();
+  });
   handle('settings:document-import', async (value: unknown) => {
     assertIdle();
     const input = documentImportSchema.parse(value);

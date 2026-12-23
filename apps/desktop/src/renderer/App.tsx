@@ -58,7 +58,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const [browserStates, setBrowserStates] = useState<Record<string, BrowserPanelState>>({});
   const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
   const [showReturnLatest, setShowReturnLatest] = useState(false);
-  const [inspector, setInspector] = useState<InspectorTab>(mode === 'delivery' ? 'context' : 'jira');
+  const [inspector, setInspector] = useState<InspectorTab>(mode === 'delivery' ? 'performance' : 'jira');
   const [activityTab, setActivityTab] = useState<'output' | 'tools'>('output');
   const [deliveryProjectDialogOpen, setDeliveryProjectDialogOpen] = useState(false);
   const [deliveryProjectName, setDeliveryProjectName] = useState('');
@@ -164,7 +164,9 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
 
   const agentTasks = useSessionAgentTasks(api, mode === 'development' ? sessionId : '', text => setError(message(text)));
   const hasAgentTasks = mode === 'development' && !!session;
-  const currentInspector: InspectorTab = inspector === 'agents' && !hasAgentTasks ? 'jira' : inspector;
+  const currentInspector: InspectorTab = mode === 'delivery'
+    ? (inspector === 'performance' || inspector === 'context' || inspector === 'knowledge' ? inspector : 'performance')
+    : (inspector === 'agents' && !hasAgentTasks ? 'jira' : inspector);
   const browserState = browserStates[sessionId];
   const browserOpen = !!session && !!browserState?.visible;
   const contextMessage = messageContextMenu?.sessionId === sessionId ? rows.find(row => row.id === messageContextMenu?.messageId) : undefined;

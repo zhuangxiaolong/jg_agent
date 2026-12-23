@@ -193,7 +193,7 @@ export function useBootstrap(options: {
       setSchedulesOpen(false);
       setDiagnosticsOpen(false);
       setUsageOpen(false);
-      setInspector(next === 'delivery' ? 'context' : 'jira');
+      setInspector(next === 'delivery' ? 'performance' : 'jira');
       onModeChange(next);
       if (transitionMs) await new Promise(resolve => window.requestAnimationFrame(() => resolve(undefined)));
       if (sequence === modeSwitchSequence.current) {
