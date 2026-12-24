@@ -322,14 +322,21 @@ export function useSessionStream(options: {
     onSessionResetRef.current();
     setWorkingExpanded(false);
     if (!sessionId || !api) return;
+    // 模式切换瞬间 sessionId 可能仍指向上一模式的会话，未出现在当前模式列表前不拉取事件。
+    if (!session || session.id !== sessionId) return;
     let alive = true;
     setError('');
     api.getEvents(sessionId).then(next => {
       if (alive) setEvents(current => ({ ...current, [sessionId]: mergeRendererEvents(next, current[sessionId] || [], sessionRuntimeKind) }));
-    }).catch(reason => alive && setError(message(reason)));
+    }).catch(reason => {
+      if (!alive) return;
+      const text = message(reason);
+      if (/会话不存在/.test(text)) return;
+      setError(text);
+    });
     void refreshDiffRef.current(sessionId);
     return () => { alive = false; };
-  }, [sessionId, mode]);
+  }, [sessionId, session?.id, mode]);
 
   const status = sessionId ? statuses[sessionId] || session?.status || 'idle' : 'idle';
   // status 是持久化展示状态，异常退出后可能仍为 running；输入锁定只看当前进程实际活动任务。

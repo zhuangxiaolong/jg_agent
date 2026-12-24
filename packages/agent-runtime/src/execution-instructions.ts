@@ -1,6 +1,6 @@
 import { INTERACTIVE_GUIDANCE_INSTRUCTIONS } from './interactive-guidance';
 
-export const RUNTIME_EXECUTION_RULES_VERSION = 10;
+export const RUNTIME_EXECUTION_RULES_VERSION = 11;
 
 /** 原生 Runtime 共用执行指引；保留用户任务、模型、推理强度和工具权限。 */
 export function buildRuntimeExecutionInstructions(instructions?: string, platform = process.platform): string {
@@ -9,5 +9,7 @@ export function buildRuntimeExecutionInstructions(instructions?: string, platfor
   const windows = platform === 'win32' ? '\n【Windows Shell 兼容】先确认当前工具的实际 Shell，Bash 工具保持 Bash 语法，不要直接发送 PowerShell 代码。以下规则仅适用于执行 PowerShell 命令时：兼容 Windows PowerShell 5.1，联网命令先设置 $ErrorActionPreference = "Stop"；JSON 接口优先用 Invoke-RestMethod -TimeoutSec 10 -ErrorAction Stop，再选择所需字段并用 ConvertTo-Json -Compress -Depth 8 输出，避免 Format-Table/Out-String 截断数据。使用 Invoke-WebRequest 时必须加 -UseBasicParsing，避免非交互环境的安全确认；Invoke-WebRequest 和 ConvertFrom-Json 均没有 -Encoding 参数。双引号中的对象属性必须用 $($obj.property)，不能用 ${obj.property}；也可直接输出 JSON，交由回答阶段整理。需要输出中文时先设置 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)，不要为同一份数据反复调试编码。\n【天气命令备用方案】专用联网能力不可用且使用 PowerShell 时，可尝试本机已验证可访问的 wttr.in JSON 接口。将 URL 城市替换为用户明确指定的城市（必要时做 URL 编码）；实况查询示例：$ErrorActionPreference = "Stop"; $w = Invoke-RestMethod -Uri "https://wttr.in/Nanjing?format=j1" -TimeoutSec 10 -ErrorAction Stop; $w | Select-Object nearest_area,current_condition | ConvertTo-Json -Compress -Depth 8。需要全天预报时同时取 weather 字段。示例中的城市和返回值不代表用户当前地点或实时天气，必须实际查询；失败时如实说明或换一个来源。' : '';
   const localFiles = '【本机资料读取】在普通会话中，用户要求读取明确给出的本机绝对路径时，先调用当前 Runtime 的原生文件或 Shell 工具实际检查路径，包括工作区外的路径。读取目录及子目录时，按用户指定范围枚举，再分批读取实际文件内容。基于工具实际返回的结果说明无法读取的具体文件及原因，禁止未经尝试就要求用户打包或上传，也不要把文件清单当成已读取内容。';
   const windowsLocalFiles = platform === 'win32' ? ' 使用 PowerShell 时，通过 Get-Item、Get-ChildItem 或 Get-Content 的 -LiteralPath 参数处理带空格、中文或特殊字符的路径。' : '';
-  return [instructions, coding, localFiles + windowsLocalFiles, query + windows, INTERACTIVE_GUIDANCE_INSTRUCTIONS].filter(Boolean).join('\n');
+  const fdeEvidence = '【四级交付证据门槛】所有现场交付与代码修改任务收尾时，必须按以下四级独立标注证据状态（严禁把未验证层级写成“已通过”）：① 静态/编译通过（构建/类型检查/单测结果）；② 接口实测通过（若缺少 Token、登录态或接口地址，必须明确提示用户提供 Token/凭据并标为“待补Token/待实测”，严禁编造样例）；③ 数据库落账核对（实际查询核对目标库表写入/状态字段，未连接或无只读权限时标为“待核对”）；④ 客户现场业务闭环（产线/业务操作确认与改后截图或验收记录，未在现场验证前标为“待现场确认”）。每次完成涉及接口或页面的改动，自动生成精简 Markdown 对接/变更说明（含人话变更摘要、影响范围、四级证据状态与一键回滚提示）。';
+  const mesGenerationRules = '【MES5/MES6 分代规范强制】修改后端前必须先按仓库指纹识别系统代际（MES6: IMES.sln / net10.0 / Furion / SqlSugar / SqlConnection+DbType；MES5: JZ.IMS.sln / netcoreapp3.1 / C# 8 / Dapper / Autofac / DbOpion+ErpDbOpion），严禁混用模式（禁止在 MES5 使用 Furion/record/init 或非 Oracle 方言 SQL；禁止在 MES6 手写 Dapper 事务或写死单数据库方言 SQL）。同时涉及前后端仓库时，必须核对接口路径与 DTO/字段名两端一致。';
+  return [instructions, coding, fdeEvidence, mesGenerationRules, localFiles + windowsLocalFiles, query + windows, INTERACTIVE_GUIDANCE_INSTRUCTIONS].filter(Boolean).join('\n');
 }

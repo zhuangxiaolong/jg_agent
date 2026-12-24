@@ -471,6 +471,16 @@ export interface DesktopApi {
   removeWorkspaceRepository(id: string, repositoryId: string): Promise<DesktopWorkspace>;
   deleteWorkspace(id: string): Promise<void>;
   refreshWorkspaceRepository(id: string, repositoryId: string): Promise<DesktopWorkspace>;
+  workspaceGitState?(workspaceId: string, repositoryId: string): Promise<GitState>;
+  workspaceGitDiff?(workspaceId: string, repositoryId: string): Promise<FileDiff[]>;
+  workspaceGitFiles?(workspaceId: string, repositoryId: string): Promise<string[]>;
+  workspaceGitFileRead?(workspaceId: string, repositoryId: string, file: string): Promise<ProjectFilePreview>;
+  workspaceGitStage?(workspaceId: string, repositoryId: string, file: string): Promise<void>;
+  workspaceGitUnstage?(workspaceId: string, repositoryId: string, file: string): Promise<void>;
+  workspaceGitDiscard?(workspaceId: string, repositoryId: string, file: string): Promise<void>;
+  workspaceGitCommit?(workspaceId: string, repositoryId: string, message: string): Promise<string>;
+  workspaceGitPull?(workspaceId: string, repositoryId: string, remote?: string): Promise<void>;
+  workspaceGitPush?(workspaceId: string, repositoryId: string, remote?: string): Promise<void>;
   selectProject(): Promise<Project | null>;
   renameProject(id: string, name: string): Promise<Project>;
   setProjectCollapsed(id: string, collapsed: boolean): Promise<Project>;

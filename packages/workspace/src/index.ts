@@ -253,3 +253,5 @@ export function workspacePromptContext(context: WorkspaceContext): string {
 
 export { WorkspaceService, workspaceRuntimeCapability } from './service';
 export type { AddWorkspaceRepositoryInput, CreateWorkspaceInput, WorkspaceMetadataStore, WorkspaceServiceOptions, WorkspaceRuntimeCapability } from './service';
+export { classifyFdeFileRisk, evaluateFdeGuardrail, buildFdeEvidenceChecklist, buildFdeChangeBriefMarkdown, buildBizMapTemplate } from './fde-guardrails';
+export type { FdeRiskLevel, FdeFileRisk, FdeEvidenceItem, FdeGuardrailSummary, BizMapEntry } from './fde-guardrails';

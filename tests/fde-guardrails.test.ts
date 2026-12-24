@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildBizMapTemplate,
+  buildFdeChangeBriefMarkdown,
+  buildFdeEvidenceChecklist,
+  classifyFdeFileRisk,
+  evaluateFdeGuardrail,
+} from '../packages/workspace/src/fde-guardrails';
+import { buildRuntimeExecutionInstructions, RUNTIME_EXECUTION_RULES_VERSION } from '../packages/agent-runtime/src/execution-instructions';
+
+test('FDE 红黄绿灯风险分级正确识别安全、业务与核心高风险文件', () => {
+  assert.equal(classifyFdeFileRisk('docs/biz-map.md').level, 'green');
+  assert.equal(classifyFdeFileRisk('src/views/WorkOrderReport.vue').level, 'green');
+  assert.equal(classifyFdeFileRisk('src/styles/theme.css').level, 'green');
+  assert.equal(classifyFdeFileRisk('JZ.IMS.Services/CustomLabelService.cs').level, 'yellow');
+  assert.equal(classifyFdeFileRisk('ProductionManagement/ProductOperationService.cs').level, 'red');
+  assert.equal(classifyFdeFileRisk('db/migrations/20261224_add_col.sql').level, 'red');
+  assert.equal(classifyFdeFileRisk('IMES.Web.Entry/appsettings.Production.json').level, 'red');
+  assert.equal(classifyFdeFileRisk('Auth/JwtTokenService.cs').level, 'red');
+});
+
+test('FDE 护栏汇总与人话变更说明书包含四级证据门槛', () => {
+  const guardrail = evaluateFdeGuardrail(['src/views/Report.vue', 'ProductionManagement/ProductOperation.cs']);
+  assert.equal(guardrail.overallLevel, 'red');
+  assert.equal(guardrail.blockedForFde, true);
+  assert.equal(guardrail.requiresDevReview, true);
+
+  const evidence = buildFdeEvidenceChecklist({ compileStatus: 'passed', compileDetail: 'npm run build 通过' });
+  assert.equal(evidence.length, 4);
+  assert.equal(evidence[1].status, 'pending_token');
+
+  const md = buildFdeChangeBriefMarkdown({
+    title: '过站报工校验优化',
+    repoLabel: '[后端 API] mes-api',
+    branch: 'fde/demo-001',
+    guardrail,
+    evidence,
+  });
+  assert.match(md, /🔴 红灯/);
+  assert.match(md, /① 静态\/编译通过/);
+  assert.match(md, /② 接口实测通过/);
+  assert.match(md, /③ 数据库落账核对/);
+  assert.match(md, /④ 客户现场业务闭环/);
+  assert.match(md, /待补Token/);
+
+  const bizMap = buildBizMapTemplate('金尚 MES6', [{ alias: 'mes-api', role: 'backend', rootPath: 'D:/code/mes-api' }]);
+  assert.match(bizMap, /金尚 MES6/);
+  assert.match(bizMap, /mes-api/);
+});
+
+test('运行时执行指令注入四级交付证据门槛与 MES5/MES6 分代规范', () => {
+  assert.ok(RUNTIME_EXECUTION_RULES_VERSION >= 11);
+  const text = buildRuntimeExecutionInstructions();
+  assert.match(text, /四级交付证据门槛/);
+  assert.match(text, /静态\/编译通过/);
+  assert.match(text, /接口实测通过/);
+  assert.match(text, /数据库落账核对/);
+  assert.match(text, /客户现场业务闭环/);
+  assert.match(text, /MES5\/MES6 分代规范强制/);
+});

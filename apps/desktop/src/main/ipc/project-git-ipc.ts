@@ -141,6 +141,73 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     return workspaceService.delete(idSchema.parse(idValue));
   });
   handle('workspace:refresh-repository', (idValue: unknown, repositoryIdValue: unknown) => workspaceService.refreshRepository(idSchema.parse(idValue), idSchema.parse(repositoryIdValue)));
+  const workspaceRepo = (workspaceIdValue: unknown, repositoryIdValue: unknown) => {
+    const workspace = workspaceService.getById(idSchema.parse(workspaceIdValue));
+    const repository = workspace.repositories.find(item => item.id === idSchema.parse(repositoryIdValue));
+    if (!repository) throw new Error('仓库不属于此工作区');
+    return { workspace, repository };
+  };
+  handle('workspace:git-state', async (workspaceIdValue: unknown, repositoryIdValue: unknown) => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    return git.state(repository.rootPath, true);
+  });
+  handle('workspace:git-diff', async (workspaceIdValue: unknown, repositoryIdValue: unknown) => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    return git.diff(repository.rootPath, true);
+  });
+  handle('workspace:git-files', async (workspaceIdValue: unknown, repositoryIdValue: unknown) => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    return git.files(repository.rootPath, true);
+  });
+  handle('workspace:git-file-read', async (workspaceIdValue: unknown, repositoryIdValue: unknown, fileValue: unknown) => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    return git.readFile(repository.rootPath, gitFileSchema.parse(fileValue), true);
+  });
+  handle('workspace:git-stage', (workspaceIdValue: unknown, repositoryIdValue: unknown, fileValue: unknown) => gitOperation(async () => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    if (repository.access !== 'write') throw new Error('该仓库为只读模式，请在工作区设置中开启写入权限');
+    await git.stage(repository.rootPath, gitFileSchema.parse(fileValue), true);
+  }));
+  handle('workspace:git-unstage', (workspaceIdValue: unknown, repositoryIdValue: unknown, fileValue: unknown) => gitOperation(async () => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    if (repository.access !== 'write') throw new Error('该仓库为只读模式，请在工作区设置中开启写入权限');
+    await git.unstage(repository.rootPath, gitFileSchema.parse(fileValue), true);
+  }));
+  handle('workspace:git-discard', (workspaceIdValue: unknown, repositoryIdValue: unknown, fileValue: unknown) => gitOperation(async () => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    if (repository.access !== 'write') throw new Error('该仓库为只读模式，请在工作区设置中开启写入权限');
+    const file = gitFileSchema.parse(fileValue);
+    const confirmation = await dialog.showMessageBox(getWindow(), { type: 'warning', title: '撤销文件变更', message: `确认撤销仓库“${repository.alias}”中“${file}”的未提交修改？`, detail: '已修改文件将恢复到当前分支 HEAD；未跟踪文件将被删除。', buttons: ['取消', '确认撤销'], defaultId: 0, cancelId: 0 });
+    if (confirmation.response !== 1) throw new Error('已取消撤销');
+    await git.discard(repository.rootPath, file, true);
+  }));
+  handle('workspace:git-commit', (workspaceIdValue: unknown, repositoryIdValue: unknown, messageValue: unknown) => gitOperation(async () => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    if (repository.access !== 'write') throw new Error('该仓库为只读模式，请在工作区设置中开启写入权限');
+    const commitMsg = z.string().trim().min(1).max(2000).parse(messageValue);
+    settings.assertCleanText(commitMsg);
+    const diffs = await git.diff(repository.rootPath, true);
+    if (!diffs.length) throw new Error('当前仓库没有需要提交的代码变更');
+    return git.commit(repository.rootPath, { message: commitMsg, files: diffs.map(d => d.path) });
+  }));
+  handle('workspace:git-pull', (workspaceIdValue: unknown, repositoryIdValue: unknown, remoteValue: unknown) => gitOperation(async () => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    const remote = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/).parse(remoteValue || 'origin');
+    const state = await git.state(repository.rootPath, true);
+    if (state.dirty) throw new Error('请先提交或整理当前仓库变更，再拉取代码');
+    await git.pull(repository.rootPath, remote, true);
+  }));
+  handle('workspace:git-push', (workspaceIdValue: unknown, repositoryIdValue: unknown, remoteValue: unknown) => gitOperation(async () => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    if (repository.access !== 'write') throw new Error('该仓库为只读模式，请在工作区设置中开启写入权限');
+    const remote = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/).parse(remoteValue || 'origin');
+    const state = await git.state(repository.rootPath, true);
+    if (/^(?:main|master|prod|production)$/i.test(state.branch)) {
+      throw new Error(`FDE 分支保护：禁止直接推送主分支 ${state.branch}，请切到功能/交付分支后推送评审`);
+    }
+    if (state.dirty) throw new Error('请先提交当前仓库变更，再推送');
+    await git.push(repository.rootPath, remote, true);
+  }));
 
   handle('project:select', async () => {
     const selected = await dialog.showOpenDialog(getWindow(), { title: '选择本地 Git 项目根目录', properties: ['openDirectory'] });
