@@ -49,6 +49,21 @@ export function WorkspaceSidebarSection({
   const [repoAccess, setRepoAccess] = useState<WorkspaceAccess>('write');
   const [repoAlias, setRepoAlias] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [renamingId, setRenamingId] = useState('');
+  const [renameValue, setRenameValue] = useState('');
+  const [contextMenu, setContextMenu] = useState<{ workspace: DesktopWorkspace; x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
 
   const load = useCallback(async () => {
     try {
@@ -135,6 +150,28 @@ export function WorkspaceSidebarSection({
     }
   }
 
+  async function handleRenameSubmit(event: FormEvent, ws: DesktopWorkspace) {
+    event.preventDefault();
+    const nextName = renameValue.trim();
+    if (!nextName) return;
+    setSubmitting(true);
+    try {
+      const updated = await api.updateWorkspace(ws.id, {
+        name: nextName,
+        ...(ws.description ? { description: ws.description } : {}),
+        ...(ws.system ? { system: ws.system } : {}),
+        ...(ws.instructions ? { instructions: ws.instructions } : {}),
+      });
+      setWorkspaces(current => current.map(item => item.id === updated.id ? updated : item));
+      setRenamingId('');
+      onNotice(`工作区已重命名为“${updated.name}”。`);
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return <section className="workspace-sidebar-section" aria-label="多仓库工作区">
     <div className="sidebar-section projects-heading">
       <span>工作区（多仓）</span>
@@ -143,34 +180,47 @@ export function WorkspaceSidebarSection({
     {!workspaces.length && <div className="sidebar-empty">可建工作区把后端 API 与前端仓库分开显示，便于联调修改。</div>}
     {workspaces.map(ws => {
       const isOpen = expanded[ws.id] !== false;
+      const isRenaming = renamingId === ws.id;
       return <div className="project-group" key={ws.id}>
-        <div className="project-row" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <button type="button" className="project-item" style={{ flex: 1, minWidth: 0 }} aria-expanded={isOpen} onClick={() => setExpanded(current => ({ ...current, [ws.id]: !isOpen }))} title={`${ws.name}（${ws.repositories.length} 个仓库）`}>
-            <Icon name="layers" />
-            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ws.name}</span>
-            <small style={{ opacity: 0.7, fontSize: 10 }}>{ws.repositories.length}</small>
-            <span className={`project-chevron ${isOpen ? 'expanded' : ''}`}><Icon name="chevron" /></span>
-          </button>
-          <button type="button" className="icon-button" title="添加 Git 仓库到工作区" aria-label={`向 ${ws.name} 添加仓库`} onClick={() => { setRepoRole(ws.repositories.some(r => r.role === 'backend') ? 'frontend' : 'backend'); setRepoAlias(''); setAddRepoFor(ws); }}><Icon name="plus" /></button>
-          <button type="button" className="icon-button" title="删除工作区" aria-label={`删除工作区 ${ws.name}`} onClick={() => void handleDeleteWorkspace(ws)}><Icon name="close" /></button>
+        <div className="project-row" onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setContextMenu({ workspace: ws, x: event.clientX, y: event.clientY }); }}>
+          {isRenaming ? (
+            <form className="project-rename-form" onSubmit={e => void handleRenameSubmit(e, ws)}>
+              <input aria-label="工作区名称" value={renameValue} onChange={e => setRenameValue(e.target.value)} autoFocus required maxLength={100} disabled={submitting} onKeyDown={e => { if (e.key === 'Escape' && !submitting) setRenamingId(''); }} />
+              <div>
+                <span>仅修改显示名称，仓库目录保持原样。</span>
+                <button className="icon-button" type="submit" disabled={submitting || !renameValue.trim()} aria-label="保存工作区名称"><Icon name="check" /></button>
+                <button className="icon-button" type="button" disabled={submitting} onClick={() => setRenamingId('')} aria-label="取消重命名"><Icon name="close" /></button>
+              </div>
+            </form>
+          ) : (
+            <button type="button" className="project-item" aria-expanded={isOpen} onClick={() => setExpanded(current => ({ ...current, [ws.id]: !isOpen }))} title={`${ws.name}（${ws.repositories.length} 个仓库）· 右键可重命名/管理`}>
+              <Icon name="folder" />
+              <span>{ws.name}</span>
+              <span className={`project-chevron ${isOpen ? 'expanded' : ''}`}><Icon name="chevron" /></span>
+            </button>
+          )}
         </div>
-        {isOpen && <div style={{ paddingLeft: 14, display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 4 }}>
-          {ws.repositories.length === 0 && <div style={{ fontSize: 11, opacity: 0.65, padding: '2px 6px' }}>点击 + 添加后端/前端仓库</div>}
+        {isOpen && <div style={{ paddingLeft: 14 }}>
+          {ws.repositories.length === 0 && <div className="sidebar-empty" style={{ padding: '4px 8px' }}>右键工作区可添加仓库</div>}
           {ws.repositories.map(repo => (
-            <div key={repo.id} style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '3px 6px', borderRadius: 6, fontSize: 12, background: 'rgba(255,255,255,0.03)' }}>
-              <span style={{ fontSize: 10, padding: '1px 5px', borderRadius: 4, color: '#fff', background: ROLE_COLORS[repo.role], flexShrink: 0 }}>{ROLE_LABELS[repo.role]}</span>
-              <button type="button" style={{ flex: 1, minWidth: 0, textAlign: 'left', background: 'none', border: 'none', color: 'inherit', padding: 0, cursor: 'pointer', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`${repo.alias} · ${repo.rootPath}\n分支：${repo.currentBranch || '未知'} · ${repo.access === 'write' ? '可写' : '只读'}`} onClick={() => onOpenWorkspaceGit?.(ws, repo)}>
-                {repo.alias}{repo.primary ? ' ★' : ''}
-                {repo.currentBranch ? <small style={{ opacity: 0.65, marginLeft: 4 }}>({repo.currentBranch})</small> : null}
+            <div className="project-row" key={repo.id}>
+              <button type="button" className="project-item" title={`${repo.alias} · ${repo.rootPath}\n分支：${repo.currentBranch || '未知'} · ${repo.access === 'write' ? '可写' : '只读'}`} onClick={() => onOpenWorkspaceGit?.(ws, repo)}>
+                <Icon name="branch" />
+                <span>{repo.alias}</span>
               </button>
-              <span title={repo.status === 'dirty' ? '有未提交变更' : repo.status === 'conflicted' ? '存在冲突' : '工作区干净'} style={{ width: 6, height: 6, borderRadius: '50%', flexShrink: 0, background: repo.status === 'dirty' ? '#f59e0b' : repo.status === 'conflicted' ? '#ef4444' : repo.status === 'unavailable' ? '#6b7280' : '#22c55e' }} />
-              <button type="button" className="icon-button" style={{ width: 18, height: 18 }} title="刷新仓库分支与状态" onClick={() => void handleRefreshRepo(ws, repo)}><Icon name="refresh" /></button>
-              <button type="button" className="icon-button" style={{ width: 18, height: 18 }} title="移除仓库" onClick={() => void handleRemoveRepo(ws, repo)}><Icon name="close" /></button>
             </div>
           ))}
         </div>}
       </div>;
     })}
+
+    {contextMenu && (
+      <div className="file-context-menu" role="menu" aria-label={`工作区操作：${contextMenu.workspace.name}`} style={{ left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 200)), top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 180)) }} onPointerDown={e => e.stopPropagation()} onContextMenu={e => e.preventDefault()}>
+        <button type="button" role="menuitem" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); setRenameValue(ws.name); setRenamingId(ws.id); }}><Icon name="edit" />重命名</button>
+        <button type="button" role="menuitem" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); setRepoRole(ws.repositories.some(r => r.role === 'backend') ? 'frontend' : 'backend'); setRepoAlias(''); setAddRepoFor(ws); }}><Icon name="plus" />添加仓库</button>
+        <button type="button" role="menuitem" className="danger-menu-item" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); void handleDeleteWorkspace(ws); }}><Icon name="close" />删除工作区</button>
+      </div>
+    )}
 
     {createOpen && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !submitting) setCreateOpen(false); }}>
       <form className="settings-modal delivery-project-modal" onSubmit={e => void handleCreate(e)}>
@@ -310,6 +360,17 @@ export function WorkspaceFdePanel({
     }
   }
 
+  async function handleDiscardAll() {
+    if (!activeRepo || !api.workspaceGitDiscardAll || !diffs.length) return;
+    try {
+      const count = await api.workspaceGitDiscardAll(workspace.id, activeRepo.id);
+      if (count > 0) onNotice(`已一键撤销仓库 ${activeRepo.alias} 的 ${count} 个变更文件。`);
+      await loadRepo();
+    } catch (reason) {
+      onError(message(reason));
+    }
+  }
+
   return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
     <div className="settings-modal" style={{ width: 'min(820px, 92vw)', maxHeight: '86vh', overflow: 'auto', padding: 18 }}>
       <div className="modal-heading">
@@ -350,7 +411,14 @@ export function WorkspaceFdePanel({
       </div>
 
       <div style={{ marginBottom: 12 }}>
-        <strong style={{ fontSize: 13 }}>当前仓库变更（{diffs.length} 个文件）</strong>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <strong style={{ fontSize: 13 }}>当前仓库变更（{diffs.length} 个文件）</strong>
+          {activeRepo?.access === 'write' && diffs.length > 0 && api.workspaceGitDiscardAll && (
+            <button type="button" className="secondary-button" style={{ fontSize: 11, padding: '2px 8px', color: '#f87171', borderColor: 'rgba(248,113,113,0.4)' }} onClick={() => void handleDiscardAll()} disabled={loading}>
+              一键撤销全部
+            </button>
+          )}
+        </div>
         <div style={{ marginTop: 6, maxHeight: 220, overflow: 'auto', border: '1px solid rgba(148,163,184,0.2)', borderRadius: 6 }}>
           {diffs.length === 0 ? <div style={{ padding: 12, fontSize: 12, opacity: 0.7 }}>当前仓库无未提交变更。</div> : guardrail.files.map(file => (
             <div key={file.path} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderBottom: '1px solid rgba(148,163,184,0.12)', fontSize: 12 }}>

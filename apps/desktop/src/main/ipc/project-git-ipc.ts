@@ -181,6 +181,18 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     if (confirmation.response !== 1) throw new Error('已取消撤销');
     await git.discard(repository.rootPath, file, true);
   }));
+  handle('workspace:git-discard-all', (workspaceIdValue: unknown, repositoryIdValue: unknown) => gitOperation(async () => {
+    const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
+    if (repository.access !== 'write') throw new Error('该仓库为只读模式，请在工作区设置中开启写入权限');
+    const diffs = await git.diff(repository.rootPath, true);
+    if (!diffs.length) return 0;
+    const confirmation = await dialog.showMessageBox(getWindow(), { type: 'warning', title: '一键撤销全部变更', message: `确认撤销仓库“${repository.alias}”中的全部 ${diffs.length} 个未提交修改？`, detail: '所有已修改文件将恢复到当前分支 HEAD，所有未跟踪文件将被删除。此操作不可在精工Agent中恢复。', buttons: ['取消', '确认全部撤销'], defaultId: 0, cancelId: 0 });
+    if (confirmation.response !== 1) throw new Error('已取消全部撤销');
+    for (const diff of diffs) {
+      await git.discard(repository.rootPath, diff.path, true);
+    }
+    return diffs.length;
+  }));
   handle('workspace:git-commit', (workspaceIdValue: unknown, repositoryIdValue: unknown, messageValue: unknown) => gitOperation(async () => {
     const { repository } = workspaceRepo(workspaceIdValue, repositoryIdValue);
     if (repository.access !== 'write') throw new Error('该仓库为只读模式，请在工作区设置中开启写入权限');

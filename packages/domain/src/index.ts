@@ -478,6 +478,7 @@ export interface DesktopApi {
   workspaceGitStage?(workspaceId: string, repositoryId: string, file: string): Promise<void>;
   workspaceGitUnstage?(workspaceId: string, repositoryId: string, file: string): Promise<void>;
   workspaceGitDiscard?(workspaceId: string, repositoryId: string, file: string): Promise<void>;
+  workspaceGitDiscardAll?(workspaceId: string, repositoryId: string): Promise<number>;
   workspaceGitCommit?(workspaceId: string, repositoryId: string, message: string): Promise<string>;
   workspaceGitPull?(workspaceId: string, repositoryId: string, remote?: string): Promise<void>;
   workspaceGitPush?(workspaceId: string, repositoryId: string, remote?: string): Promise<void>;
@@ -531,7 +532,7 @@ export interface DesktopApi {
   getProjectFiles(target: string | { projectId: string }): Promise<GitFileEntry[]>;
   readProjectFile(target: string | { projectId: string }, file: string): Promise<ProjectFilePreview>;
   configureSession(sessionId: string, input: { providerId?: string; model?: string; system?: ProductSystem; reasoningEffort?: ReasoningEffort; runtimeKind?: RuntimeKind; delegationMode?: AgentDelegationMode; modelRouteTaskType?: ModelRouteTaskType }): Promise<Session>;
-  bindSessionProject(sessionId: string, projectId: string, baseBranch?: string): Promise<Session>;
+  bindSessionProject(sessionId: string, projectId: string, baseBranch?: string, workspaceId?: string): Promise<Session>;
   getSettings(mode?: WorkMode): Promise<SettingsSnapshot>;
   listSystemFonts(): Promise<import('./conversation-typography').SystemFont[]>;
   checkRuntime(kind: RuntimeKind): Promise<RuntimeHealth>;

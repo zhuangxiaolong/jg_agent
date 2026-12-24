@@ -31,7 +31,7 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     readConversationAttachmentPreview, copyConversationAttachment,
     addConversationAttachments, addConversationAttachmentPaths,
     clearPendingConversationAttachments, removeConversationAttachments,
-    removeEmptyConversationWorkspace, emitToRenderer, images,
+    removeEmptyConversationWorkspace, emitToRenderer, images, workspaceService,
   } = ctx;
 
   handle('session:create', value => createSession(value));
@@ -313,12 +313,17 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
   handle('session:bind-project', async (value: unknown, input: unknown) => {
     const session = sessionById(value);
     assertSessionIdle(session.id);
-    const parsed = z.object({ projectId: z.union([projectIdSchema, z.literal('')]), baseBranch: z.string().trim().min(1).max(255).optional() }).strict().parse(input);
+    const parsed = z.object({ projectId: z.union([projectIdSchema, z.literal('')]), workspaceId: idSchema.optional(), baseBranch: z.string().trim().min(1).max(255).optional() }).strict().parse(input);
+    const requestedWorkspaceId = parsed.workspaceId;
+    const requestedWorkspace = requestedWorkspaceId ? workspaceService.getById(requestedWorkspaceId) : undefined;
+    const primaryRepo = requestedWorkspace?.repositories.find(item => item.primary) ?? requestedWorkspace?.repositories[0];
+    if (requestedWorkspace && !primaryRepo) throw new Error('所选工作区还没有添加 Git 仓库，请先添加仓库');
     const projectId = parsed.projectId || undefined;
-    if (projectId === session.projectId) return session;
+    if (!requestedWorkspace && projectId === session.projectId && !session.workspaceId) return session;
+    if (requestedWorkspace && requestedWorkspace.id === session.workspaceId) return session;
     if (store.listAgentTasks(session.id).length) throw new Error('当前会话已有子 Agent 任务，项目绑定需要保持不变；请新建会话后选择其他项目');
-    const project = projectId ? store.listProjects().find(item => item.id === projectId) : undefined;
-    if (projectId && !project) throw new Error('项目未授权，请重新选择');
+    const project = !requestedWorkspace && projectId ? store.listProjects().find(item => item.id === projectId) : undefined;
+    if (!requestedWorkspace && projectId && !project) throw new Error('项目未授权，请重新选择');
     await assertCleanSessionWorktree(session, git);
     creating.add(session.id);
     let newConversationWorkspace: string | undefined;
@@ -328,7 +333,11 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
       let workspacePath: string;
       let branch: string | undefined;
       let baseBranch: string | undefined;
-      if (project) {
+      if (requestedWorkspace && primaryRepo) {
+        workspacePath = primaryRepo.rootPath;
+        branch = primaryRepo.currentBranch;
+        baseBranch = primaryRepo.defaultBranch ?? primaryRepo.currentBranch;
+      } else if (project) {
         const allocated = await allocateProjectSessionWorkspace({ git, store, project, sessionId: session.id, baseBranch: parsed.baseBranch });
         workspacePath = allocated.workspacePath;
         branch = allocated.branch;
@@ -346,9 +355,12 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
         const stat = await lstat(workspacePath);
         if (!stat.isDirectory() || stat.isSymbolicLink() || !sameWorkspacePath(await realpath(workspacePath), workspacePath)) throw new Error('独立会话目录身份已变化，已保留现有目录并取消切换');
       }
-      const detected = project ? await detectProductSystem(project.path) : undefined;
+      const detected = await detectProductSystem(workspacePath).catch(() => undefined);
       const updated: Session = {
-        ...session, workspaceId: undefined, projectId, workspacePath, branch, baseBranch,
+        ...session,
+        workspaceId: requestedWorkspace?.id,
+        projectId: requestedWorkspace ? undefined : projectId,
+        workspacePath, branch, baseBranch,
         ...(detected ? { system: detected.system } : {}),
         requirementAdmission: requiresRequirementAdmission(session.jiraIssue) && session.requirementAdmission ? markAdmissionUnavailable(session.requirementAdmission, 'stale') : undefined,
         runtimeThreadId: undefined, runtimeNativeSessionId: undefined, runtimeVersion: undefined, runtimeCapabilitiesVersion: undefined, status: 'idle',

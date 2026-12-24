@@ -66,8 +66,13 @@ export class BrowserManager {
     this.states.set(sessionId, state);
     this.newTab(state); return state;
   }
+  private partitionFor(sessionId: string): string {
+    const safeId = sessionId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    return `persist:jinggong-browser-${safeId}`;
+  }
   private newTab(state: BrowserState, contents?: WebContents): Tab {
-    const view = new WebContentsView(contents ? { webContents: contents } : { webPreferences: { partition: 'persist:jinggong-browser', contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, backgroundThrottling: false } });
+    const partition = this.partitionFor(state.sessionId);
+    const view = new WebContentsView(contents ? { webContents: contents } : { webPreferences: { partition, contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, backgroundThrottling: false } });
     const tab = { id: randomUUID(), view, contents: view.webContents }; state.tabs.push(tab);
     if (contents) contents.setBackgroundThrottling(false);
     // 从后台首次打开时没有面板尺寸，给报表设计器一个可布局的视口。

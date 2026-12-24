@@ -1,5 +1,5 @@
-import { useMemo, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react';
-import type { AgentDelegationMode, AgentEvent, Bootstrap, ConversationAttachment, LayoutPreferences, ProductSystem, ReasoningEffort, RuntimeHealth, RuntimeKind, Session, WorkMode } from '../../../../../packages/domain/src';
+import { useEffect, useMemo, useState, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react';
+import type { AgentDelegationMode, AgentEvent, Bootstrap, ConversationAttachment, DesktopWorkspace, LayoutPreferences, ProductSystem, ReasoningEffort, RuntimeHealth, RuntimeKind, Session, WorkMode } from '../../../../../packages/domain/src';
 import { getRuntimeCapabilities } from '../../../../../packages/domain/src/runtime-capabilities';
 import { isAntigravityRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
 import { ConversationImagePreview } from '../ConversationImagePreview';
@@ -106,6 +106,13 @@ export function ComposerBar(props: ComposerBarProps) {
   );
   const prompt = draft.prompt;
   const conversationAttachments = draft.attachments;
+  const [workspaces, setWorkspaces] = useState<DesktopWorkspace[]>([]);
+  useEffect(() => {
+    if (mode !== 'development') return;
+    let alive = true;
+    void window.jinggong.listWorkspaces().then(list => { if (alive) setWorkspaces(list); }).catch(() => undefined);
+    return () => { alive = false; };
+  }, [mode, sessionId]);
   const jiraIssue = session.jiraIssue;
   const jiraDraftImageAttachments = useMemo(() => jiraIssue ? jiraWikiImageAttachments(prompt, jiraIssue) : [], [jiraIssue, prompt]);
   const runtimeCapabilities = getRuntimeCapabilities(sessionRuntimeKind);
@@ -126,8 +133,8 @@ export function ComposerBar(props: ComposerBarProps) {
           <button className="attachment-button" type="button" onClick={onPickAttachments} disabled={!!busy} title="上传图片或文件"><Icon name="file" />{busy === 'attachments' ? '选择中…' : '添加附件'}</button>
           <ExpertSession key={session.id} session={session} running={running} latestExpert={latestTurnExpert} settingsOpen={showSettings} open={() => onOpenSettings('experts')} />
           {mode === 'development' ? <>
-            <label className="session-branch-picker" title="选择当前会话的本地项目"><Icon name="branch" /><select aria-label="当前会话本地项目" value={bindProjectId} onChange={event => onBindProject(event.target.value)} disabled={running || !!busy}><option value="">不关联项目</option>{data?.projects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
-            {bindProjectId && !session?.projectId && <label className="session-branch-picker" title="选择当前会话的基准分支"><Icon name="branch" /><select aria-label="当前会话基准分支" value={baseBranch} onChange={event => setBaseBranch(event.target.value)} disabled={running || !!busy || branchLoading || !branchOptions.length}>{!branchOptions.length && <option value="">{branchLoading ? '读取分支…' : '默认分支'}</option>}{branchOptions.map(branch => <option key={branch} value={branch}>{branch}</option>)}</select></label>}
+            <label className="session-branch-picker" title="选择当前会话的项目或工作区"><Icon name="branch" /><select aria-label="当前会话本地项目" value={session?.workspaceId ? `workspace:${session.workspaceId}` : bindProjectId} onChange={event => onBindProject(event.target.value)} disabled={running || !!busy}><option value="">不关联项目</option>{workspaces.length > 0 && <optgroup label="工作区（多仓）">{workspaces.map(ws => <option value={`workspace:${ws.id}`} key={`ws-${ws.id}`}>{ws.name}</option>)}</optgroup>}{(data?.projects.length ?? 0) > 0 && <optgroup label="本地项目">{data?.projects.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</optgroup>}</select></label>
+            {bindProjectId && !session?.projectId && !session?.workspaceId && <label className="session-branch-picker" title="选择当前会话的基准分支"><Icon name="branch" /><select aria-label="当前会话基准分支" value={baseBranch} onChange={event => setBaseBranch(event.target.value)} disabled={running || !!busy || branchLoading || !branchOptions.length}>{!branchOptions.length && <option value="">{branchLoading ? '读取分支…' : '默认分支'}</option>}{branchOptions.map(branch => <option key={branch} value={branch}>{branch}</option>)}</select></label>}
           </> : <label className="session-branch-picker" title="选择当前会话的交付项目"><Icon name="folder" /><select aria-label="当前会话交付项目" value={bindDeliveryProjectId} onChange={event => onBindDeliveryProject(event.target.value)} disabled={running || !!busy}><option value="">不归属项目</option>{data?.deliveryProjects?.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
         </div>
         {running && <button className="cancel-button" type="button" onClick={onCancel}><Icon name="stop" />停止</button>}

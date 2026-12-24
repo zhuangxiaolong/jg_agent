@@ -310,7 +310,8 @@ export class ConversationAttachmentStore {
       const resolved = path.resolve(source);
       const resolvedCanonical = await realpath(resolved);
       const same = process.platform === 'win32' ? canonical.toLowerCase() === resolvedCanonical.toLowerCase() : canonical === resolvedCanonical;
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || !same) throw new Error(`附件文件身份异常：${path.basename(source)}（普通文件=${stat.isFile()}，符号链接=${stat.isSymbolicLink()}，链接数=${stat.nlink}，路径一致=${same}）`);
+      // 云盘同步/WPS/Excel 自动备份等场景在 Windows 上可能使普通文件 nlink > 1；只要不是符号链接且路径一致、为普通文件即可安全复制。
+      if (!stat.isFile() || stat.isSymbolicLink() || !same) throw new Error(`附件文件身份异常：${path.basename(source)}（普通文件=${stat.isFile()}，符号链接=${stat.isSymbolicLink()}，链接数=${stat.nlink}，路径一致=${same}）`);
       const filename = conversationFilename(source);
       const type = conversationMimeType(filename);
       const kind = type.kind === 'image' && stat.size <= MAX_JIRA_IMAGE_BYTES ? 'image' : 'file';

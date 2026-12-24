@@ -313,12 +313,17 @@ export function useSessionActions(options: {
   }
 
   async function bindCurrentSession(targetProjectId = bindProjectId) {
-    if (!session || targetProjectId === (session.projectId || '') || running || busy) return;
-    const targetProjectName = data?.projects.find(item => item.id === targetProjectId)?.name;
+    const isWorkspaceTarget = targetProjectId.startsWith('workspace:');
+    const targetWorkspaceId = isWorkspaceTarget ? targetProjectId.slice('workspace:'.length) : undefined;
+    if (!session || running || busy) return;
+    if (isWorkspaceTarget ? targetWorkspaceId === (session.workspaceId || '') : (targetProjectId === (session.projectId || '') && !session.workspaceId)) return;
+    const targetProjectName = isWorkspaceTarget ? '多仓工作区' : data?.projects.find(item => item.id === targetProjectId)?.name;
     setBusy('bind-project'); setError(''); setNotice('');
     try {
-      const targetBaseBranch = targetProjectId ? await resolveBaseBranch(targetProjectId) : undefined;
-      const updated = await api.bindSessionProject(session.id, targetProjectId, targetBaseBranch);
+      const targetBaseBranch = !isWorkspaceTarget && targetProjectId ? await resolveBaseBranch(targetProjectId) : undefined;
+      const updated = isWorkspaceTarget
+        ? await api.bindSessionProject(session.id, '', undefined, targetWorkspaceId)
+        : await api.bindSessionProject(session.id, targetProjectId, targetBaseBranch);
       await refresh();
       if (!isCurrentMode(mode)) return;
       setProjectId(updated.projectId || ''); setSessionId(updated.id); setSessionSettingsOpen(false);
@@ -326,7 +331,8 @@ export function useSessionActions(options: {
         const nextDiffs = updated.projectId ? await api.getDiff(updated.id) : [];
         setDiffs(nextDiffs); setSelectedFile(''); setDiffExpanded(false); setDiffError('');
       } catch (reason) { setDiffs([]); setSelectedFile(''); setDiffError(message(reason)); }
-      if (targetProjectId) setNotice(`会话已切换到项目「${targetProjectName}」。`);
+      if (isWorkspaceTarget) setNotice('会话已切换到多仓工作区。');
+      else if (targetProjectId) setNotice(`会话已切换到项目「${targetProjectName}」。`);
       const savedEvents = await api.getEvents(updated.id);
       setEvents(current => ({ ...current, [updated.id]: mergeRendererEvents(savedEvents, current[updated.id] || [], updated.runtimeKind) }));
     } catch (reason) { setError(message(reason)); }
