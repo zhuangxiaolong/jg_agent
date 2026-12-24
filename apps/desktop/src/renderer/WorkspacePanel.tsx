@@ -1,8 +1,15 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import type { DesktopApi, DesktopWorkspace, DesktopWorkspaceRepository, FileDiff, GitState, WorkspaceAccess, WorkspaceRepositoryRole } from '../../../../packages/domain/src';
+import type { DesktopApi, DesktopWorkspace, DesktopWorkspaceDiscoveredRepository, DesktopWorkspaceRepository, FileDiff, GitState, WorkspaceAccess, WorkspaceRepositoryRole } from '../../../../packages/domain/src';
 import { buildBizMapTemplate, buildFdeChangeBriefMarkdown, buildFdeEvidenceChecklist, evaluateFdeGuardrail } from '../../../../packages/workspace/src/fde-guardrails';
 import { Icon } from './ui';
 import { message } from './utils/session-format';
+
+interface EditableDiscoveredRepo extends DesktopWorkspaceDiscoveredRepository {
+  selected: boolean;
+  alias: string;
+  role: WorkspaceRepositoryRole;
+  access: WorkspaceAccess;
+}
 
 const ROLE_LABELS: Record<WorkspaceRepositoryRole, string> = {
   backend: '后端 API',
@@ -44,7 +51,18 @@ export function WorkspaceSidebarSection({
   const [createOpen, setCreateOpen] = useState(false);
   const [createName, setCreateName] = useState('');
   const [createSystem, setCreateSystem] = useState('MES6');
+  const [scanRoot, setScanRoot] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [scanTruncated, setScanTruncated] = useState(false);
+  const [scanHint, setScanHint] = useState('');
+  const [discoveredRepos, setDiscoveredRepos] = useState<EditableDiscoveredRepo[]>([]);
   const [addRepoFor, setAddRepoFor] = useState<DesktopWorkspace | null>(null);
+  const [addRepoTab, setAddRepoTab] = useState<'scan' | 'single'>('scan');
+  const [addScanRoot, setAddScanRoot] = useState('');
+  const [addScanning, setAddScanning] = useState(false);
+  const [addScanTruncated, setAddScanTruncated] = useState(false);
+  const [addScanHint, setAddScanHint] = useState('');
+  const [addDiscoveredRepos, setAddDiscoveredRepos] = useState<EditableDiscoveredRepo[]>([]);
   const [repoRole, setRepoRole] = useState<WorkspaceRepositoryRole>('backend');
   const [repoAccess, setRepoAccess] = useState<WorkspaceAccess>('write');
   const [repoAlias, setRepoAlias] = useState('');
@@ -79,18 +97,143 @@ export function WorkspaceSidebarSection({
 
   useEffect(() => { void load(); }, [load]);
 
+  function resetCreateModal() {
+    setCreateName('');
+    setCreateSystem('MES6');
+    setScanRoot('');
+    setScanTruncated(false);
+    setScanHint('');
+    setDiscoveredRepos([]);
+  }
+
+  function resetAddRepoModal() {
+    setAddRepoTab('scan');
+    setAddScanRoot('');
+    setAddScanTruncated(false);
+    setAddScanHint('');
+    setAddDiscoveredRepos([]);
+    setRepoAlias('');
+  }
+
+  async function handleScanForCreate() {
+    if (!api.discoverWorkspaceRepositories) {
+      onError('当前版本暂不支持自动扫描 Git 仓库');
+      return;
+    }
+    setScanning(true);
+    setScanHint('');
+    try {
+      const result = await api.discoverWorkspaceRepositories({});
+      if (!result) return;
+      setScanRoot(result.scanRoot);
+      setScanTruncated(result.truncated);
+      if (!createName.trim() && result.suggestedWorkspaceName) {
+        setCreateName(result.suggestedWorkspaceName);
+      }
+      if (result.suggestedSystem) {
+        setCreateSystem(result.suggestedSystem);
+      }
+      const next: EditableDiscoveredRepo[] = result.repositories.map(item => ({
+        ...item,
+        selected: true,
+        alias: item.suggestedAlias,
+        role: item.suggestedRole,
+        access: item.suggestedAccess,
+      }));
+      setDiscoveredRepos(next);
+      setScanHint(
+        next.length > 0
+          ? `已自动识别 ${next.length} 个 Git 仓库${result.suggestedSystem !== '通用' ? `，推断系统代际：${result.suggestedSystem}` : ''}，可按需勾选或调整别名与角色。`
+          : '该目录下未发现 Git 仓库（支持最多 3 层子目录），你也可以先创建空工作区后再手动添加。',
+      );
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function handleScanForAddRepo() {
+    if (!addRepoFor || !api.discoverWorkspaceRepositories) {
+      onError('当前版本暂不支持自动扫描 Git 仓库');
+      return;
+    }
+    setAddScanning(true);
+    setAddScanHint('');
+    try {
+      const result = await api.discoverWorkspaceRepositories({ workspaceId: addRepoFor.id });
+      if (!result) return;
+      setAddScanRoot(result.scanRoot);
+      setAddScanTruncated(result.truncated);
+      const next: EditableDiscoveredRepo[] = result.repositories.map(item => ({
+        ...item,
+        selected: !item.alreadyAdded,
+        alias: item.suggestedAlias,
+        role: item.suggestedRole,
+        access: item.suggestedAccess,
+      }));
+      setAddDiscoveredRepos(next);
+      const freshCount = next.filter(item => !item.alreadyAdded).length;
+      setAddScanHint(
+        next.length > 0
+          ? `已扫描到 ${next.length} 个 Git 仓库，其中 ${freshCount} 个未加入当前工作区。`
+          : '该目录下未发现 Git 仓库。',
+      );
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setAddScanning(false);
+    }
+  }
+
+  function makeUniqueAlias(raw: string, used: Set<string>): string {
+    const cleaned = raw
+      .trim()
+      .replace(/[^A-Za-z0-9._-]+/g, '-')
+      .replace(/^[^A-Za-z0-9]+/, '')
+      .replace(/-+/g, '-')
+      .replace(/[-_.]+$/, '')
+      .slice(0, 56);
+    const base = cleaned || 'repo';
+    let candidate = base;
+    let index = 2;
+    while (used.has(candidate.toLowerCase())) {
+      const suffix = `-${index++}`;
+      candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`;
+    }
+    used.add(candidate.toLowerCase());
+    return candidate;
+  }
+
   async function handleCreate(event: FormEvent) {
     event.preventDefault();
     if (!createName.trim()) return;
     setSubmitting(true);
     try {
-      const created = await api.createWorkspace({ name: createName.trim(), system: createSystem });
+      const usedAliases = new Set<string>();
+      const selectedRepos = discoveredRepos
+        .filter(item => item.selected)
+        .map(item => ({
+          selectedPath: item.rootPath,
+          alias: makeUniqueAlias(item.alias || item.suggestedAlias || item.name, usedAliases),
+          role: item.role,
+          access: item.access,
+        }));
+      const created = await api.createWorkspace({
+        name: createName.trim(),
+        system: createSystem,
+        ...(selectedRepos.length ? { repositories: selectedRepos } : {}),
+      });
       if (created) {
         setWorkspaces(current => [...current, created]);
         setExpanded(current => ({ ...current, [created.id]: true }));
-        setCreateName('');
+        resetCreateModal();
         setCreateOpen(false);
-        onNotice(`已创建工作区“${created.name}”，请点击 + 添加后端/前端 Git 仓库。`);
+        onNotice(
+          created.repositories.length > 0
+            ? `已创建工作区“${created.name}”，并自动导入 ${created.repositories.length} 个 Git 仓库。`
+            : `已创建工作区“${created.name}”，请右键工作区添加后端/前端 Git 仓库。`,
+        );
       }
     } catch (reason) {
       onError(message(reason));
@@ -104,6 +247,30 @@ export function WorkspaceSidebarSection({
     if (!addRepoFor) return;
     setSubmitting(true);
     try {
+      if (addRepoTab === 'scan') {
+        const picked = addDiscoveredRepos.filter(item => item.selected && !item.alreadyAdded);
+        if (!picked.length) {
+          onError('请先扫描目录并勾选要加入的 Git 仓库');
+          return;
+        }
+        const usedAliases = new Set(addRepoFor.repositories.map(item => item.alias.toLowerCase()));
+        const payload = picked.map(item => ({
+          selectedPath: item.rootPath,
+          alias: makeUniqueAlias(item.alias || item.suggestedAlias || item.name, usedAliases),
+          role: item.role,
+          access: item.access,
+        }));
+        if (!api.addWorkspaceRepositories) {
+          throw new Error('当前版本暂不支持批量导入 Git 仓库');
+        }
+        const updated = await api.addWorkspaceRepositories(addRepoFor.id, payload);
+        setWorkspaces(current => current.map(item => item.id === updated.id ? updated : item));
+        setExpanded(current => ({ ...current, [updated.id]: true }));
+        resetAddRepoModal();
+        setAddRepoFor(null);
+        onNotice(`已向工作区“${updated.name}”批量导入 ${payload.length} 个 Git 仓库。`);
+        return;
+      }
       const updated = await api.addWorkspaceRepository(addRepoFor.id, {
         role: repoRole,
         access: repoAccess,
@@ -112,7 +279,7 @@ export function WorkspaceSidebarSection({
       if (updated) {
         setWorkspaces(current => current.map(item => item.id === updated.id ? updated : item));
         setExpanded(current => ({ ...current, [updated.id]: true }));
-        setRepoAlias('');
+        resetAddRepoModal();
         setAddRepoFor(null);
         onNotice(`已向工作区“${updated.name}”添加${ROLE_LABELS[repoRole]}仓库。`);
       }
@@ -256,7 +423,7 @@ export function WorkspaceSidebarSection({
       <div className="file-context-menu" role="menu" aria-label={`工作区操作：${contextMenu.workspace.name}`} style={{ left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 200)), top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 220)) }} onPointerDown={e => e.stopPropagation()} onContextMenu={e => e.preventDefault()}>
         <button type="button" role="menuitem" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); onCreateSession?.(ws); }}><Icon name="plus" />新建会话</button>
         <button type="button" role="menuitem" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); setRenameValue(ws.name); setRenamingId(ws.id); }}><Icon name="edit" />重命名</button>
-        <button type="button" role="menuitem" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); setRepoRole(ws.repositories.some(r => r.role === 'backend') ? 'frontend' : 'backend'); setRepoAlias(''); setAddRepoFor(ws); }}><Icon name="plus" />添加仓库</button>
+        <button type="button" role="menuitem" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); resetAddRepoModal(); setRepoRole(ws.repositories.some(r => r.role === 'backend') ? 'frontend' : 'backend'); setAddRepoFor(ws); }}><Icon name="plus" />添加仓库</button>
         <button type="button" role="menuitem" className="danger-menu-item" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); void handleDeleteWorkspace(ws); }}><Icon name="close" />删除工作区</button>
       </div>
     )}
@@ -269,43 +436,212 @@ export function WorkspaceSidebarSection({
       </div>
     )}
 
-    {createOpen && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !submitting) setCreateOpen(false); }}>
-      <form className="settings-modal delivery-project-modal" onSubmit={e => void handleCreate(e)}>
-        <div className="modal-heading"><span className="modal-icon"><Icon name="layers" /></span><div><h2>新建多仓库工作区</h2><p>把后端 API、前端代码等 Git 仓库组合在一起，便于全栈与 FDE 协同修改</p></div><button type="button" className="icon-button" aria-label="关闭" onClick={() => setCreateOpen(false)}><Icon name="close" /></button></div>
-        <label htmlFor="ws-name">工作区名称</label>
-        <input id="ws-name" value={createName} onChange={e => setCreateName(e.target.value)} autoFocus required maxLength={100} placeholder="例如：金尚 MES6 全栈工作区" />
-        <label htmlFor="ws-system">业务系统代际</label>
-        <select id="ws-system" value={createSystem} onChange={e => setCreateSystem(e.target.value)}>
-          <option value="MES6">MES6 (iMES / .NET 10)</option>
-          <option value="MES5">MES5 (JZ.IMS / .NET Core 3.1)</option>
-          <option value="WMS">WMS</option>
-          <option value="通用">通用 / 全栈</option>
-        </select>
+    {createOpen && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !submitting && !scanning) { resetCreateModal(); setCreateOpen(false); } }}>
+      <form className="settings-modal delivery-project-modal ws-smart-modal" onSubmit={e => void handleCreate(e)}>
+        <div className="modal-heading">
+          <span className="modal-icon"><Icon name="layers" /></span>
+          <div>
+            <h2>新建多仓库工作区</h2>
+            <p>指定工作区目录可自动识别 Git 仓库、推断系统代际与角色并一键创建子项目</p>
+          </div>
+          <button type="button" className="icon-button" aria-label="关闭" disabled={submitting || scanning} onClick={() => { resetCreateModal(); setCreateOpen(false); }}><Icon name="close" /></button>
+        </div>
+
+        <div className="ws-scan-bar">
+          <div className="ws-scan-info">
+            <span className="ws-scan-label">工作区根目录（可选，推荐）</span>
+            <span className="ws-scan-path" title={scanRoot || '尚未选择目录'}>
+              {scanRoot || '选择包含后端/前端 Git 仓库的上级目录，自动扫描导入'}
+            </span>
+          </div>
+          <button type="button" className="secondary-button ws-scan-button" disabled={submitting || scanning} onClick={() => void handleScanForCreate()}>
+            <Icon name="folder" />
+            {scanning ? '扫描中…' : scanRoot ? '重新选择目录' : '选择目录并扫描'}
+          </button>
+        </div>
+
+        {scanHint && <div className="ws-scan-hint">{scanHint}{scanTruncated ? '（已达单次扫描上限 40 个，请缩小目录范围）' : ''}</div>}
+
+        {discoveredRepos.length > 0 && (
+          <div className="ws-discovered-box">
+            <div className="ws-discovered-header">
+              <span>已识别 <strong>{discoveredRepos.length}</strong> 个仓库（已选 <strong>{discoveredRepos.filter(r => r.selected).length}</strong> 个）</span>
+              <div className="ws-discovered-actions">
+                <button type="button" className="text-button" onClick={() => setDiscoveredRepos(prev => prev.map(item => ({ ...item, selected: true })))}>全选</button>
+                <button type="button" className="text-button" onClick={() => setDiscoveredRepos(prev => prev.map(item => ({ ...item, selected: false })))}>全不选</button>
+              </div>
+            </div>
+            <div className="ws-discovered-list">
+              {discoveredRepos.map(repo => (
+                <div className={`ws-discovered-item ${repo.selected ? 'selected' : ''}`} key={repo.rootPath}>
+                  <label className="ws-discovered-check" title={repo.rootPath}>
+                    <input
+                      type="checkbox"
+                      checked={repo.selected}
+                      onChange={e => setDiscoveredRepos(prev => prev.map(item => item.rootPath === repo.rootPath ? { ...item, selected: e.target.checked } : item))}
+                    />
+                    <span className="ws-discovered-dot" style={{ background: ROLE_COLORS[repo.role] }} />
+                    <span className="ws-discovered-name">{repo.name}</span>
+                    {repo.currentBranch && <span className="ws-discovered-branch">{repo.currentBranch}</span>}
+                  </label>
+                  <div className="ws-discovered-fields">
+                    <input
+                      aria-label={`${repo.name} 别名`}
+                      value={repo.alias}
+                      maxLength={64}
+                      placeholder="别名"
+                      title="工作区内唯一别名（字母、数字、._-）"
+                      onChange={e => setDiscoveredRepos(prev => prev.map(item => item.rootPath === repo.rootPath ? { ...item, alias: e.target.value } : item))}
+                    />
+                    <select
+                      aria-label={`${repo.name} 角色`}
+                      value={repo.role}
+                      title={repo.roleReason}
+                      onChange={e => setDiscoveredRepos(prev => prev.map(item => item.rootPath === repo.rootPath ? { ...item, role: e.target.value as WorkspaceRepositoryRole } : item))}
+                    >
+                      {(Object.keys(ROLE_LABELS) as WorkspaceRepositoryRole[]).map(role => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
+                    </select>
+                  </div>
+                  <div className="ws-discovered-meta" title={repo.rootPath}>{repo.roleReason}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="ws-form-grid">
+          <div>
+            <label htmlFor="ws-name">工作区名称</label>
+            <input id="ws-name" value={createName} onChange={e => setCreateName(e.target.value)} autoFocus required maxLength={100} placeholder="例如：金尚 MES6 全栈工作区" />
+          </div>
+          <div>
+            <label htmlFor="ws-system">业务系统代际</label>
+            <select id="ws-system" value={createSystem} onChange={e => setCreateSystem(e.target.value)}>
+              <option value="MES6">MES6 (iMES / .NET 10)</option>
+              <option value="MES5">MES5 (JZ.IMS / .NET Core 3.1)</option>
+              <option value="WMS">WMS</option>
+              <option value="通用">通用 / 全栈</option>
+            </select>
+          </div>
+        </div>
+
         <div className="modal-actions">
-          <button type="button" className="secondary-button" disabled={submitting} onClick={() => setCreateOpen(false)}>取消</button>
-          <button type="submit" className="primary-button" disabled={!createName.trim() || submitting}>{submitting ? '创建中…' : '创建工作区'}</button>
+          <button type="button" className="secondary-button" disabled={submitting || scanning} onClick={() => { resetCreateModal(); setCreateOpen(false); }}>取消</button>
+          <button type="submit" className="primary-button" disabled={!createName.trim() || submitting || scanning}>
+            {submitting
+              ? '创建中…'
+              : discoveredRepos.some(r => r.selected)
+                ? `创建并导入 ${discoveredRepos.filter(r => r.selected).length} 个仓库`
+                : '创建工作区'}
+          </button>
         </div>
       </form>
     </div>}
 
-    {addRepoFor && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !submitting) setAddRepoFor(null); }}>
-      <form className="settings-modal delivery-project-modal" onSubmit={e => void handleAddRepo(e)}>
-        <div className="modal-heading"><span className="modal-icon"><Icon name="branch" /></span><div><h2>添加 Git 仓库到「{addRepoFor.name}」</h2><p>选择角色与读写意图，点击确定后弹出目录选择器</p></div><button type="button" className="icon-button" aria-label="关闭" onClick={() => setAddRepoFor(null)}><Icon name="close" /></button></div>
-        <label htmlFor="ws-repo-role">仓库角色</label>
-        <select id="ws-repo-role" value={repoRole} onChange={e => setRepoRole(e.target.value as WorkspaceRepositoryRole)}>
-          {(Object.keys(ROLE_LABELS) as WorkspaceRepositoryRole[]).map(role => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
-        </select>
-        <label htmlFor="ws-repo-alias">别名（可选，用于区分仓库）</label>
-        <input id="ws-repo-alias" value={repoAlias} onChange={e => setRepoAlias(e.target.value)} maxLength={64} placeholder="例如：mes-api / mes-web" />
-        <label htmlFor="ws-repo-access">访问权限</label>
-        <select id="ws-repo-access" value={repoAccess} onChange={e => setRepoAccess(e.target.value as WorkspaceAccess)}>
-          <option value="write">可写（允许修改与提交）</option>
-          <option value="read">只读（仅浏览与参照）</option>
-        </select>
-        <div className="modal-actions">
-          <button type="button" className="secondary-button" disabled={submitting} onClick={() => setAddRepoFor(null)}>取消</button>
-          <button type="submit" className="primary-button" disabled={submitting}>{submitting ? '打开目录…' : '选择 Git 仓库目录'}</button>
+    {addRepoFor && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget && !submitting && !addScanning) { resetAddRepoModal(); setAddRepoFor(null); } }}>
+      <form className="settings-modal delivery-project-modal ws-smart-modal" onSubmit={e => void handleAddRepo(e)}>
+        <div className="modal-heading">
+          <span className="modal-icon"><Icon name="branch" /></span>
+          <div>
+            <h2>添加 Git 仓库到「{addRepoFor.name}」</h2>
+            <p>可扫描目录批量自动识别导入，或手动添加单个仓库</p>
+          </div>
+          <button type="button" className="icon-button" aria-label="关闭" disabled={submitting || addScanning} onClick={() => { resetAddRepoModal(); setAddRepoFor(null); }}><Icon name="close" /></button>
         </div>
+
+        <div className="ws-tab-switch" role="tablist">
+          <button type="button" role="tab" aria-selected={addRepoTab === 'scan'} className={addRepoTab === 'scan' ? 'active' : ''} onClick={() => setAddRepoTab('scan')}>智能批量扫描</button>
+          <button type="button" role="tab" aria-selected={addRepoTab === 'single'} className={addRepoTab === 'single' ? 'active' : ''} onClick={() => setAddRepoTab('single')}>添加单个仓库</button>
+        </div>
+
+        {addRepoTab === 'scan' ? (
+          <>
+            <div className="ws-scan-bar">
+              <div className="ws-scan-info">
+                <span className="ws-scan-label">待扫描目录</span>
+                <span className="ws-scan-path" title={addScanRoot || '尚未选择目录'}>
+                  {addScanRoot || '选择目录自动发现未加入的 Git 仓库'}
+                </span>
+              </div>
+              <button type="button" className="secondary-button ws-scan-button" disabled={submitting || addScanning} onClick={() => void handleScanForAddRepo()}>
+                <Icon name="folder" />
+                {addScanning ? '扫描中…' : addScanRoot ? '重新扫描' : '选择目录并扫描'}
+              </button>
+            </div>
+            {addScanHint && <div className="ws-scan-hint">{addScanHint}{addScanTruncated ? '（已达单次扫描上限 40 个）' : ''}</div>}
+            {addDiscoveredRepos.length > 0 && (
+              <div className="ws-discovered-box">
+                <div className="ws-discovered-header">
+                  <span>可导入 <strong>{addDiscoveredRepos.filter(r => r.selected && !r.alreadyAdded).length}</strong> 个新仓库</span>
+                  <div className="ws-discovered-actions">
+                    <button type="button" className="text-button" onClick={() => setAddDiscoveredRepos(prev => prev.map(item => item.alreadyAdded ? item : { ...item, selected: true }))}>全选新仓</button>
+                    <button type="button" className="text-button" onClick={() => setAddDiscoveredRepos(prev => prev.map(item => ({ ...item, selected: false })))}>全不选</button>
+                  </div>
+                </div>
+                <div className="ws-discovered-list">
+                  {addDiscoveredRepos.map(repo => (
+                    <div className={`ws-discovered-item ${repo.selected && !repo.alreadyAdded ? 'selected' : ''} ${repo.alreadyAdded ? 'already-added' : ''}`} key={repo.rootPath}>
+                      <label className="ws-discovered-check" title={repo.rootPath}>
+                        <input
+                          type="checkbox"
+                          disabled={repo.alreadyAdded}
+                          checked={!repo.alreadyAdded && repo.selected}
+                          onChange={e => setAddDiscoveredRepos(prev => prev.map(item => item.rootPath === repo.rootPath ? { ...item, selected: e.target.checked } : item))}
+                        />
+                        <span className="ws-discovered-dot" style={{ background: ROLE_COLORS[repo.role] }} />
+                        <span className="ws-discovered-name">{repo.name}</span>
+                        {repo.alreadyAdded ? <span className="ws-discovered-badge">已添加</span> : repo.currentBranch ? <span className="ws-discovered-branch">{repo.currentBranch}</span> : null}
+                      </label>
+                      {!repo.alreadyAdded && (
+                        <div className="ws-discovered-fields">
+                          <input
+                            aria-label={`${repo.name} 别名`}
+                            value={repo.alias}
+                            maxLength={64}
+                            placeholder="别名"
+                            onChange={e => setAddDiscoveredRepos(prev => prev.map(item => item.rootPath === repo.rootPath ? { ...item, alias: e.target.value } : item))}
+                          />
+                          <select
+                            aria-label={`${repo.name} 角色`}
+                            value={repo.role}
+                            onChange={e => setAddDiscoveredRepos(prev => prev.map(item => item.rootPath === repo.rootPath ? { ...item, role: e.target.value as WorkspaceRepositoryRole } : item))}
+                          >
+                            {(Object.keys(ROLE_LABELS) as WorkspaceRepositoryRole[]).map(role => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
+                          </select>
+                        </div>
+                      )}
+                      <div className="ws-discovered-meta" title={repo.rootPath}>{repo.roleReason}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="secondary-button" disabled={submitting || addScanning} onClick={() => { resetAddRepoModal(); setAddRepoFor(null); }}>取消</button>
+              <button type="submit" className="primary-button" disabled={submitting || addScanning || !addDiscoveredRepos.some(r => r.selected && !r.alreadyAdded)}>
+                {submitting ? '导入中…' : `导入 ${addDiscoveredRepos.filter(r => r.selected && !r.alreadyAdded).length} 个仓库`}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <label htmlFor="ws-repo-role">仓库角色</label>
+            <select id="ws-repo-role" value={repoRole} onChange={e => setRepoRole(e.target.value as WorkspaceRepositoryRole)}>
+              {(Object.keys(ROLE_LABELS) as WorkspaceRepositoryRole[]).map(role => <option key={role} value={role}>{ROLE_LABELS[role]}</option>)}
+            </select>
+            <label htmlFor="ws-repo-alias">别名（可选，用于区分仓库）</label>
+            <input id="ws-repo-alias" value={repoAlias} onChange={e => setRepoAlias(e.target.value)} maxLength={64} placeholder="例如：mes-api / mes-web" />
+            <label htmlFor="ws-repo-access">访问权限</label>
+            <select id="ws-repo-access" value={repoAccess} onChange={e => setRepoAccess(e.target.value as WorkspaceAccess)}>
+              <option value="write">可写（允许修改与提交）</option>
+              <option value="read">只读（仅浏览与参照）</option>
+            </select>
+            <div className="modal-actions">
+              <button type="button" className="secondary-button" disabled={submitting} onClick={() => { resetAddRepoModal(); setAddRepoFor(null); }}>取消</button>
+              <button type="submit" className="primary-button" disabled={submitting}>{submitting ? '打开目录…' : '选择 Git 仓库目录'}</button>
+            </div>
+          </>
+        )}
       </form>
     </div>}
   </section>;

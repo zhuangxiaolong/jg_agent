@@ -12,6 +12,7 @@ export interface WorkspaceMetadataStore {
 export interface CreateWorkspaceInput {
   name: string;
   repositoryPath?: string;
+  repositories?: AddWorkspaceRepositoryInput[];
   description?: string;
   system?: string;
   instructions?: string;
@@ -60,17 +61,33 @@ export class WorkspaceService {
 
   async create(input: CreateWorkspaceInput): Promise<Workspace> {
     const now = new Date().toISOString();
-    const inspection = input.repositoryPath ? await inspectGitRepository(input.repositoryPath) : undefined;
-    const repository: WorkspaceRepository | undefined = inspection ? {
-      id: randomUUID(), alias: input.alias?.trim() || inspection.name, name: inspection.name,
-      rootPath: inspection.rootPath, role: input.role ?? 'other', primary: true,
-      access: input.access ?? 'read', currentBranch: inspection.currentBranch,
-      defaultBranch: inspection.defaultBranch, remoteUrl: sanitizeRemoteUrl(inspection.remoteUrl), status: inspection.status,
-    } : undefined;
+    const repositories: WorkspaceRepository[] = [];
+    const seenRoots = new Set<string>();
+    const pushInspected = (inspection: Awaited<ReturnType<typeof inspectGitRepository>>, item: { alias?: string; role?: WorkspaceRepositoryRole; access?: WorkspaceRepository['access']; description?: string }) => {
+      const key = normalizedRoot(inspection.rootPath);
+      if (seenRoots.has(key)) return;
+      seenRoots.add(key);
+      repositories.push({
+        id: randomUUID(), alias: item.alias?.trim() || inspection.name, name: inspection.name,
+        rootPath: inspection.rootPath, role: item.role ?? 'other', primary: repositories.length === 0,
+        access: item.access ?? 'write', ...(item.description ? { description: item.description } : {}),
+        currentBranch: inspection.currentBranch, defaultBranch: inspection.defaultBranch,
+        remoteUrl: sanitizeRemoteUrl(inspection.remoteUrl), status: inspection.status,
+      });
+    };
+    if (input.repositories?.length) {
+      for (const item of input.repositories) {
+        const inspection = await inspectGitRepository(item.selectedPath);
+        pushInspected(inspection, item);
+      }
+    } else if (input.repositoryPath) {
+      const inspection = await inspectGitRepository(input.repositoryPath);
+      pushInspected(inspection, { alias: input.alias, role: input.role, access: input.access ?? 'read' });
+    }
     const workspace = checkedWorkspace({
       id: randomUUID(), name: input.name, description: input.description, system: input.system,
-      instructions: input.instructions, primaryRepositoryId: repository?.id,
-      repositories: repository ? [repository] : [], createdAt: now, updatedAt: now,
+      instructions: input.instructions, primaryRepositoryId: repositories[0]?.id,
+      repositories, createdAt: now, updatedAt: now,
     });
     this.assertNameUnique(workspace.name);
     this.store.saveWorkspace(workspace);
@@ -99,6 +116,37 @@ export class WorkspaceService {
       remoteUrl: sanitizeRemoteUrl(inspection.remoteUrl), status: inspection.status,
     };
     const updated = checkedWorkspace({ ...current, updatedAt: new Date().toISOString(), repositories: [...current.repositories, repository] });
+    this.store.saveWorkspace(updated);
+    return updated;
+  }
+
+  async addRepositories(id: string, inputs: AddWorkspaceRepositoryInput[]): Promise<Workspace> {
+    this.assertIdle(id);
+    const current = this.getById(id);
+    if (!inputs.length) return current;
+    const seenRoots = new Set(current.repositories.map(item => normalizedRoot(item.rootPath)));
+    const added: WorkspaceRepository[] = [];
+    for (const input of inputs) {
+      const inspection = await inspectGitRepository(input.selectedPath);
+      const rootKey = normalizedRoot(inspection.rootPath);
+      if (seenRoots.has(rootKey)) continue;
+      seenRoots.add(rootKey);
+      added.push({
+        id: randomUUID(), alias: input.alias?.trim() || inspection.name, name: inspection.name,
+        rootPath: inspection.rootPath, role: input.role ?? 'other', primary: current.repositories.length === 0 && added.length === 0,
+        access: input.access ?? 'write', ...(input.description ? { description: input.description } : {}),
+        currentBranch: inspection.currentBranch, defaultBranch: inspection.defaultBranch,
+        remoteUrl: sanitizeRemoteUrl(inspection.remoteUrl), status: inspection.status,
+      });
+    }
+    if (!added.length) return current;
+    const repositories = [...current.repositories, ...added];
+    const updated = checkedWorkspace({
+      ...current,
+      updatedAt: new Date().toISOString(),
+      primaryRepositoryId: current.primaryRepositoryId ?? repositories[0]?.id,
+      repositories,
+    });
     this.store.saveWorkspace(updated);
     return updated;
   }

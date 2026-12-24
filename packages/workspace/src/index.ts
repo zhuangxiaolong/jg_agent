@@ -253,5 +253,7 @@ export function workspacePromptContext(context: WorkspaceContext): string {
 
 export { WorkspaceService, workspaceRuntimeCapability } from './service';
 export type { AddWorkspaceRepositoryInput, CreateWorkspaceInput, WorkspaceMetadataStore, WorkspaceServiceOptions, WorkspaceRuntimeCapability } from './service';
+export { buildSafeRepoAlias, discoverGitRepositories, inferRepositoryMetadata } from './discovery';
+export type { DiscoveredGitRepository, DiscoverRepositoriesOptions, DiscoverRepositoriesResult } from './discovery';
 export { classifyFdeFileRisk, evaluateFdeGuardrail, buildFdeEvidenceChecklist, buildFdeChangeBriefMarkdown, buildBizMapTemplate } from './fde-guardrails';
 export type { FdeRiskLevel, FdeFileRisk, FdeEvidenceItem, FdeGuardrailSummary, BizMapEntry } from './fde-guardrails';

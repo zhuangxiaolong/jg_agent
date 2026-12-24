@@ -6,7 +6,7 @@ import path from 'node:path';
 import { z } from 'zod';
 import { taskContentHash } from '../../../../../packages/agent-orchestrator/src';
 import type { Project, Session } from '../../../../../packages/domain/src';
-import type { WorkspaceAccess, WorkspaceRepositoryRole } from '../../../../../packages/workspace/src';
+import { discoverGitRepositories, type WorkspaceAccess, type WorkspaceRepositoryRole } from '../../../../../packages/workspace/src';
 import { appendJiraCommitUrl } from '../commit-message';
 import { commitSchema, gitFileSchema, idSchema, projectIdSchema, projectNameSchema } from '../security';
 import { verificationProfile } from '../verification-service';
@@ -107,9 +107,64 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
   };
 
   handle('workspace:list', () => workspaceService.list());
+  handle('workspace:discover-repositories', async (input?: unknown) => {
+    const options = z.object({
+      rootPath: z.string().trim().min(1).max(1000).optional(),
+      workspaceId: idSchema.optional(),
+    }).optional().parse(input);
+    let targetPath = options?.rootPath;
+    if (!targetPath) {
+      const selected = await dialog.showOpenDialog(getWindow(), {
+        title: '选择多仓库工作区根目录（自动扫描 Git 仓库）',
+        properties: ['openDirectory'],
+      });
+      if (selected.canceled || !selected.filePaths[0]) return null;
+      targetPath = selected.filePaths[0];
+    }
+    const existingPaths = options?.workspaceId
+      ? workspaceService.getById(options.workspaceId).repositories.map(item => item.rootPath)
+      : [];
+    return discoverGitRepositories(targetPath, { existingPaths });
+  });
   handle('workspace:create', async (input: unknown) => {
-    const value = z.object({ name: z.string().trim().min(1).max(100), description: z.string().max(4000).optional(), system: z.string().max(100).optional(), instructions: z.string().max(20000).optional(), alias: z.string().max(64).optional(), role: workspaceRoleSchema.optional(), access: workspaceAccessSchema.optional() }).parse(input) as { name: string; description?: string; system?: string; instructions?: string; alias?: string; role?: WorkspaceRepositoryRole; access?: WorkspaceAccess };
+    const repoSelectionSchema = z.object({
+      selectedPath: z.string().trim().min(1).max(1000),
+      alias: z.string().max(64).optional(),
+      role: workspaceRoleSchema.optional(),
+      access: workspaceAccessSchema.optional(),
+      description: z.string().max(2000).optional(),
+    });
+    const value = z.object({
+      name: z.string().trim().min(1).max(100),
+      description: z.string().max(4000).optional(),
+      system: z.string().max(100).optional(),
+      instructions: z.string().max(20000).optional(),
+      alias: z.string().max(64).optional(),
+      role: workspaceRoleSchema.optional(),
+      access: workspaceAccessSchema.optional(),
+      repositories: z.array(repoSelectionSchema).max(100).optional(),
+    }).parse(input) as {
+      name: string;
+      description?: string;
+      system?: string;
+      instructions?: string;
+      alias?: string;
+      role?: WorkspaceRepositoryRole;
+      access?: WorkspaceAccess;
+      repositories?: Array<{ selectedPath: string; alias?: string; role?: WorkspaceRepositoryRole; access?: WorkspaceAccess; description?: string }>;
+    };
     return workspaceService.create(value);
+  });
+  handle('workspace:add-repositories', async (idValue: unknown, reposValue: unknown) => {
+    const id = idSchema.parse(idValue);
+    const repositories = z.array(z.object({
+      selectedPath: z.string().trim().min(1).max(1000),
+      alias: z.string().max(64).optional(),
+      role: workspaceRoleSchema.optional(),
+      access: workspaceAccessSchema.optional(),
+      description: z.string().max(2000).optional(),
+    })).min(1).max(100).parse(reposValue) as Array<{ selectedPath: string; alias?: string; role?: WorkspaceRepositoryRole; access?: WorkspaceAccess; description?: string }>;
+    return workspaceService.addRepositories(id, repositories);
   });
   handle('workspace:add-repository', async (idValue: unknown, input: unknown) => {
     const id = idSchema.parse(idValue);

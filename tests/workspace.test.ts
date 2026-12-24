@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtemp, mkdir, rm, access, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, access, realpath, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { buildWorkspaceContext, validateWorkspace, workspacePromptContext, workspaceRuntimeCapability, WorkspaceService, type Workspace, type WorkspaceMetadataStore } from '../packages/workspace/src';
+import { buildSafeRepoAlias, buildWorkspaceContext, discoverGitRepositories, validateWorkspace, workspacePromptContext, workspaceRuntimeCapability, WorkspaceService, type Workspace, type WorkspaceMetadataStore } from '../packages/workspace/src';
 
 const wsId = '00000000-0000-4000-8000-000000000001';
 const repoA = '00000000-0000-4000-8000-000000000002';
@@ -99,6 +99,67 @@ test('识别子目录下的 Git 根目录并清除 remote URL 凭据', async () 
     assert.equal(created.repositories[0].remoteUrl, 'https://example.test/team/api.git');
     assert.doesNotMatch(JSON.stringify(created), /alice|secret|token=hidden/);
     await access(path.join(repo, '.git'));
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
+test('自动扫描多仓库根目录并智能识别 MES6 后端、前端与别名去重', async () => {
+  const temp = await mkdtemp(path.join(tmpdir(), 'workspace-discover-'));
+  try {
+    const root = path.join(temp, 'jinshang-project');
+    const apiRepo = path.join(root, 'imes-api');
+    const webRepo = path.join(root, 'nested', 'mes-web');
+    const docsRepo = path.join(root, '项目文档');
+    await mkdir(apiRepo, { recursive: true });
+    await mkdir(webRepo, { recursive: true });
+    await mkdir(docsRepo, { recursive: true });
+    execFileSync('git', ['init', '--quiet', apiRepo]);
+    execFileSync('git', ['init', '--quiet', webRepo]);
+    execFileSync('git', ['init', '--quiet', docsRepo]);
+    await writeFile(path.join(apiRepo, 'IMES.sln'), '');
+    await writeFile(path.join(webRepo, 'vite.config.ts'), 'export default {};');
+    await writeFile(path.join(webRepo, 'package.json'), '{}');
+
+    const result = await discoverGitRepositories(root);
+    assert.equal(result.suggestedWorkspaceName, 'jinshang-project');
+    assert.equal(result.suggestedSystem, 'MES6');
+    assert.equal(result.repositories.length, 3);
+    assert.equal(result.repositories[0].name, 'imes-api');
+    assert.equal(result.repositories[0].suggestedRole, 'backend');
+    assert.equal(result.repositories[1].name, 'mes-web');
+    assert.equal(result.repositories[1].suggestedRole, 'frontend');
+    assert.match(result.repositories[2].suggestedAlias, /^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+
+    const store = new MemoryStore();
+    const service = new WorkspaceService(store);
+    const created = await service.create({
+      name: result.suggestedWorkspaceName,
+      system: result.suggestedSystem,
+      repositories: result.repositories.slice(0, 2).map(repo => ({
+        selectedPath: repo.rootPath,
+        alias: repo.suggestedAlias,
+        role: repo.suggestedRole,
+        access: repo.suggestedAccess,
+      })),
+    });
+    assert.equal(created.repositories.length, 2);
+    assert.equal(created.primaryRepositoryId, created.repositories[0].id);
+
+    const rescan = await discoverGitRepositories(root, { existingPaths: created.repositories.map(r => r.rootPath) });
+    assert.equal(rescan.repositories.filter(r => r.alreadyAdded).length, 2);
+
+    const updated = await service.addRepositories(created.id, [
+      { selectedPath: result.repositories[0].rootPath, alias: 'dup-ignore', role: 'backend', access: 'write' },
+      { selectedPath: result.repositories[2].rootPath, alias: result.repositories[2].suggestedAlias, role: 'docs', access: 'write' },
+    ]);
+    assert.equal(updated.repositories.length, 3);
+
+    const used = new Set<string>();
+    assert.equal(buildSafeRepoAlias('纯中文', used), 'repo');
+    assert.equal(buildSafeRepoAlias('另一个', used), 'repo-2');
+    assert.equal(buildSafeRepoAlias('项目A', used), 'A');
+    assert.equal(buildSafeRepoAlias('项目A', used), 'A-2');
   } finally {
     await rm(temp, { recursive: true, force: true });
   }

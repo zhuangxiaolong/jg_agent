@@ -31,6 +31,34 @@ export interface DeliveryTaskProject { id: string; name: string; collapsed?: boo
 export type WorkspaceRepositoryRole = 'frontend' | 'backend' | 'common' | 'service' | 'test' | 'deployment' | 'docs' | 'other';
 export type WorkspaceAccess = 'read' | 'write';
 export interface DesktopWorkspaceRepository { id: string; alias: string; name: string; rootPath: string; role: WorkspaceRepositoryRole; primary: boolean; access: WorkspaceAccess; description?: string; defaultBranch?: string; currentBranch?: string; remoteUrl?: string; status?: 'clean' | 'dirty' | 'conflicted' | 'unavailable' }
+export interface DesktopWorkspaceDiscoveredRepository {
+  rootPath: string;
+  name: string;
+  suggestedAlias: string;
+  suggestedRole: WorkspaceRepositoryRole;
+  suggestedAccess: WorkspaceAccess;
+  detectedSystem?: string;
+  roleReason: string;
+  currentBranch: string;
+  defaultBranch?: string;
+  remoteUrl?: string;
+  status: 'clean' | 'dirty' | 'conflicted' | 'unavailable';
+  alreadyAdded?: boolean;
+}
+export interface DesktopWorkspaceDiscoveryResult {
+  scanRoot: string;
+  suggestedWorkspaceName: string;
+  suggestedSystem: string;
+  repositories: DesktopWorkspaceDiscoveredRepository[];
+  truncated: boolean;
+}
+export interface DesktopWorkspaceRepositorySelection {
+  selectedPath: string;
+  alias?: string;
+  role?: WorkspaceRepositoryRole;
+  access?: WorkspaceAccess;
+  description?: string;
+}
 export interface DesktopWorkspace { id: string; name: string; description?: string; system?: string; instructions?: string; primaryRepositoryId?: string; repositories: DesktopWorkspaceRepository[]; createdAt: string; updatedAt: string }
 export type ReasoningEffort = 'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh';
 export const ACTIVE_RUNTIME_KINDS = ['codex', 'claude_agent_sdk', 'antigravity_sdk', 'antigravity_cli'] as const;
@@ -463,8 +491,10 @@ export interface DesktopApi {
   pluginManager?: PluginManagerApi;
   bootstrap(mode?: WorkMode): Promise<Bootstrap>;
   listWorkspaces(): Promise<DesktopWorkspace[]>;
-  createWorkspace(input: { name: string; description?: string; system?: string; instructions?: string; alias?: string; role?: WorkspaceRepositoryRole; access?: WorkspaceAccess }): Promise<DesktopWorkspace | null>;
+  discoverWorkspaceRepositories?(input?: { rootPath?: string; workspaceId?: string }): Promise<DesktopWorkspaceDiscoveryResult | null>;
+  createWorkspace(input: { name: string; description?: string; system?: string; instructions?: string; alias?: string; role?: WorkspaceRepositoryRole; access?: WorkspaceAccess; repositories?: DesktopWorkspaceRepositorySelection[] }): Promise<DesktopWorkspace | null>;
   addWorkspaceRepository(id: string, input: { alias?: string; role?: WorkspaceRepositoryRole; access?: WorkspaceAccess; description?: string }): Promise<DesktopWorkspace | null>;
+  addWorkspaceRepositories?(id: string, repositories: DesktopWorkspaceRepositorySelection[]): Promise<DesktopWorkspace>;
   updateWorkspace(id: string, input: { name: string; description?: string; system?: string; instructions?: string }): Promise<DesktopWorkspace>;
   updateWorkspaceRepository(id: string, repositoryId: string, input: { alias: string; role: WorkspaceRepositoryRole; access: WorkspaceAccess; description?: string }): Promise<DesktopWorkspace>;
   setPrimaryWorkspaceRepository(id: string, repositoryId: string): Promise<DesktopWorkspace>;
