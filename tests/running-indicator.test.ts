@@ -71,7 +71,7 @@ test('运行中指示器限制回复摘要且过滤内部核验消息', () => {
   assert.equal(runningIndicatorDetails(events).length, 1);
 });
 
-test('Antigravity 运行指示器实时展示工具调用与子 Agent 进度', () => {
+test('Antigravity 运行指示器隐藏 Runtime 工具事件（与 Codex/Claude/Jinggong 一致）', () => {
   const events = [
     event('1', 'status', 'running'),
     event('2', 'tool', 'Antigravity 工具 · search_project_files'),
@@ -80,9 +80,9 @@ test('Antigravity 运行指示器实时展示工具调用与子 Agent 进度', (
   ];
   assert.deepEqual(
     runningIndicatorDetails(events, 5, 'antigravity_sdk').map(item => item.text),
-    ['调用工具：检索项目代码', '调用工具：读取项目文件', '子 Agent（architecture_researcher）已分派：调研项目架构'],
+    [],
   );
-  assert.equal(latestRunningIndicator(events, 'antigravity_sdk'), '子 Agent（architecture_researcher）已分派：调研项目架构');
+  assert.equal(latestRunningIndicator(events, 'antigravity_sdk'), '正在准备运行环境…');
 });
 
 test('运行中指示器保留最新瞬态思考与等待进度并按类别去重', () => {

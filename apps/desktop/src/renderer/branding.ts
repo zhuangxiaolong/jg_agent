@@ -83,7 +83,7 @@ export function compactToolEvent(value: string): string | null {
 }
 
 export function hidesRuntimeToolEvents(runtimeKind?: RuntimeKind): boolean {
-  return runtimeKind === 'codex' || runtimeKind === 'claude_agent_sdk' || runtimeKind === 'jinggong';
+  return runtimeKind === 'codex' || runtimeKind === 'claude_agent_sdk' || runtimeKind === 'jinggong' || runtimeKind === 'antigravity_sdk' || runtimeKind === 'antigravity_cli';
 }
 
 export function isTransientProgressStatus(text: string): boolean {
