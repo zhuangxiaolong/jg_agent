@@ -38,12 +38,14 @@ test('工作区验证主仓库 ID、仓库 ID、绝对路径和唯一别名', ()
   assert.equal(validateWorkspace({ ...workspace(), instructions: '第一行\r\n第二行' }).instructions, '第一行\n第二行');
 });
 
-test('提示上下文明确说明仓库元数据不提供 Runtime 授权', () => {
+test('提示上下文包含关联仓库路径与读取说明', () => {
   const context = buildWorkspaceContext(workspace());
   assert.equal(context.repositories.length, 2);
   const prompt = workspacePromptContext(context);
-  assert.match(prompt, /不构成 Runtime 文件访问授权/);
-  assert.doesNotMatch(prompt, /授权仓库/);
+  assert.match(prompt, /工作区关联 Git 仓库/);
+  assert.match(prompt, /D:\\code\\api/);
+  assert.match(prompt, /D:\\code\\web/);
+  assert.match(prompt, /主仓库/);
   assert.equal(workspaceRuntimeCapability(workspace()).multiRepositoryExecution, false);
 });
 

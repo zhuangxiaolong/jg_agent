@@ -316,7 +316,7 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     const parsed = z.object({ projectId: z.union([projectIdSchema, z.literal('')]), workspaceId: idSchema.optional(), baseBranch: z.string().trim().min(1).max(255).optional() }).strict().parse(input);
     const requestedWorkspaceId = parsed.workspaceId;
     const requestedWorkspace = requestedWorkspaceId ? workspaceService.getById(requestedWorkspaceId) : undefined;
-    const primaryRepo = requestedWorkspace?.repositories.find(item => item.primary) ?? requestedWorkspace?.repositories[0];
+    const primaryRepo = requestedWorkspace?.repositories.find(item => item.id === requestedWorkspace.primaryRepositoryId || item.primary) ?? requestedWorkspace?.repositories[0];
     if (requestedWorkspace && !primaryRepo) throw new Error('所选工作区还没有添加 Git 仓库，请先添加仓库');
     const projectId = parsed.projectId || undefined;
     if (!requestedWorkspace && projectId === session.projectId && !session.workspaceId) return session;

@@ -118,16 +118,18 @@ export function useSessionActions(options: {
   const configuredProvider = providerChoices.find(item => item.id === session?.providerId) || (!session?.providerId ? defaultProvider : undefined);
   const configuredModel = configuredProvider?.models.find(item => item.id === session?.model);
   const selectedProvider = providerChoices.find(item => item.id === draftProvider);
-  const projectBindingChanged = !!session && (mode === 'development' ? bindProjectId !== (session.projectId || '') : bindDeliveryProjectId !== (session.deliveryProjectId || ''));
+  const projectBindingChanged = !!session && (mode === 'development'
+    ? (bindProjectId.startsWith('workspace:') ? bindProjectId.slice('workspace:'.length) !== (session.workspaceId || '') : (bindProjectId !== (session.projectId || '') || Boolean(session.workspaceId)))
+    : bindDeliveryProjectId !== (session.deliveryProjectId || ''));
 
   useEffect(() => {
     setDraftProvider(session?.providerId || defaultProvider?.id || '');
     setDraftModel(session?.model || defaultModel?.id || '');
     setDraftSystem(session?.system || '通用');
     setDraftReasoning(session?.reasoningEffort || (!session ? defaultReasoning : ''));
-    setBindProjectId(session?.projectId || '');
+    setBindProjectId(session?.workspaceId ? `workspace:${session.workspaceId}` : (session?.projectId || ''));
     setBindDeliveryProjectId(session?.deliveryProjectId || '');
-  }, [session?.id, session?.projectId, session?.deliveryProjectId, session?.providerId, session?.model, session?.system, session?.reasoningEffort, sessionRuntimeKind, defaultProvider?.id, defaultModel?.id, defaultReasoning]);
+  }, [session?.id, session?.projectId, session?.workspaceId, session?.deliveryProjectId, session?.providerId, session?.model, session?.system, session?.reasoningEffort, sessionRuntimeKind, defaultProvider?.id, defaultModel?.id, defaultReasoning]);
 
   useEffect(() => {
     let alive = true;

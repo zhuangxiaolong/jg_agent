@@ -37,6 +37,7 @@ export interface Workspace {
 
 export interface WorkspaceContextRepository {
   alias: string;
+  name?: string;
   role: WorkspaceRepositoryRole;
   rootPath: string;
   access: WorkspaceAccess;
@@ -243,10 +244,10 @@ export function workspacePromptContext(context: WorkspaceContext): string {
   const lines = [
     `【工作区】${context.workspaceName}（ID：${context.workspaceId}）`,
     context.workspaceDescription ? `说明：${context.workspaceDescription}` : '',
-    '【工作区仓库元数据（不构成 Runtime 文件访问授权）】',
-    ...context.repositories.map(repository => `- [${repository.alias}] ${repository.role}${repository.primary ? '；主仓库' : ''}${repository.branch ? `；分支：${repository.branch}` : ''}`),
+    '【工作区关联 Git 仓库（会话已挂载以下仓库目录，可直接读取与检索）】',
+    ...context.repositories.map(repository => `- [${repository.alias}]${repository.name && repository.name !== repository.alias ? ` ${repository.name}` : ''} · 角色：${repository.role}${repository.primary ? ' · 主仓库' : ''} · 权限：${repository.access}${repository.branch ? ` · 分支：${repository.branch}` : ''} · 路径：${repository.rootPath}`),
     context.instructions ? `【工作区开发说明】\n${context.instructions}` : '',
-    '当前 Runtime 的文件访问范围仍由会话工作目录和 Runtime ACL 决定；以上工作区元数据不会扩大访问范围。',
+    '当前会话工作目录为主仓库目录；在读取权限允许的情况下，请按任务需要直接读取或搜索上述关联仓库路径。',
   ];
   return lines.filter(Boolean).join('\n');
 }
