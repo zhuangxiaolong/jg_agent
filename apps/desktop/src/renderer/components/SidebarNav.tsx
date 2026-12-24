@@ -50,7 +50,7 @@ export interface SidebarNavProps {
   onDeliveryProjectDeleted: (deletedId: string, next: Bootstrap) => void;
   onSessionDeleted: (deletedId: string, scopeProjectId: string | undefined, next: Bootstrap, isDelivery?: boolean) => void;
   onOpenSettings: () => void;
-  onOpenWorkspaceGit?: (workspace: DesktopWorkspace, repository?: DesktopWorkspaceRepository) => void;
+  onCreateWorkspaceSession?: (workspace: DesktopWorkspace, repository?: DesktopWorkspaceRepository) => void;
   onError?: (text: string) => void;
   onNotice?: (text: string) => void;
   onBeginResize: (kind: ResizeKind, event: ReactPointerEvent<HTMLButtonElement>) => void;
@@ -66,7 +66,7 @@ export function SidebarNav(props: SidebarNavProps) {
     onOpenWorkbench, onOpenSchedules, onOpenDiagnostics, onOpenUsage, onAddProject, onOpenDeliveryProjectDialog,
     onToggleProject, onToggleDeliveryProject, onSelectProject, onSelectSession, onRefresh,
     onProjectDeleted, onDeliveryProjectDeleted, onSessionDeleted, onOpenSettings,
-    onOpenWorkspaceGit, onError, onNotice,
+    onCreateWorkspaceSession, onError, onNotice,
     onBeginResize, onAdjustResize, onChangeLayout,
   } = props;
   const [expandedProjectSessions, setExpandedProjectSessions] = useState<Record<string, boolean>>({});
@@ -110,7 +110,7 @@ export function SidebarNav(props: SidebarNavProps) {
     </div>
     {newSessionMenu && <div ref={newSessionMenuRef} className="new-session-menu" role="menu" aria-label="新建会话方式" style={{ left: newSessionMenu.x, top: newSessionMenu.y } as CSSProperties} onPointerDown={event => event.stopPropagation()} onContextMenu={event => event.preventDefault()}><button type="button" role="menuitem" disabled={!data || !!busy} onClick={onOpenIndependentSession}><Icon name="chat" />新建独立会话</button>{projectId && <button type="button" role="menuitem" disabled={!data || !!busy} onClick={() => { setNewSessionMenu(null); onOpenCreateSession(projectId); }}><Icon name="folder" />新建项目会话</button>}</div>}
     <div className="project-list">
-      {mode === 'development' && <WorkspaceSidebarSection api={api} busy={!!busy} onError={text => onError?.(text)} onNotice={text => onNotice?.(text)} onOpenWorkspaceGit={onOpenWorkspaceGit} />}
+      {mode === 'development' && <WorkspaceSidebarSection api={api} busy={!!busy} onError={text => onError?.(text)} onNotice={text => onNotice?.(text)} onCreateSession={onCreateWorkspaceSession} />}
       <div className="sidebar-section projects-heading"><span>{mode === 'delivery' ? '交付项目' : '本地项目'}</span><button className="icon-button" onClick={() => { if (mode === 'delivery') onOpenDeliveryProjectDialog(); else onAddProject(); }} disabled={!!busy} title={mode === 'delivery' ? '新建交付项目' : '添加 Git 项目'} aria-label={mode === 'delivery' ? '新建交付项目' : '添加 Git 项目'}><Icon name="plus" /></button></div>
       {mode === 'development' && !data?.projects.length && <div className="sidebar-empty">可以添加 Git 项目，也可以直接创建独立会话。</div>}
       {mode === 'delivery' && !data?.deliveryProjects?.length && <div className="sidebar-empty">创建交付项目后，可将交付会话归入项目。</div>}

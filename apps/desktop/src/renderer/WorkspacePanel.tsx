@@ -31,13 +31,13 @@ export function WorkspaceSidebarSection({
   busy,
   onError,
   onNotice,
-  onOpenWorkspaceGit,
+  onCreateSession,
 }: {
   api: DesktopApi;
   busy: boolean;
   onError: (text: string) => void;
   onNotice: (text: string) => void;
-  onOpenWorkspaceGit?: (workspace: DesktopWorkspace, repository?: DesktopWorkspaceRepository) => void;
+  onCreateSession?: (workspace: DesktopWorkspace, repository?: DesktopWorkspaceRepository) => void;
 }) {
   const [workspaces, setWorkspaces] = useState<DesktopWorkspace[]>([]);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -51,11 +51,14 @@ export function WorkspaceSidebarSection({
   const [submitting, setSubmitting] = useState(false);
   const [renamingId, setRenamingId] = useState('');
   const [renameValue, setRenameValue] = useState('');
+  const [renamingRepoKey, setRenamingRepoKey] = useState('');
+  const [renameRepoValue, setRenameRepoValue] = useState('');
   const [contextMenu, setContextMenu] = useState<{ workspace: DesktopWorkspace; x: number; y: number } | null>(null);
+  const [repoContextMenu, setRepoContextMenu] = useState<{ workspace: DesktopWorkspace; repository: DesktopWorkspaceRepository; x: number; y: number } | null>(null);
 
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
+    if (!contextMenu && !repoContextMenu) return;
+    const close = () => { setContextMenu(null); setRepoContextMenu(null); };
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') close(); };
     document.addEventListener('pointerdown', close);
     document.addEventListener('keydown', onKey);
@@ -63,7 +66,7 @@ export function WorkspaceSidebarSection({
       document.removeEventListener('pointerdown', close);
       document.removeEventListener('keydown', onKey);
     };
-  }, [contextMenu]);
+  }, [contextMenu, repoContextMenu]);
 
   const load = useCallback(async () => {
     try {
@@ -172,6 +175,28 @@ export function WorkspaceSidebarSection({
     }
   }
 
+  async function handleRenameRepoSubmit(event: FormEvent, ws: DesktopWorkspace, repo: DesktopWorkspaceRepository) {
+    event.preventDefault();
+    const nextAlias = renameRepoValue.trim();
+    if (!nextAlias) return;
+    setSubmitting(true);
+    try {
+      const updated = await api.updateWorkspaceRepository(ws.id, repo.id, {
+        alias: nextAlias,
+        role: repo.role,
+        access: repo.access,
+        ...(repo.description ? { description: repo.description } : {}),
+      });
+      setWorkspaces(current => current.map(item => item.id === updated.id ? updated : item));
+      setRenamingRepoKey('');
+      onNotice(`仓库已重命名为“${nextAlias}”。`);
+    } catch (reason) {
+      onError(message(reason));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   return <section className="workspace-sidebar-section" aria-label="多仓库工作区">
     <div className="sidebar-section projects-heading">
       <span>工作区（多仓）</span>
@@ -182,7 +207,7 @@ export function WorkspaceSidebarSection({
       const isOpen = expanded[ws.id] !== false;
       const isRenaming = renamingId === ws.id;
       return <div className="project-group" key={ws.id}>
-        <div className="project-row" onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setContextMenu({ workspace: ws, x: event.clientX, y: event.clientY }); }}>
+        <div className="project-row" onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setRepoContextMenu(null); setContextMenu({ workspace: ws, x: event.clientX, y: event.clientY }); }}>
           {isRenaming ? (
             <form className="project-rename-form" onSubmit={e => void handleRenameSubmit(e, ws)}>
               <input aria-label="工作区名称" value={renameValue} onChange={e => setRenameValue(e.target.value)} autoFocus required maxLength={100} disabled={submitting} onKeyDown={e => { if (e.key === 'Escape' && !submitting) setRenamingId(''); }} />
@@ -193,7 +218,7 @@ export function WorkspaceSidebarSection({
               </div>
             </form>
           ) : (
-            <button type="button" className="project-item" aria-expanded={isOpen} onClick={() => setExpanded(current => ({ ...current, [ws.id]: !isOpen }))} title={`${ws.name}（${ws.repositories.length} 个仓库）· 右键可重命名/管理`}>
+            <button type="button" className="project-item" aria-expanded={isOpen} onClick={() => setExpanded(current => ({ ...current, [ws.id]: !isOpen }))} title={`${ws.name}（${ws.repositories.length} 个仓库）· 右键可重命名/新建会话/添加仓库`}>
               <Icon name="folder" />
               <span>{ws.name}</span>
               <span className={`project-chevron ${isOpen ? 'expanded' : ''}`}><Icon name="chevron" /></span>
@@ -202,23 +227,45 @@ export function WorkspaceSidebarSection({
         </div>
         {isOpen && <div style={{ paddingLeft: 14 }}>
           {ws.repositories.length === 0 && <div className="sidebar-empty" style={{ padding: '4px 8px' }}>右键工作区可添加仓库</div>}
-          {ws.repositories.map(repo => (
-            <div className="project-row" key={repo.id}>
-              <button type="button" className="project-item" title={`${repo.alias} · ${repo.rootPath}\n分支：${repo.currentBranch || '未知'} · ${repo.access === 'write' ? '可写' : '只读'}`} onClick={() => onOpenWorkspaceGit?.(ws, repo)}>
-                <Icon name="branch" />
-                <span>{repo.alias}</span>
-              </button>
-            </div>
-          ))}
+          {ws.repositories.map(repo => {
+            const repoKey = `${ws.id}:${repo.id}`;
+            const isRenamingRepo = renamingRepoKey === repoKey;
+            return <div className="project-row" key={repo.id} onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setContextMenu(null); setRepoContextMenu({ workspace: ws, repository: repo, x: event.clientX, y: event.clientY }); }}>
+              {isRenamingRepo ? (
+                <form className="project-rename-form" onSubmit={e => void handleRenameRepoSubmit(e, ws, repo)}>
+                  <input aria-label="仓库显示名称" value={renameRepoValue} onChange={e => setRenameRepoValue(e.target.value)} autoFocus required maxLength={64} disabled={submitting} onKeyDown={e => { if (e.key === 'Escape' && !submitting) setRenamingRepoKey(''); }} />
+                  <div>
+                    <span>仅修改显示名称，仓库目录保持原样。</span>
+                    <button className="icon-button" type="submit" disabled={submitting || !renameRepoValue.trim()} aria-label="保存仓库名称"><Icon name="check" /></button>
+                    <button className="icon-button" type="button" disabled={submitting} onClick={() => setRenamingRepoKey('')} aria-label="取消重命名"><Icon name="close" /></button>
+                  </div>
+                </form>
+              ) : (
+                <button type="button" className="project-item" title={`${repo.alias} · ${repo.rootPath}\n分支：${repo.currentBranch || '未知'} · 右键可重命名/新建会话/删除`} onClick={() => onCreateSession?.(ws, repo)}>
+                  <Icon name="branch" />
+                  <span>{repo.alias}</span>
+                </button>
+              )}
+            </div>;
+          })}
         </div>}
       </div>;
     })}
 
     {contextMenu && (
-      <div className="file-context-menu" role="menu" aria-label={`工作区操作：${contextMenu.workspace.name}`} style={{ left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 200)), top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 180)) }} onPointerDown={e => e.stopPropagation()} onContextMenu={e => e.preventDefault()}>
+      <div className="file-context-menu" role="menu" aria-label={`工作区操作：${contextMenu.workspace.name}`} style={{ left: Math.min(contextMenu.x, Math.max(8, window.innerWidth - 200)), top: Math.min(contextMenu.y, Math.max(8, window.innerHeight - 220)) }} onPointerDown={e => e.stopPropagation()} onContextMenu={e => e.preventDefault()}>
+        <button type="button" role="menuitem" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); onCreateSession?.(ws); }}><Icon name="plus" />新建会话</button>
         <button type="button" role="menuitem" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); setRenameValue(ws.name); setRenamingId(ws.id); }}><Icon name="edit" />重命名</button>
         <button type="button" role="menuitem" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); setRepoRole(ws.repositories.some(r => r.role === 'backend') ? 'frontend' : 'backend'); setRepoAlias(''); setAddRepoFor(ws); }}><Icon name="plus" />添加仓库</button>
         <button type="button" role="menuitem" className="danger-menu-item" onClick={() => { const ws = contextMenu.workspace; setContextMenu(null); void handleDeleteWorkspace(ws); }}><Icon name="close" />删除工作区</button>
+      </div>
+    )}
+
+    {repoContextMenu && (
+      <div className="file-context-menu" role="menu" aria-label={`仓库操作：${repoContextMenu.repository.alias}`} style={{ left: Math.min(repoContextMenu.x, Math.max(8, window.innerWidth - 200)), top: Math.min(repoContextMenu.y, Math.max(8, window.innerHeight - 180)) }} onPointerDown={e => e.stopPropagation()} onContextMenu={e => e.preventDefault()}>
+        <button type="button" role="menuitem" onClick={() => { const { workspace, repository } = repoContextMenu; setRepoContextMenu(null); onCreateSession?.(workspace, repository); }}><Icon name="plus" />新建会话</button>
+        <button type="button" role="menuitem" onClick={() => { const { workspace, repository } = repoContextMenu; setRepoContextMenu(null); setRenameRepoValue(repository.alias); setRenamingRepoKey(`${workspace.id}:${repository.id}`); }}><Icon name="edit" />重命名</button>
+        <button type="button" role="menuitem" className="danger-menu-item" onClick={() => { const { workspace, repository } = repoContextMenu; setRepoContextMenu(null); void handleRemoveRepo(workspace, repository); }}><Icon name="close" />移除项目</button>
       </div>
     )}
 

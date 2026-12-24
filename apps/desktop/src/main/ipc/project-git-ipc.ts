@@ -108,12 +108,10 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
 
   handle('workspace:list', () => workspaceService.list());
   handle('workspace:create', async (input: unknown) => {
-    assertIdle();
     const value = z.object({ name: z.string().trim().min(1).max(100), description: z.string().max(4000).optional(), system: z.string().max(100).optional(), instructions: z.string().max(20000).optional(), alias: z.string().max(64).optional(), role: workspaceRoleSchema.optional(), access: workspaceAccessSchema.optional() }).parse(input) as { name: string; description?: string; system?: string; instructions?: string; alias?: string; role?: WorkspaceRepositoryRole; access?: WorkspaceAccess };
     return workspaceService.create(value);
   });
   handle('workspace:add-repository', async (idValue: unknown, input: unknown) => {
-    assertIdle();
     const id = idSchema.parse(idValue);
     const value = z.object({ alias: z.string().max(64).optional(), role: workspaceRoleSchema.optional(), access: workspaceAccessSchema.optional(), description: z.string().max(2000).optional() }).parse(input) as { alias?: string; role?: WorkspaceRepositoryRole; access?: WorkspaceAccess; description?: string };
     const selected = await dialog.showOpenDialog(getWindow(), { title: '选择要加入的 Git 仓库', properties: ['openDirectory'] });
@@ -121,23 +119,18 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     return workspaceService.addRepository(id, { ...value, selectedPath: selected.filePaths[0] });
   });
   handle('workspace:update', (idValue: unknown, input: unknown) => {
-    assertIdle();
     return workspaceService.update(idSchema.parse(idValue), z.object({ name: z.string().trim().min(1).max(100), description: z.string().max(4000).optional(), system: z.string().max(100).optional(), instructions: z.string().max(20000).optional() }).parse(input));
   });
   handle('workspace:update-repository', (idValue: unknown, repositoryIdValue: unknown, input: unknown) => {
-    assertIdle();
     return workspaceService.updateRepository(idSchema.parse(idValue), idSchema.parse(repositoryIdValue), z.object({ alias: z.string().trim().min(1).max(64), role: workspaceRoleSchema, access: workspaceAccessSchema, description: z.string().max(2000).optional() }).parse(input));
   });
   handle('workspace:set-primary', (idValue: unknown, repositoryIdValue: unknown) => {
-    assertIdle();
     return workspaceService.setPrimaryRepository(idSchema.parse(idValue), idSchema.parse(repositoryIdValue));
   });
   handle('workspace:remove-repository', (idValue: unknown, repositoryIdValue: unknown) => {
-    assertIdle();
     return workspaceService.removeRepository(idSchema.parse(idValue), idSchema.parse(repositoryIdValue));
   });
   handle('workspace:delete', (idValue: unknown) => {
-    assertIdle();
     return workspaceService.delete(idSchema.parse(idValue));
   });
   handle('workspace:refresh-repository', (idValue: unknown, repositoryIdValue: unknown) => workspaceService.refreshRepository(idSchema.parse(idValue), idSchema.parse(repositoryIdValue)));
