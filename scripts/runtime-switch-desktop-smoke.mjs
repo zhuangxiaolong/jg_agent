@@ -13,7 +13,7 @@ const main = path.join(root, 'main.cjs'), bootstrap = path.join(root, 'bootstrap
 const sdk = path.join(root, 'node_modules/@anthropic-ai/claude-agent-sdk');
 const checks = [], logs = [];
 await Promise.all([mkdir(home), mkdir(path.join(root, 'appdata')), mkdir(path.join(root, 'localappdata')), mkdir(sdk, { recursive: true }), mkdir(output, { recursive: true })]);
-await writeFile(path.join(sdk, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-agent-sdk', version: '0.3.347', type: 'module', exports: './index.mjs' }));
+await writeFile(path.join(sdk, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-agent-sdk', version: '0.3.358', type: 'module', exports: './index.mjs' }));
 await writeFile(path.join(sdk, 'index.mjs'), [
   "import {randomUUID} from 'node:crypto';",
   "export const tool=(name,description,inputSchema,handler)=>({name,description,inputSchema,handler});",
@@ -57,7 +57,7 @@ try {
           const message = JSON.parse(line), params = message.params ?? {};
           if (message.id === undefined) continue;
           item.calls.push({ method: message.method, params });
-          if (message.method === 'initialize') reply(message.id, { userAgent: item.kind === 'jinggong' ? 'jinggong_runtime/0.1.0' : 'codex_cli_rs/0.177.4' });
+          if (message.method === 'initialize') reply(message.id, { userAgent: item.kind === 'jinggong' ? 'jinggong_runtime/0.1.0' : 'codex_cli_rs/0.180.0' });
           else if (message.method === 'thread/start' || message.method === 'thread/resume') {
             item.threadId = params.threadId ?? randomUUID();
             reply(message.id, { thread: { id: item.threadId, environments: [{ environmentId: 'local', cwd: params.cwd, runtimeWorkspaceRoots: [params.cwd] }] }, cwd: params.cwd, sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never' });

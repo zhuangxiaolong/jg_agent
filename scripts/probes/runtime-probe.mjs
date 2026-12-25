@@ -234,7 +234,7 @@ try {
     capabilities: { experimentalApi: true, requestAttestation: false },
   });
   const expectedAgent = kind === 'codex'
-    ? typeof init?.userAgent === 'string' && /\/0\.177\.4 /.test(init.userAgent) && !init.userAgent.startsWith('jinggong_runtime/')
+    ? typeof init?.userAgent === 'string' && /\/0\.180\.0 /.test(init.userAgent) && !init.userAgent.startsWith('jinggong_runtime/')
     : typeof init?.userAgent === 'string' && init.userAgent.startsWith('jinggong_runtime/0.1.0');
   check('initialize', expectedAgent, {
     userAgent: init?.userAgent,

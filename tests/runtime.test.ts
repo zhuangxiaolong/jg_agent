@@ -20,7 +20,7 @@ test('JSONL 协议处理跨行分帧和超长行', () => {
 });
 
 test('Runtime 保持长 SSE 空闲保护，并将中转站 API 重试限定为十次', () => {
-  assert.equal(CODEX_RUNTIME_VERSION, '0.177.4');
+  assert.equal(CODEX_RUNTIME_VERSION, '0.180.0');
   assert.equal(CODEX_STREAM_IDLE_TIMEOUT_MS, 24 * 60 * 60 * 1000);
   assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.request_max_retries'], 10);
   assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.stream_max_retries'], 10);
@@ -113,7 +113,7 @@ test('真实 Windows Codex 固定版本、完整开发会话、凭据缺失和�
   try {
     const health = await runtime.checkRuntime();
     assert.equal(health.available, true);
-    assert.equal(health.version, '0.177.4');
+    assert.equal(health.version, '0.180.0');
     assert.equal(health.compatible, true);
     await runtime.start();
     const threadId = await runtime.startSession(workspace);
@@ -287,7 +287,7 @@ test('Runtime 关闭后回收 CLI 子进程，CLI 仍可独立调用', { timeout
     assert.equal(result.code, 0, '关闭 Runtime 后 Codex CLI 应正常退出');
     assert.equal((runtime as any).child, undefined);
     const version = await execute(executable, ['--version'], { env: runtimeEnvironment(path.join(root, 'independent-home')), windowsHide: true, timeout: 10000 });
-    assert.match(version.stdout, /0\.177\.4/);
+    assert.match(version.stdout, /0\.180\.0/);
   } finally { await runtime.close(); }
 });
 

@@ -80,13 +80,13 @@ test('Claude Runtime 必须校验原生二进制哈希和资源清单', async ()
     await writeFile(executable, content);
     const manifest = {
       runtimeId: 'claude_agent_sdk',
-      runtimeVersion: '2.1.347',
-      sdkVersion: '0.3.347',
+      runtimeVersion: '2.1.358',
+      sdkVersion: '0.3.358',
       files: [{ path: relative, sha256: createHash('sha256').update(content).digest('hex') }],
     };
     await writeFile(path.join(root, 'manifest.json'), JSON.stringify(manifest));
 
-    assert.equal(verifyRuntimeManifest(root, 'claude_agent_sdk', relative).runtimeVersion, '2.1.347');
+    assert.equal(verifyRuntimeManifest(root, 'claude_agent_sdk', relative).runtimeVersion, '2.1.358');
     await writeFile(executable, 'tampered');
     assert.throws(() => verifyRuntimeManifest(root, 'claude_agent_sdk', relative), /完整性校验失败/);
     await writeFile(executable, content);
@@ -102,7 +102,7 @@ test('Claude Runtime 即使清单哈希匹配也拒绝被截断的可执行文�
     await mkdir(path.join(root, 'bin'));
     await writeFile(path.join(root, 'bin/claude.exe'), content);
     await writeFile(path.join(root, 'manifest.json'), JSON.stringify({
-      runtimeId: 'claude_agent_sdk', runtimeVersion: '2.1.347',
+      runtimeId: 'claude_agent_sdk', runtimeVersion: '2.1.358',
       files: [{ path: 'bin/claude.exe', sha256: createHash('sha256').update(content).digest('hex') }],
     }));
     assert.throws(() => verifyRuntimeManifest(root, 'claude_agent_sdk', 'bin/claude.exe'), /文件可能被截断/);
@@ -182,7 +182,7 @@ test('异步Claude PE校验与同步规则一致，匹配哈希也不能接受�
     ];
     for (const item of cases) {
       await writeFile(path.join(root, relative), item.content);
-      await writeFile(path.join(root, 'manifest.json'), JSON.stringify({ runtimeId: 'claude_agent_sdk', runtimeVersion: '2.1.347', files: [{ path: relative, sha256: createHash('sha256').update(item.content).digest('hex') }] }));
+      await writeFile(path.join(root, 'manifest.json'), JSON.stringify({ runtimeId: 'claude_agent_sdk', runtimeVersion: '2.1.358', files: [{ path: relative, sha256: createHash('sha256').update(item.content).digest('hex') }] }));
       if (item.error) {
         assert.throws(() => verifyRuntimeManifest(root, 'claude_agent_sdk', relative), item.error);
         await assert.rejects(verifyRuntimeManifestAsync(root, 'claude_agent_sdk', relative), item.error);

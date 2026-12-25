@@ -19,7 +19,7 @@ import { normalizeRuntimeUsage, type RuntimeUsage } from '../../domain/src/usage
 
 export type { AuthorizedDirectory, AuthorizedDirectoryPolicy } from './authorized-directory-broker';
 
-export const CODEX_RUNTIME_VERSION = '0.177.4';
+export const CODEX_RUNTIME_VERSION = '0.180.0';
 export const RUNTIME_CAPABILITIES_VERSION = 10;
 // Codex 内部的模型 SSE 可能在命令执行、数据库操作或网络抖动期间长时间没有增量。
 // 这里不设置短任务时限；24 小时只作为协议层的最长空闲保护，避免断线后无限挂起。

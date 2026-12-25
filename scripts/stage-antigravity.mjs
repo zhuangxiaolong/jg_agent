@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { validateWindowsX64Executable } from './windows-executable.mjs';
 
-const pythonVersion = '3.13.13';
+const pythonVersion = '3.13.17';
 const sdkVersion = '0.1.24';
 const pythonZip = `python-${pythonVersion}-embed-amd64.zip`;
 const sdkWheel = `google_antigravity-${sdkVersion}-py3-none-win_amd64.whl`;
@@ -57,7 +57,7 @@ export async function stageAntigravity(runtimeRoot) {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Antigravity 打包需要 Windows x64 构建主机');
   await mkdir(downloadRoot, { recursive: true });
   const [pythonArchive, wheel] = await Promise.all([
-    download(pythonZip, `https://www.python.org/ftp/python/${pythonVersion}/${pythonZip}`, '8766a8775746235e23cf5aee5027ab1060bb981d93110577adcf3508aa0cbd55'),
+    download(pythonZip, `https://www.python.org/ftp/python/${pythonVersion}/${pythonZip}`, '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'),
     download(sdkWheel, 'https://files.pythonhosted.org/packages/37/63/de80a45b2fad18f5e97cfc12a25436b6498669fe5eb8c6694e386b48d6d8/google_antigravity-0.1.24-py3-none-win_amd64.whl', 'cc2d2af2cbc260d9a9f6c95e7b844185dad29b44760c1e3884d2cb001f55adb8'),
   ]);
   const target = path.join(runtimeRoot, 'antigravity_sdk');

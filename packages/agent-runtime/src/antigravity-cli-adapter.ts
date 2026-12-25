@@ -9,7 +9,7 @@ import { redactRuntimeText, type RuntimeEvent, type RuntimeOptions } from './ind
 import { INTERACTIVE_GUIDANCE_INSTRUCTIONS } from './interactive-guidance';
 import type { RuntimeAdapter } from './manager';
 
-export const ANTIGRAVITY_CLI_VERSION = '1.5.29';
+export const ANTIGRAVITY_CLI_VERSION = '1.5.30';
 export const ANTIGRAVITY_CLI_CAPABILITIES_VERSION = 1;
 const MAX_LINE_BYTES = 1024 * 1024;
 const nativeId = z.string().uuid();

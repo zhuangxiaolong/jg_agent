@@ -26,7 +26,7 @@ interface ClaudeImageBlock {
 }
 
 /** 当前 PoC 锁定的官方 SDK 版本。正式打包时必须与 native binary 一起锁定。 */
-export const CLAUDE_AGENT_SDK_RUNTIME_VERSION = '0.3.347';
+export const CLAUDE_AGENT_SDK_RUNTIME_VERSION = '0.3.358';
 export const CLAUDE_AGENT_SDK_RUNTIME_KIND = 'claude_agent_sdk' as RuntimeKind;
 const CLAUDE_BROWSER_TOOL_NAME = `mcp__jinggong_browser__${BROWSER_TOOL.name}`;
 const CLAUDE_SUBAGENT_READONLY_TOOLS = ['Read', 'Grep', 'Glob'];
