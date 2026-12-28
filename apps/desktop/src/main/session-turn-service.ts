@@ -211,6 +211,8 @@ function cliConfigArgs(profile: { baseUrl: string; models: string[] }, runtimeAc
     'analytics.enabled': false, check_for_update_on_startup: false, web_search: 'live',
     'features.shell_tool': true, 'features.code_mode': true, 'features.code_mode_host': true,
     'features.multi_agent': false, 'features.multi_agent_v2': false,
+    // 与 App Server 保持一致，避免 CLI 触发第三方中转站 /models 拉取并覆盖共享 models_cache.json。
+    'features.api_key_model_discovery': false,
   };
   return Object.entries(overrides).flatMap(([key, value]) => ['-c', `${key}=${JSON.stringify(value)}`]);
 }

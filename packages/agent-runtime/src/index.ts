@@ -156,6 +156,8 @@ export function runtimeConfigOverrides(options: Pick<RuntimeOptions, 'shellToolE
     'features.view_image': false, 'features.workspace_dependencies': false,
     'features.memories': false, 'features.skill_search': false,
     'features.skip_host_skill_discovery': true,
+    // 禁止 Codex 向第三方中转站拉取 /models，避免其异常目录元数据污染共享 models_cache.json 并覆盖用户所选推理强度。
+    'features.api_key_model_discovery': false,
     'shell_environment_policy.inherit': 'core',
     'shell_environment_policy.exclude': ['JINGGONG_MODEL_API_KEY'],
   };

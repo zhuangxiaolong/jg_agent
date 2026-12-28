@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { CodexRuntime } from '../packages/agent-runtime/src';
+import { CodexRuntime, runtimeConfigOverrides } from '../packages/agent-runtime/src';
 import type { ReasoningEffort } from '../packages/domain/src';
 
 test('思考强度逐档原样传turn/start.effort，默认不传，服务端不支持时明确失败且不降档', async () => {
@@ -34,4 +34,9 @@ test('未知思考档位在发送RPC前拒绝', async () => {
     assert.equal(called, false);
     await runtime.close();
   }
+});
+
+test('关闭 API Key 远端模型目录发现，避免第三方中转站元数据覆盖所选推理强度', () => {
+  assert.equal(runtimeConfigOverrides({})['features.api_key_model_discovery'], false);
+  assert.equal(runtimeConfigOverrides({ delegationMode: 'native' })['features.api_key_model_discovery'], false);
 });
