@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Session } from '../packages/domain/src';
-import type { DeliverySchedule, DeliveryScheduleView } from '../packages/domain/src/delivery-schedules';
+import { shouldSuppressScheduleSessionNotification, type DeliverySchedule, type DeliveryScheduleView } from '../packages/domain/src/delivery-schedules';
 import { DeliverySchedules, nextDeliveryRun, resolveDeliveryScheduleProvider } from '../apps/desktop/src/main/delivery-schedules';
 
 test('按本机日历计算下一次执行，拒绝无效的一次性日期', () => {
@@ -76,6 +76,9 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     const legacyView = (handlers.get('delivery-schedule:list')!() as DeliveryScheduleView[]).find(task => task.id === legacyId);
     assert.equal(legacyView?.enabled, false);
     assert.equal(legacyView?.nextRunAt, undefined);
+    assert.equal(legacyView?.notificationMode, 'error_only');
+    assert.equal(tasks[0].notificationMode, 'error_only');
+    assert.throws(() => handlers.get('delivery-schedule:save')!({ ...input, notificationMode: 'invalid' }), /有效的消息提示方式/);
     assert.deepEqual(dispatched, []);
     assert.equal(JSON.stringify(tasks[0].lastRun), undefined);
     t.mock.timers.tick(5000);
@@ -99,16 +102,75 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     assert.equal(result.model, model);
     assert.equal(result.reasoningEffort, 'high');
     const { name, prompt, schedule } = result;
-    handlers.get('delivery-schedule:save')!({ name, prompt, schedule, runtimeKind: 'codex' }, result.id);
+    handlers.get('delivery-schedule:save')!({ name, prompt, schedule, runtimeKind: 'codex', notificationMode: 'always' }, result.id);
     assert.equal(tasks[0].providerId, undefined);
     assert.equal(tasks[0].model, undefined);
     assert.equal(tasks[0].reasoningEffort, undefined);
+    assert.equal(tasks[0].notificationMode, 'always');
+    handlers.get('delivery-schedule:save')!({ name, prompt, schedule, runtimeKind: 'codex' }, result.id);
+    assert.equal(tasks[0].notificationMode, 'error_only');
 
     handlers.get('delivery-schedule:save')!({ name: legacy.name, prompt: legacy.prompt, runtimeKind: 'claude_agent_sdk', schedule: legacy.schedule }, legacyId);
     assert.equal(tasks[1].enabled, false);
     handlers.get('delivery-schedule:enable')!(legacyId, true);
     assert.equal(tasks[1].enabled, true);
     assert.equal(tasks[1].nextRunAt, new Date(2026, 11, 3, 8).toISOString());
+  } finally {
+    scheduler.stop();
+  }
+});
+
+test('定时任务消息提示策略：默认报错才提示并抑制完成与审批提醒', () => {
+  assert.equal(shouldSuppressScheduleSessionNotification({ notificationMode: 'error_only', eventType: 'completed' }), true);
+  assert.equal(shouldSuppressScheduleSessionNotification({ notificationMode: 'error_only', eventType: 'waiting-approval' }), true);
+  assert.equal(shouldSuppressScheduleSessionNotification({ notificationMode: 'error_only', eventType: 'failed' }), false);
+  assert.equal(shouldSuppressScheduleSessionNotification({ notificationMode: 'error_only', eventType: 'interrupted' }), false);
+
+  assert.equal(shouldSuppressScheduleSessionNotification({ notificationMode: 'always', eventType: 'completed' }), false);
+  assert.equal(shouldSuppressScheduleSessionNotification({ notificationMode: 'always', eventType: 'waiting-approval' }), false);
+  assert.equal(shouldSuppressScheduleSessionNotification({ notificationMode: 'always', eventType: 'failed' }), false);
+  assert.equal(shouldSuppressScheduleSessionNotification({ notificationMode: 'always', eventType: 'interrupted' }), false);
+
+  assert.equal(shouldSuppressScheduleSessionNotification({ notificationMode: undefined, eventType: 'completed' }), false);
+});
+
+test('定时任务启动异常时触发 onError 通知回调', async () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  let tasks: DeliverySchedule[] = [];
+  const errors: Array<{ name: string; error: string }> = [];
+  const scheduler = new DeliverySchedules({
+    handle: (channel, fn) => handlers.set(channel, fn),
+    providers: () => [],
+    store: {
+      listDeliverySchedules: () => structuredClone(tasks),
+      saveDeliverySchedules: next => { tasks = structuredClone(next); },
+      listDeliveryTaskProjects: () => [],
+      getSession: () => undefined,
+    },
+    createSession: async () => { throw new Error('模拟创建会话失败'); },
+    sendTurn: async () => undefined,
+    canStart: () => true,
+    isSessionRunning: () => false,
+    onSessionCreated: () => {},
+    onChanged: () => {},
+    onError: (task, error) => { errors.push({ name: task.name, error }); },
+    assertCleanText: () => {},
+    clean: value => value,
+  });
+  try {
+    handlers.get('delivery-schedule:save')!({
+      name: '异常任务',
+      prompt: '检查状态',
+      runtimeKind: 'codex',
+      notificationMode: 'error_only',
+      schedule: { frequency: 'daily', time: '23:59' },
+    });
+    handlers.get('delivery-schedule:run')!(tasks[0].id);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].name, '异常任务');
+    assert.match(errors[0].error, /模拟创建会话失败/);
+    assert.equal(tasks[0].lastRun?.error, '模拟创建会话失败');
   } finally {
     scheduler.stop();
   }

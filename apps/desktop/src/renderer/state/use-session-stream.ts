@@ -94,12 +94,18 @@ export function useSessionStream(options: {
   const conversationVisibleRef = useRef(conversationVisible);
   conversationVisibleRef.current = conversationVisible;
   const sessionNames = useRef(new Map<string, string>());
+  const scheduledSessionIdsRef = useRef(new Set<string>());
   const completionSoundRef = useRef<CompletionSound>('chime');
   const onSessionResetRef = useRef(onSessionReset);
   onSessionResetRef.current = onSessionReset;
 
   useEffect(() => {
-    for (const item of data?.sessions ?? []) runtimeKindsRef.current.set(item.id, item.runtimeKind ?? 'codex');
+    const scheduled = new Set<string>();
+    for (const item of data?.sessions ?? []) {
+      runtimeKindsRef.current.set(item.id, item.runtimeKind ?? 'codex');
+      if (item.deliveryScheduleId || item.deliveryScheduleNotificationMode) scheduled.add(item.id);
+    }
+    scheduledSessionIdsRef.current = scheduled;
     sessionNames.current = new Map(data?.sessions.map(item => [item.id, sessionDisplayName(item)]) ?? []);
   }, [data?.sessions]);
   completionSoundRef.current = data?.settings?.preferences.completionSound ?? 'chime';
@@ -185,12 +191,14 @@ export function useSessionStream(options: {
         if (event.text !== 'waiting-approval') attentionNotifiedSessions.current.delete(event.sessionId);
         else if (!attentionNotifiedSessions.current.has(event.sessionId)) {
           attentionNotifiedSessions.current.add(event.sessionId);
-          const otherSession = modeSnapshots.current[otherMode]?.sessions.find(item => item.id === event.sessionId);
-          const inOtherMode = !visibleSessionIds.current.has(event.sessionId);
-          const name = sessionNames.current.get(event.sessionId) || (otherSession ? sessionDisplayName(otherSession) : '后台会话');
-          setNotice(inOtherMode ? `${otherModeLabel}会话「${name}」等待您选择或输入。` : `会话「${name}」等待您选择或输入。`);
-          void api.notifyActionRequired((inOtherMode ? `${otherModeLabel}：${name}` : name).slice(0, 120)).catch(() => {});
-          playCompletionSound('bright');
+          if (!event.suppressNotification) {
+            const otherSession = modeSnapshots.current[otherMode]?.sessions.find(item => item.id === event.sessionId);
+            const inOtherMode = !visibleSessionIds.current.has(event.sessionId);
+            const name = sessionNames.current.get(event.sessionId) || (otherSession ? sessionDisplayName(otherSession) : '后台会话');
+            setNotice(inOtherMode ? `${otherModeLabel}会话「${name}」等待您选择或输入。` : `会话「${name}」等待您选择或输入。`);
+            void api.notifyActionRequired((inOtherMode ? `${otherModeLabel}：${name}` : name).slice(0, 120)).catch(() => {});
+            playCompletionSound('bright');
+          }
         }
       }
       let wasRunning = false;
@@ -214,10 +222,14 @@ export function useSessionStream(options: {
           const otherSnapshot = modeSnapshots.current[otherMode];
           const otherSession = otherSnapshot?.sessions.find(item => item.id === event.sessionId);
           if (event.text === 'completed') {
-            modeSnapshots.current[otherMode] = updateCachedModeSession(otherSnapshot, event.sessionId, { status: 'completed', unreadCompletionId: event.id });
-            markUnreadSession(otherMode, event.sessionId, event.id);
+            const suppress = Boolean(event.suppressNotification);
+            modeSnapshots.current[otherMode] = updateCachedModeSession(otherSnapshot, event.sessionId, {
+              status: 'completed',
+              unreadCompletionId: suppress ? undefined : event.id,
+            });
+            if (!suppress) markUnreadSession(otherMode, event.sessionId, event.id);
             if (!otherSession) void loadModeSnapshot(otherMode).catch(() => undefined);
-            if (wasRunning) {
+            if (wasRunning && !suppress) {
               const name = otherSession ? sessionDisplayName(otherSession) : '后台会话';
               const notifyName = `${otherModeLabel}：${name}`;
               setNotice(`${otherModeLabel}会话「${name}」已完成。`);
@@ -226,6 +238,11 @@ export function useSessionStream(options: {
             }
           } else {
             modeSnapshots.current[otherMode] = updateCachedModeSession(otherSnapshot, event.sessionId, { status: event.text as SessionStatus });
+            if (event.text === 'failed' && wasRunning && (otherSession?.deliveryScheduleId || otherSession?.deliveryScheduleNotificationMode)) {
+              const name = otherSession ? sessionDisplayName(otherSession) : '后台定时任务';
+              setNotice(`${otherModeLabel}定时任务「${name}」执行失败，请查看会话详情。`);
+              playCompletionSound('bright');
+            }
           }
         }
         return;
@@ -239,7 +256,8 @@ export function useSessionStream(options: {
       } else if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) {
         if (wasRunning && event.text === 'completed') {
           if (mode === 'development') void refreshDiffRef.current(event.sessionId);
-          const markUnread = shouldMarkSessionCompletionUnread({
+          const suppress = Boolean(event.suppressNotification);
+          const markUnread = !suppress && shouldMarkSessionCompletionUnread({
             sessionId: event.sessionId,
             activeSessionId: selectedSessionRef.current,
             inCurrentMode: true,
@@ -249,7 +267,7 @@ export function useSessionStream(options: {
             markUnreadSession(mode, event.sessionId, event.id);
           } else {
             clearUnreadSession(event.sessionId, mode);
-            void api.markSessionRead(event.sessionId, event.id).catch(() => {});
+            if (!suppress) void api.markSessionRead(event.sessionId, event.id).catch(() => {});
           }
           modeSnapshots.current[mode] = updateCachedModeSession(modeSnapshots.current[mode], event.sessionId, {
             status: 'completed',
@@ -260,10 +278,16 @@ export function useSessionStream(options: {
             if (!alive) return;
             setData(current => current?.mode === mode ? { ...current, settings } : current);
           }).catch(() => {});
-          const name = sessionNames.current.get(event.sessionId) || '当前会话';
-          setNotice(`会话「${name}」已完成。`);
-          void api.notifyCompletion(name.length > 120 ? `${name.slice(0, 119)}…` : name).catch(() => {});
-          playCompletionSound(completionSoundRef.current);
+          if (!suppress) {
+            const name = sessionNames.current.get(event.sessionId) || '当前会话';
+            setNotice(`会话「${name}」已完成。`);
+            void api.notifyCompletion(name.length > 120 ? `${name.slice(0, 119)}…` : name).catch(() => {});
+            playCompletionSound(completionSoundRef.current);
+          }
+        } else if (wasRunning && event.text === 'failed' && scheduledSessionIdsRef.current.has(event.sessionId)) {
+          const name = sessionNames.current.get(event.sessionId) || '定时任务';
+          setNotice(`定时任务「${name}」执行失败，请查看会话详情。`);
+          playCompletionSound('bright');
         }
       }
       if (event.type === 'status' && ['completed', 'failed', 'interrupted'].includes(event.text)) flushEvents();
@@ -289,6 +313,9 @@ export function useSessionStream(options: {
     });
     const offScheduledSession = api.onScheduledDeliverySession?.(created => {
       if (!alive) return;
+      if (created.deliveryScheduleId || created.deliveryScheduleNotificationMode) {
+        scheduledSessionIdsRef.current.add(created.id);
+      }
       const deliverySnapshot = modeSnapshots.current.delivery;
       if (deliverySnapshot && !deliverySnapshot.sessions.some(item => item.id === created.id)) {
         modeSnapshots.current.delivery = { ...deliverySnapshot, sessions: [created, ...deliverySnapshot.sessions] };

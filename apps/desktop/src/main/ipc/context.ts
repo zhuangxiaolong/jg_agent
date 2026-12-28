@@ -1,6 +1,6 @@
 import type { BrowserWindow } from 'electron';
 import type { AgentDelegationMode, AgentEvent, AgentOrchestrationAvailability, AgentRunEvent, AgentRunRecord, ConversationAttachment, JiraIssue, RequirementAdmission, RuntimeHealth, RuntimeKind, Session, UpdateMode, UpdateStatus, VerificationRunSummary } from '../../../../../packages/domain/src';
-import type { DeliveryScheduleInput } from '../../../../../packages/domain/src/delivery-schedules';
+import type { DeliverySchedule } from '../../../../../packages/domain/src/delivery-schedules';
 import type { GitConnector } from '../../../../../packages/git-connector/src';
 import type { JiraConnector } from '../../../../../packages/jira-connector/src';
 import type { evaluateRequirements } from '../../../../../packages/policy/src';
@@ -125,7 +125,7 @@ export interface MainIpcContext {
   markAdmissionUnavailable: (admission: RequirementAdmission, status: 'stale' | 'error') => RequirementAdmission;
   requirementAdmissionFor: (issue: JiraIssue, generation: Session['system'] | 'unknown', now?: string) => RequirementAdmission;
   failedRequirementAdmission: (issue: JiraIssue, generation: Session['system'] | 'unknown', now?: string) => RequirementAdmission;
-  createSession: (value: unknown, schedule?: Pick<DeliveryScheduleInput, 'providerId' | 'model' | 'reasoningEffort'>) => Promise<Session>;
+  createSession: (value: unknown, schedule?: Partial<Pick<DeliverySchedule, 'id' | 'providerId' | 'model' | 'reasoningEffort' | 'notificationMode'>>) => Promise<Session>;
   sendSessionTurn: (value: unknown, input: unknown, queuedTurnId?: string) => Promise<void | { queued: boolean; steered?: boolean }>;
   recordAgentRun: (ticket: RunTicket, type: AgentRunEvent['type'], summary: string, status?: AgentRunRecord['status'], data?: Record<string, unknown>) => void;
   saveAgentRunCheckpoint: (ticket: RunTicket, completed: string[], pending: string[], validation: string[], knownRisks: string[]) => void;

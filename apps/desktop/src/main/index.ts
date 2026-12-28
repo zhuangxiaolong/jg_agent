@@ -1,5 +1,5 @@
 import './logging';
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, shell, type IpcMainInvokeEvent, type Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, net, Notification, shell, type IpcMainInvokeEvent, type Tray } from 'electron';
 import type { AppUpdater } from 'electron-updater';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { runtimeEnvironment } from '../../../../packages/agent-runtime/src';
 import { AntigravityCliRuntimeAdapter } from '../../../../packages/agent-runtime/src/antigravity-cli-adapter';
 import type { AgentEvent, AgentRunEvent, AgentRunRecord, ConversationAttachment, JiraIssue, RequirementAdmission, RuntimeHealth, RuntimeKind, Session, UpdateMode, UpdateStatus, VerificationRunSummary } from '../../../../packages/domain/src';
+import { resolveDeliveryScheduleNotificationMode, shouldSuppressScheduleSessionNotification, type DeliveryScheduleNotificationMode } from '../../../../packages/domain/src/delivery-schedules';
 import { serializePluginIpcFailure } from '../../../../packages/domain/src/ipc';
 import { requiresRequirementAdmission } from '../../../../packages/domain/src/jira-requirements';
 import { isAntigravityRuntime } from '../../../../packages/domain/src/runtime-compatibility';
@@ -282,6 +283,28 @@ function saveSessionJiraIssue(session: Session, issue: JiraIssue): Session {
   return updated;
 }
 
+function resolveSessionScheduleNotificationMode(session: Session): DeliveryScheduleNotificationMode | undefined {
+  if (!session.deliveryScheduleId && !session.deliveryScheduleNotificationMode) return undefined;
+  if (session.deliveryScheduleId) {
+    const task = store.listDeliverySchedules().find(item => item.id === session.deliveryScheduleId);
+    if (task) return resolveDeliveryScheduleNotificationMode(task.notificationMode);
+  }
+  return resolveDeliveryScheduleNotificationMode(session.deliveryScheduleNotificationMode);
+}
+
+function showScheduledErrorNotification(body: string): void {
+  const text = clean(body).slice(0, 200);
+  if (process.platform === 'win32' && window && !window.isDestroyed() && (window.isMinimized() || !window.isVisible() || !window.isFocused())) {
+    if (!window.isVisible() && !window.isMinimized()) window.showInactive();
+    const badge = nativeImage.createFromPath(path.join(__dirname, 'renderer/assets/taskbar-attention.png'));
+    window.setOverlayIcon(badge, '定时任务执行出错');
+    window.flashFrame(true);
+  }
+  if (Notification.isSupported()) {
+    new Notification({ title: '精工Agent定时任务出错', icon: path.join(__dirname, 'renderer/assets/app-icon-32.png'), body: text, silent: false }).show();
+  }
+}
+
 function emit(sessionId: string, type: AgentEvent['type'], text: string, requestId?: number | string, terminalOverride?: 'session.cancelled', approval?: AgentEvent['approval'], activity?: AgentEvent['activity'], attachmentsList?: ConversationAttachment[], expert?: AgentEvent['expert'], citations?: AgentEvent['citations']): void {
   const event: AgentEvent = { id: randomUUID(), sessionId, type, text: ['user', 'message', 'delta'].includes(type) ? text : clean(text), requestId, ...(approval ? { approval } : {}), ...(activity ? { activity } : {}), ...(expert ? { expert } : {}), ...(citations ? { citations } : {}), ...(attachmentsList ? { attachments: attachmentsList } : {}), createdAt: new Date().toISOString() };
   store.appendEvent(event);
@@ -301,30 +324,38 @@ function emit(sessionId: string, type: AgentEvent['type'], text: string, request
     if (ticket) finishExpertRun(store, ticket.orchestrationId, text, text === 'failed' ? clean(store.events(sessionId).filter(e => e.type === 'error').at(-1)?.text ?? 'Runtime 执行失败').slice(0, 300) : undefined);
     performanceService?.finish(sessionId, text as 'completed' | 'failed' | 'interrupted');
   }
-  if (type === 'status' && text === 'completed') {
-    const session = store.getSession(sessionId);
-    if (session) {
-      const completed = { ...session, status: 'completed' as const, unreadCompletionId: event.id };
-      store.saveSession(completed);
-      if (autoLearningService) {
-        void autoLearningService.handleSessionCompleted(completed).catch(() => undefined);
-      } else {
-        try { rememberCompletedSession(store, completed, { enabled: store.getMemorySettings()?.autoCaptureEnabled !== false, knownSecrets: settings.memorySecrets() }); }
-        catch { console.warn('[session-memory] 本轮内容未通过记忆检查，已跳过自动摘录'); }
-      }
+  const statusSession = type === 'status' && ['completed', 'waiting-approval', 'failed', 'interrupted'].includes(text)
+    ? store.getSession(sessionId)
+    : undefined;
+  const scheduleNotifyMode = statusSession ? resolveSessionScheduleNotificationMode(statusSession) : undefined;
+  const suppressNotification = Boolean(
+    scheduleNotifyMode
+    && (text === 'completed' || text === 'waiting-approval')
+    && shouldSuppressScheduleSessionNotification({ notificationMode: scheduleNotifyMode, eventType: text as 'completed' | 'waiting-approval' }),
+  );
+  if (type === 'status' && text === 'completed' && statusSession) {
+    const completed = suppressNotification
+      ? { ...statusSession, status: 'completed' as const, unreadCompletionId: undefined }
+      : { ...statusSession, status: 'completed' as const, unreadCompletionId: event.id };
+    store.saveSession(completed);
+    if (autoLearningService) {
+      void autoLearningService.handleSessionCompleted(completed).catch(() => undefined);
+    } else {
+      try { rememberCompletedSession(store, completed, { enabled: store.getMemorySettings()?.autoCaptureEnabled !== false, knownSecrets: settings.memorySecrets() }); }
+      catch { console.warn('[session-memory] 本轮内容未通过记忆检查，已跳过自动摘录'); }
     }
   }
-  if (type === 'status' && ['completed', 'failed', 'interrupted'].includes(text) && wecomNotifications) {
-    const session = store.getSession(sessionId);
-    if (session) {
-      const sessionEvents = store.events(sessionId);
-      const failedRunHasError = text === 'failed' && sessionEvents[sessionEvents.length - 2]?.type === 'error';
-      const eventType = terminalOverride ?? (text === 'completed' ? 'session.completed' : text === 'failed' ? failedRunHasError ? 'session.error' : 'session.failed' : 'session.interrupted');
-      const project = store.listProjects().find(item => item.id === session.projectId);
-      void wecomNotifications.notifyTerminal({ eventId: event.id, platformSessionId: session.id, workspaceId: session.projectId, workspaceName: project?.name ?? '未命名工作区', runtimeKind: session.runtimeKind ?? 'codex', eventType, occurredAt: event.createdAt, title: session.alias || session.title, testSummary: '未执行或未采集', errorSummary: eventType === 'session.completed' ? undefined : '任务未能正常完成，请在应用内查看会话详情。' }).catch(() => { console.warn('[wecom] 通知处理失败，未影响会话结果'); });
-    }
+  if (type === 'status' && text === 'failed' && statusSession && scheduleNotifyMode) {
+    showScheduledErrorNotification(`定时任务「${clean(statusSession.alias || statusSession.title)}」执行失败，请在应用内查看会话详情。`);
   }
-  if (!window.isDestroyed()) window.webContents.send('agent:event', event);
+  if (type === 'status' && ['completed', 'failed', 'interrupted'].includes(text) && wecomNotifications && statusSession && !(text === 'completed' && suppressNotification)) {
+    const sessionEvents = store.events(sessionId);
+    const failedRunHasError = text === 'failed' && sessionEvents[sessionEvents.length - 2]?.type === 'error';
+    const eventType = terminalOverride ?? (text === 'completed' ? 'session.completed' : text === 'failed' ? failedRunHasError ? 'session.error' : 'session.failed' : 'session.interrupted');
+    const project = store.listProjects().find(item => item.id === statusSession.projectId);
+    void wecomNotifications.notifyTerminal({ eventId: event.id, platformSessionId: statusSession.id, workspaceId: statusSession.projectId, workspaceName: project?.name ?? '未命名工作区', runtimeKind: statusSession.runtimeKind ?? 'codex', eventType, occurredAt: event.createdAt, title: statusSession.alias || statusSession.title, testSummary: '未执行或未采集', errorSummary: eventType === 'session.completed' ? undefined : '任务未能正常完成，请在应用内查看会话详情。' }).catch(() => { console.warn('[wecom] 通知处理失败，未影响会话结果'); });
+  }
+  if (!window.isDestroyed()) window.webContents.send('agent:event', suppressNotification ? { ...event, suppressNotification: true } : event);
 }
 
 function antigravityDisabledHealth(kind: RuntimeKind): RuntimeHealth | undefined {
@@ -584,6 +615,7 @@ if (primaryInstance) app.whenReady().then(async () => {
         isSessionRunning: id => !!runs.get(id) || quickChatControllers.has(id) || runtimes.hasActive(id) || terminalSessions.has(id),
         onSessionCreated: session => { if (!window.isDestroyed()) window.webContents.send('delivery-schedule:session-created', session); },
         onChanged: () => { if (!window.isDestroyed()) window.webContents.send('delivery-schedule:changed'); },
+        onError: (task, errorText) => { showScheduledErrorNotification(`定时任务「${clean(task.name)}」启动失败：${errorText}`); },
         assertCleanText: value => settings.assertCleanText(value), clean,
       });
     },

@@ -3,6 +3,26 @@ import type { ReasoningEffort, RuntimeKind, SessionStatus } from './index';
 export const deliveryScheduleRuntimes = ['claude_agent_sdk', 'codex'] as const;
 export type DeliveryScheduleRuntime = typeof deliveryScheduleRuntimes[number];
 
+export const deliveryScheduleNotificationModes = ['error_only', 'always'] as const;
+export type DeliveryScheduleNotificationMode = typeof deliveryScheduleNotificationModes[number];
+
+export const deliveryScheduleNotificationLabels: Record<DeliveryScheduleNotificationMode, string> = {
+  error_only: '报错才提示',
+  always: '正常提示',
+};
+
+export function resolveDeliveryScheduleNotificationMode(mode?: DeliveryScheduleNotificationMode): DeliveryScheduleNotificationMode {
+  return mode === 'always' ? 'always' : 'error_only';
+}
+
+export function shouldSuppressScheduleSessionNotification(options: {
+  notificationMode?: DeliveryScheduleNotificationMode;
+  eventType: 'completed' | 'waiting-approval' | 'failed' | 'interrupted';
+}): boolean {
+  if (options.notificationMode !== 'error_only') return false;
+  return options.eventType === 'completed' || options.eventType === 'waiting-approval';
+}
+
 export function isDeliveryScheduleRuntime(kind: RuntimeKind | undefined): kind is DeliveryScheduleRuntime {
   return kind === 'claude_agent_sdk' || kind === 'codex';
 }
@@ -20,6 +40,7 @@ export interface DeliveryScheduleInput {
   model?: string;
   reasoningEffort?: ReasoningEffort;
   runtimeKind: DeliveryScheduleRuntime;
+  notificationMode?: DeliveryScheduleNotificationMode;
   schedule: DeliveryScheduleTime;
 }
 

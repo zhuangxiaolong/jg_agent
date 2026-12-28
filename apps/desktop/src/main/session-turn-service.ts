@@ -12,7 +12,7 @@ import { AuthorizedDirectoryBroker } from '../../../../packages/agent-runtime/sr
 import { RUNTIME_EXECUTION_RULES_VERSION } from '../../../../packages/agent-runtime/src/execution-instructions';
 import type { RuntimeAdapter } from '../../../../packages/agent-runtime/src/manager';
 import { assertAgentRunTransition, getRuntimeCapabilities, type AgentDelegationMode, type AgentEvent, type AgentOrchestrationAvailability, type AgentRunEvent, type AgentRunRecord, type ConversationAttachment, type JiraIssue, type RequirementAdmission, type RuntimeAccess, type RuntimeHealth, type RuntimeKind, type Session, type VerificationRunSummary } from '../../../../packages/domain/src';
-import type { DeliveryScheduleInput } from '../../../../packages/domain/src/delivery-schedules';
+import { resolveDeliveryScheduleNotificationMode, type DeliverySchedule } from '../../../../packages/domain/src/delivery-schedules';
 import type { ExpertSource } from '../../../../packages/domain/src/expert';
 import { jiraExecutionInstructions, requiresRequirementAdmission } from '../../../../packages/domain/src/jira-requirements';
 import { isAntigravityRuntime, isRetiredRuntime, resolveModelRuntime } from '../../../../packages/domain/src/runtime-compatibility';
@@ -494,7 +494,7 @@ export class SessionTurnService {
     }
   }
 
-  async createSession(value: unknown, schedule?: Pick<DeliveryScheduleInput, 'providerId' | 'model' | 'reasoningEffort'>): Promise<Session> {
+  async createSession(value: unknown, schedule?: Partial<Pick<DeliverySchedule, 'id' | 'providerId' | 'model' | 'reasoningEffort' | 'notificationMode'>>): Promise<Session> {
     const store = this.deps.getStore();
     const settings = this.deps.getSettings();
     const pluginManager = this.deps.getPluginManager();
@@ -561,7 +561,7 @@ export class SessionTurnService {
       const supportsMultiAgent = runtimeKind === 'codex' || runtimeKind === 'claude_agent_sdk' || runtimeKind === 'antigravity_sdk';
       const delegationMode = supportsMultiAgent ? input.delegationMode ?? 'native' : 'off';
       if (!supportsMultiAgent && input.delegationMode !== undefined && input.delegationMode !== 'off') throw new Error('Multi-Agent 委派模式仅适用于 Codex、Claude 或 Antigravity SDK Runtime');
-      const session: Session = { id: sessionId, workMode: input.workMode, ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}), ...(project ? { projectId: project.id } : {}), ...(deliveryProject ? { deliveryProjectId: deliveryProject.id } : {}), title: initialSessionTitle(jiraIssue), ...(input.alias?.trim() ? { alias: input.alias.trim() } : {}), workspacePath, ...(branch ? { branch } : {}), ...(baseBranch ? { baseBranch } : {}), runtimeKind, delegationMode, status: 'idle', createdAt, model, providerId: provider?.id, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}), readAccess: { mode: 'full', directories: [] }, ...(detected ? { system: detected.system } : {}), ...(jiraIssue ? { jiraIssue, jiraProjectKey, requirementAdmission } : {}) };
+      const session: Session = { id: sessionId, workMode: input.workMode, ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}), ...(project ? { projectId: project.id } : {}), ...(deliveryProject ? { deliveryProjectId: deliveryProject.id } : {}), title: initialSessionTitle(jiraIssue), ...(input.alias?.trim() ? { alias: input.alias.trim() } : {}), workspacePath, ...(branch ? { branch } : {}), ...(baseBranch ? { baseBranch } : {}), runtimeKind, delegationMode, status: 'idle', createdAt, model, providerId: provider?.id, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}), readAccess: { mode: 'full', directories: [] }, ...(detected ? { system: detected.system } : {}), ...(jiraIssue ? { jiraIssue, jiraProjectKey, requirementAdmission } : {}), ...(schedule?.id ? { deliveryScheduleId: schedule.id } : {}), ...(schedule ? { deliveryScheduleNotificationMode: resolveDeliveryScheduleNotificationMode(schedule.notificationMode) } : {}) };
       store.saveSession(session);
       sessionSaved = true;
       if (selectedPluginIds !== undefined) {

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { ProviderProfile, RuntimeKind, Session } from '../../../../packages/domain/src';
 import type { DeliverySchedule, DeliveryScheduleTime, DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
-import { deliveryScheduleRuntimes, isDeliveryScheduleRuntime } from '../../../../packages/domain/src/delivery-schedules';
+import { deliveryScheduleNotificationModes, deliveryScheduleRuntimes, isDeliveryScheduleRuntime, resolveDeliveryScheduleNotificationMode } from '../../../../packages/domain/src/delivery-schedules';
 import { resolveModelRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import type { LocalStore } from '../../../../packages/storage/src';
 import { idSchema, modelSchema, profileIdSchema, promptSchema, reasoningEffortSchema, sessionAliasSchema } from './security';
@@ -16,6 +16,7 @@ const inputSchema = z.object({
   model: modelSchema.optional(),
   reasoningEffort: reasoningEffortSchema.optional(),
   runtimeKind: z.enum(deliveryScheduleRuntimes, '请选择 Claude Runtime 或 Codex Runtime'),
+  notificationMode: z.enum(deliveryScheduleNotificationModes, '请选择有效的消息提示方式').optional(),
   schedule: z.discriminatedUnion('frequency', [
     z.object({ frequency: z.literal('once'), dateTime: z.string().regex(/^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/, '请选择执行日期和时间') }).strict(),
     z.object({ frequency: z.literal('daily'), time: timeSchema }).strict(),
@@ -66,6 +67,7 @@ interface Dependencies {
   isSessionRunning: (sessionId: string) => boolean;
   onSessionCreated: (session: Session) => void;
   onChanged: () => void;
+  onError?: (task: DeliverySchedule, errorMessage: string) => void;
   assertCleanText: (value: string) => void;
   clean: (value: string) => string;
 }
@@ -147,7 +149,11 @@ export class DeliverySchedules {
     if (scheduleChanged && !upcoming) throw new Error('请选择有效且尚未到达的执行时间');
     const enabled = existing ? existing.enabled && isDeliveryScheduleRuntime(existing.runtimeKind) : true;
     this.update({
-      ...input, id: existing?.id ?? randomUUID(), enabled, lastRun: existing?.lastRun,
+      ...input,
+      notificationMode: resolveDeliveryScheduleNotificationMode(input.notificationMode),
+      id: existing?.id ?? randomUUID(),
+      enabled,
+      lastRun: existing?.lastRun,
       nextRunAt: enabled ? upcoming : undefined,
     });
   }
@@ -167,7 +173,12 @@ export class DeliverySchedules {
   }
 
   private view(task: DeliverySchedule): DeliveryScheduleView {
-    if (!isDeliveryScheduleRuntime(task.runtimeKind)) task = { ...task, enabled: false, nextRunAt: undefined };
+    const normalized: DeliverySchedule = { ...task, notificationMode: resolveDeliveryScheduleNotificationMode(task.notificationMode) };
+    if (!isDeliveryScheduleRuntime(normalized.runtimeKind)) {
+      task = { ...normalized, enabled: false, nextRunAt: undefined };
+    } else {
+      task = normalized;
+    }
     if (!task.lastRun) return task;
     const session = task.lastRun.sessionId ? this.deps.store.getSession(task.lastRun.sessionId) : undefined;
     const runStatus = task.lastRun.error ? 'failed' : this.starting.has(task.id) && (!session || session.status === 'idle')
@@ -200,8 +211,10 @@ export class DeliverySchedules {
       await this.deps.sendTurn(session.id, scheduledDeliveryPrompt(task.prompt));
     } catch (error) {
       if (this.stopped) return;
+      const message = this.errorMessage(error);
       const current = this.get(task.id);
-      this.update({ ...current, lastRun: { ...current.lastRun!, error: this.errorMessage(error) } });
+      this.update({ ...current, lastRun: { ...current.lastRun!, error: message } });
+      this.deps.onError?.(current, message);
     } finally {
       this.starting.delete(task.id);
       if (!this.stopped) this.deps.onChanged();

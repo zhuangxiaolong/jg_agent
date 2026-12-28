@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { DeliveryTaskProject, DesktopApi, ReasoningEffort, RuntimeKind, SessionStatus, SettingsSnapshot } from '../../../../packages/domain/src';
-import { deliveryScheduleRuntimes, isDeliveryScheduleRuntime, type DeliveryScheduleInput, type DeliveryScheduleRuntime, type DeliveryScheduleTime, type DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
+import { deliveryScheduleNotificationLabels, deliveryScheduleNotificationModes, deliveryScheduleRuntimes, isDeliveryScheduleRuntime, resolveDeliveryScheduleNotificationMode, type DeliveryScheduleInput, type DeliveryScheduleNotificationMode, type DeliveryScheduleRuntime, type DeliveryScheduleTime, type DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
 import { Icon } from './ui';
 import { reasoningLabels } from './branding';
 import { sessionProviderChoices } from './session-runtime-selection';
@@ -38,6 +38,7 @@ interface Draft {
   model: string;
   reasoningEffort: ReasoningEffort | '';
   runtimeKind: DeliveryScheduleRuntime | '';
+  notificationMode: DeliveryScheduleNotificationMode;
   frequency: DeliveryScheduleTime['frequency'];
   dateTime: string;
   time: string;
@@ -89,7 +90,7 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
     setActionError('');
     setDraft({
       id: task?.id, name: task?.name ?? '', prompt: task?.prompt ?? '', projectId: task?.deliveryProjectId ?? '',
-      runtimeKind, providerId: task?.providerId ?? '', frequency: schedule?.frequency ?? 'daily',
+      runtimeKind, notificationMode: resolveDeliveryScheduleNotificationMode(task?.notificationMode), providerId: task?.providerId ?? '', frequency: schedule?.frequency ?? 'daily',
       model: task?.model ?? '', reasoningEffort: task?.reasoningEffort ?? '',
       dateTime: schedule?.frequency === 'once' ? schedule.dateTime : '',
       time: schedule && schedule.frequency !== 'once' ? schedule.time : '09:00',
@@ -114,7 +115,7 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
         ? { frequency: 'daily', time: draft.time }
         : { frequency: 'weekly', time: draft.time, weekday: draft.weekday };
     const input: DeliveryScheduleInput = {
-      name: draft.name, prompt: draft.prompt, deliveryProjectId: draft.projectId || undefined, runtimeKind: draft.runtimeKind, schedule,
+      name: draft.name, prompt: draft.prompt, deliveryProjectId: draft.projectId || undefined, runtimeKind: draft.runtimeKind, notificationMode: draft.notificationMode, schedule,
       providerId: draft.providerId || undefined, model: draft.model || undefined, reasoningEffort: draft.reasoningEffort || undefined,
     };
     void act(async () => {
@@ -157,6 +158,9 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
           <option value="">跟随会话默认</option>
           {Object.entries(reasoningLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select></label>
+        <label><span>消息提示</span><select aria-label="消息提示" value={draft.notificationMode} onChange={event => setDraft({ ...draft, notificationMode: event.target.value as DeliveryScheduleNotificationMode })}>
+          {deliveryScheduleNotificationModes.map(id => <option key={id} value={id}>{deliveryScheduleNotificationLabels[id]}</option>)}
+        </select></label>
         <label><span>执行频率</span><select aria-label="执行频率" value={draft.frequency} onChange={event => setDraft({ ...draft, frequency: event.target.value as Draft['frequency'] })}>
           <option value="once">一次性</option><option value="daily">每天</option><option value="weekly">每周</option>
         </select></label>
@@ -182,10 +186,11 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
       const providerLabel = task.providerId ? provider?.name ?? '中转站已删除' : '跟随会话默认';
       const modelLabel = provider?.modelCatalog?.find(item => item.id === task.model)?.name ?? task.model;
       const reasoningLabel = task.reasoningEffort ? `推理 ${reasoningLabels[task.reasoningEffort]}` : undefined;
+      const notificationLabel = deliveryScheduleNotificationLabels[resolveDeliveryScheduleNotificationMode(task.notificationMode)];
       const scheduleStatus = task.enabled ? '已启用' : '已停用';
       return <article className="delivery-schedule-card" key={task.id}>
         <header>
-          <div><h2>{task.name}</h2><p>{[scheduleLabel(task.schedule), project?.name ?? '未归属项目', runtimeLabel ?? '请编辑任务并重新选择运行引擎', providerLabel, modelLabel, reasoningLabel].filter(Boolean).join(' · ')}</p></div>
+          <div><h2>{task.name}</h2><p>{[scheduleLabel(task.schedule), notificationLabel, project?.name ?? '未归属项目', runtimeLabel ?? '请编辑任务并重新选择运行引擎', providerLabel, modelLabel, reasoningLabel].filter(Boolean).join(' · ')}</p></div>
           <span className={task.enabled ? 'delivery-schedule-enabled' : ''}>{scheduleStatus}</span>
         </header>
         <p className="delivery-schedule-prompt">{task.prompt}</p>
