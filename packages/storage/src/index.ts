@@ -1,7 +1,7 @@
 import { constants, closeSync, copyFileSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import type { DeliverySchedule } from '../../domain/src/delivery-schedules';
+import type { DeliverySchedule, DeliveryScheduleRunRecord } from '../../domain/src/delivery-schedules';
 import type { DiagnosticStageRun } from '../../domain/src/diagnostic-stages';
 import type { TaskAuditAppend, TaskAuditSnapshot, TaskContract, TaskContractRecord, TaskEvidenceRecord, TaskLifecycleEvent, TaskLifecycleTransition, VerificationExecutionRecord } from '../../domain/src/engineering';
 import type { EvidenceQuery, EvidenceRecord } from '../../domain/src/evidence';
@@ -234,6 +234,9 @@ export class LocalStore {
   listDeliveryTaskProjects(): DeliveryTaskProject[] { return this.delivery.listDeliveryTaskProjects(); }
   listDeliverySchedules(): DeliverySchedule[] { return this.delivery.listDeliverySchedules(); }
   saveDeliverySchedules(schedules: DeliverySchedule[]): void { this.delivery.saveDeliverySchedules(schedules); }
+  listDeliveryScheduleRuns(): DeliveryScheduleRunRecord[] { return this.delivery.listDeliveryScheduleRuns(); }
+  saveDeliveryScheduleRuns(runs: DeliveryScheduleRunRecord[]): void { this.delivery.saveDeliveryScheduleRuns(runs); }
+  backfillLegacyScheduledSessions() { return this.delivery.backfillLegacyScheduledSessions(); }
   createDeliveryTaskProject(name: string): DeliveryTaskProject { return this.delivery.createDeliveryTaskProject(name); }
   setDeliveryTaskProjectCollapsed(id: string, collapsed: boolean): DeliveryTaskProject { return this.delivery.setDeliveryTaskProjectCollapsed(id, collapsed); }
   deleteDeliveryTaskProject(id: string): void { this.delivery.deleteDeliveryTaskProject(id); }

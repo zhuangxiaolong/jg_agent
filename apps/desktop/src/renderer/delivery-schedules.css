@@ -50,3 +50,89 @@
 .delivery-schedule-card dl { display: flex; flex-wrap: wrap; gap: 12px 24px; margin: 0; }
 .delivery-schedule-card dd { margin: 4px 0 0; font-size: 12px; }
 .delivery-schedules .task-workbench-actions { flex-wrap: wrap; }
+.delivery-schedule-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.delivery-schedule-tabs button {
+  min-height: 28px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.delivery-schedule-tabs button:hover { color: var(--text); }
+.delivery-schedule-tabs button.active {
+  color: var(--text);
+  background: var(--surface-1);
+  border-color: var(--line);
+  font-weight: 600;
+}
+.delivery-schedule-runs { display: grid; gap: 12px; min-width: 0; }
+.delivery-schedule-run-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px 14px;
+}
+.delivery-schedule-run-filters label { display: grid; gap: 4px; min-width: 140px; font-size: 11px; color: var(--muted); }
+.delivery-schedule-run-filters select {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--text);
+  background: var(--surface-1);
+  font: inherit;
+}
+.delivery-schedule-run-filters .secondary-button { min-height: 30px; padding: 0 10px; }
+.delivery-schedule-run-list { display: grid; gap: 10px; min-width: 0; }
+.delivery-schedule-run-card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.delivery-schedule-run-card header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.delivery-schedule-run-title { display: flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.delivery-schedule-trigger {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface-1);
+}
+.delivery-schedule-run-meta { margin: 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.delivery-schedule-run-card dl { display: flex; flex-wrap: wrap; gap: 10px 24px; margin: 0; }
+.delivery-schedule-run-card dt { color: var(--muted); font-size: 11px; }
+.delivery-schedule-run-card dd { margin: 3px 0 0; font-size: 12px; }
+.delivery-schedule-status {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--surface-1);
+}
+.delivery-schedule-status.status-completed { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.delivery-schedule-status.status-failed { color: #f87171; border-color: color-mix(in srgb, #f87171 45%, var(--line)); }
+.delivery-schedule-status.status-running,
+.delivery-schedule-status.status-starting,
+.delivery-schedule-status.status-waiting-approval { color: #38bdf8; border-color: color-mix(in srgb, #38bdf8 45%, var(--line)); }
+.delivery-schedule-muted { color: var(--muted); font-size: 12px; }

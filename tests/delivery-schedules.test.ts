@@ -1,7 +1,11 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Session } from '../packages/domain/src';
-import { shouldSuppressScheduleSessionNotification, type DeliverySchedule, type DeliveryScheduleView } from '../packages/domain/src/delivery-schedules';
+import { isScheduledDeliverySession, shouldSuppressScheduleSessionNotification, type DeliverySchedule, type DeliveryScheduleRunRecord, type DeliveryScheduleRunView, type DeliveryScheduleView } from '../packages/domain/src/delivery-schedules';
+import { LocalStore } from '../packages/storage/src';
 import { DeliverySchedules, nextDeliveryRun, resolveDeliveryScheduleProvider } from '../apps/desktop/src/main/delivery-schedules';
 
 test('按本机日历计算下一次执行，拒绝无效的一次性日期', () => {
@@ -16,6 +20,7 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
   t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: new Date(2026, 11, 2, 8, 59, 55) });
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   let tasks: DeliverySchedule[] = [];
+  let runs: DeliveryScheduleRunRecord[] = [];
   let session: Session | undefined;
   let createdSessionId = '';
   let finish: (() => void) | undefined;
@@ -29,6 +34,8 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     store: {
       listDeliverySchedules: () => structuredClone(tasks),
       saveDeliverySchedules: next => { tasks = structuredClone(next); },
+      listDeliveryScheduleRuns: () => structuredClone(runs),
+      saveDeliveryScheduleRuns: next => { runs = structuredClone(next); },
       listDeliveryTaskProjects: () => [],
       getSession: id => session?.id === id ? session : undefined,
     },
@@ -98,6 +105,11 @@ test('到点领取一次性任务后立即写入执行进度，同一任务不�
     const [result] = handlers.get('delivery-schedule:list')!() as DeliveryScheduleView[];
     assert.equal(result.runStatus, 'completed');
     assert.equal(result.resultSessionId, createdSessionId);
+    const runViews = handlers.get('delivery-schedule:runs')!() as DeliveryScheduleRunView[];
+    assert.equal(runViews.length, 1);
+    assert.equal(runViews[0].trigger, 'scheduled');
+    assert.equal(runViews[0].status, 'completed');
+    assert.equal(runViews[0].resultSessionId, createdSessionId);
     assert.equal(result.providerId, providerId);
     assert.equal(result.model, model);
     assert.equal(result.reasoningEffort, 'high');
@@ -137,6 +149,7 @@ test('定时任务消息提示策略：默认报错才提示并抑制完成与�
 test('定时任务启动异常时触发 onError 通知回调', async () => {
   const handlers = new Map<string, (...args: unknown[]) => unknown>();
   let tasks: DeliverySchedule[] = [];
+  let runs: DeliveryScheduleRunRecord[] = [];
   const errors: Array<{ name: string; error: string }> = [];
   const scheduler = new DeliverySchedules({
     handle: (channel, fn) => handlers.set(channel, fn),
@@ -144,6 +157,8 @@ test('定时任务启动异常时触发 onError 通知回调', async () => {
     store: {
       listDeliverySchedules: () => structuredClone(tasks),
       saveDeliverySchedules: next => { tasks = structuredClone(next); },
+      listDeliveryScheduleRuns: () => structuredClone(runs),
+      saveDeliveryScheduleRuns: next => { runs = structuredClone(next); },
       listDeliveryTaskProjects: () => [],
       getSession: () => undefined,
     },
@@ -171,7 +186,167 @@ test('定时任务启动异常时触发 onError 通知回调', async () => {
     assert.equal(errors[0].name, '异常任务');
     assert.match(errors[0].error, /模拟创建会话失败/);
     assert.equal(tasks[0].lastRun?.error, '模拟创建会话失败');
+    const runViews = handlers.get('delivery-schedule:runs')!() as DeliveryScheduleRunView[];
+    assert.equal(runViews.length, 1);
+    assert.equal(runViews[0].trigger, 'manual');
+    assert.equal(runViews[0].status, 'failed');
+    assert.equal(runViews[0].error, '模拟创建会话失败');
+    assert.ok(runViews[0].finishedAt);
   } finally {
     scheduler.stop();
+  }
+});
+
+test('运行记录按最新倒序返回，支持终态记录、已删除会话标记、历史回填与会话分类', async () => {
+  const handlers = new Map<string, (...args: unknown[]) => unknown>();
+  const sessions = new Map<string, Session>();
+  let runs: DeliveryScheduleRunRecord[] = [];
+  let tasks: DeliverySchedule[] = [
+    {
+      id: '11111111-1111-4111-8111-111111111111',
+      name: '历史日报',
+      prompt: '生成日报',
+      runtimeKind: 'codex',
+      enabled: true,
+      schedule: { frequency: 'daily', time: '09:00' },
+      lastRun: { startedAt: '2026-12-01T01:00:00.000Z', sessionId: 'legacy-session-1' },
+    },
+  ];
+  sessions.set('legacy-session-1', {
+    id: 'legacy-session-1',
+    workMode: 'delivery',
+    title: '历史日报',
+    status: 'completed',
+    workspacePath: '',
+    model: 'gpt-5',
+    createdAt: '2026-12-01T01:00:00.000Z',
+  });
+  let seq = 0;
+  const scheduler = new DeliverySchedules({
+    handle: (channel, fn) => handlers.set(channel, fn),
+    providers: () => [],
+    store: {
+      listDeliverySchedules: () => structuredClone(tasks),
+      saveDeliverySchedules: next => { tasks = structuredClone(next); },
+      listDeliveryScheduleRuns: () => structuredClone(runs),
+      saveDeliveryScheduleRuns: next => { runs = structuredClone(next); },
+      listDeliveryTaskProjects: () => [],
+      getSession: id => sessions.get(id),
+    },
+    createSession: async task => {
+      const created: Session = {
+        id: `run-session-${++seq}`,
+        workMode: 'delivery',
+        title: task.name,
+        status: 'idle',
+        workspacePath: '',
+        model: 'gpt-5',
+        createdAt: '2026-12-02T01:00:00.000Z',
+        deliveryScheduleId: task.id,
+        deliveryScheduleNotificationMode: 'error_only',
+      };
+      sessions.set(created.id, created);
+      return created;
+    },
+    sendTurn: async () => undefined,
+    canStart: () => true,
+    isSessionRunning: () => false,
+    onSessionCreated: () => {},
+    onChanged: () => {},
+    assertCleanText: () => {},
+    clean: value => value,
+  });
+  try {
+    const initial = handlers.get('delivery-schedule:runs')!() as DeliveryScheduleRunView[];
+    assert.equal(initial.length, 1);
+    assert.equal(initial[0].resultSessionId, 'legacy-session-1');
+    assert.equal(initial[0].status, 'completed');
+
+    handlers.get('delivery-schedule:run')!(tasks[0].id);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    sessions.set('run-session-1', { ...sessions.get('run-session-1')!, status: 'completed' });
+    scheduler.recordSessionTerminal('run-session-1', 'completed', '2026-12-02T01:05:00.000Z');
+
+    // 模拟用户删除历史执行会话后，运行记录仍保留并标记已删除
+    sessions.delete('legacy-session-1');
+    const after = handlers.get('delivery-schedule:runs')!() as DeliveryScheduleRunView[];
+    assert.equal(after.length, 2);
+    assert.equal(after[0].resultSessionId, 'run-session-1');
+    assert.equal(after[0].trigger, 'manual');
+    assert.equal(after[0].finishedAt, '2026-12-02T01:05:00.000Z');
+    assert.equal(after[1].sessionId, 'legacy-session-1');
+    assert.equal(after[1].sessionDeleted, true);
+    assert.equal(after[1].resultSessionId, undefined);
+
+    assert.equal(isScheduledDeliverySession({ deliveryScheduleId: tasks[0].id }), true);
+    assert.equal(isScheduledDeliverySession({ deliveryScheduleNotificationMode: 'error_only' }), true);
+    assert.equal(isScheduledDeliverySession({}), false);
+  } finally {
+    scheduler.stop();
+  }
+});
+
+test('存储层持久化定时任务会话标记并自动回填历史定时任务会话', async () => {
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), 'jg-schedule-storage-'));
+  const store = await LocalStore.open(path.join(tempDir, 'test.db'));
+  try {
+    const scheduled: Session = {
+      id: 'sched-1',
+      workMode: 'delivery',
+      title: '日报任务',
+      status: 'completed',
+      workspacePath: tempDir,
+      model: 'gpt-5',
+      createdAt: '2026-12-28T01:00:00.000Z',
+      deliveryScheduleId: '11111111-1111-4111-8111-111111111111',
+      deliveryScheduleNotificationMode: 'always',
+    };
+    const legacyScheduled: Session = {
+      id: 'legacy-sched-1',
+      workMode: 'delivery',
+      title: '旧定时任务',
+      status: 'completed',
+      workspacePath: tempDir,
+      model: 'gpt-5',
+      createdAt: '2026-12-08T01:00:00.000Z',
+    };
+    const regular: Session = {
+      id: 'regular-1',
+      workMode: 'delivery',
+      title: '普通交付会话',
+      status: 'completed',
+      workspacePath: tempDir,
+      model: 'gpt-5',
+      createdAt: '2026-12-09T01:00:00.000Z',
+    };
+    store.saveSession(scheduled);
+    store.saveSession(legacyScheduled);
+    store.saveSession(regular);
+    store.appendEvent({
+      id: 'evt-1',
+      sessionId: legacyScheduled.id,
+      type: 'user',
+      text: '【精工Agent交付定时任务】请执行今日汇总',
+      createdAt: '2026-12-08T01:00:01.000Z',
+    });
+    store.appendEvent({
+      id: 'evt-2',
+      sessionId: regular.id,
+      type: 'user',
+      text: '请帮我整理客户周报',
+      createdAt: '2026-12-09T01:00:01.000Z',
+    });
+
+    const reloaded = store.getSession(scheduled.id);
+    assert.equal(reloaded?.deliveryScheduleId, scheduled.deliveryScheduleId);
+    assert.equal(reloaded?.deliveryScheduleNotificationMode, 'always');
+
+    const backfilled = store.backfillLegacyScheduledSessions();
+    assert.deepEqual(backfilled.map(item => item.id).sort(), ['legacy-sched-1', 'sched-1']);
+    assert.equal(store.getSession(legacyScheduled.id)?.deliveryScheduleId, 'legacy:legacy-sched-1');
+    assert.equal(store.getSession(regular.id)?.deliveryScheduleId, undefined);
+  } finally {
+    store.close();
+    rmSync(tempDir, { recursive: true, force: true });
   }
 });

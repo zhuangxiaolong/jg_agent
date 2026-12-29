@@ -1,5 +1,6 @@
 import { useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { Bootstrap, DeliveryTaskProject, DesktopApi, DesktopWorkspace, DesktopWorkspaceRepository, LayoutPreferences, Session, SessionStatus, WorkMode } from '../../../../../packages/domain/src';
+import { isScheduledDeliverySession } from '../../../../../packages/domain/src/delivery-schedules';
 import { WorkspaceSidebarSection } from '../WorkspacePanel';
 import { DeliveryProjectRow } from '../DeliveryProjectRow';
 import { ProjectRow } from '../ProjectRow';
@@ -70,7 +71,8 @@ export function SidebarNav(props: SidebarNavProps) {
     onBeginResize, onAdjustResize, onChangeLayout,
   } = props;
   const [expandedProjectSessions, setExpandedProjectSessions] = useState<Record<string, boolean>>({});
-  const sessionList = data?.sessions ?? [];
+  const sessionList = (data?.sessions ?? []).filter(item => !isScheduledDeliverySession(item));
+  const viewingScheduledRun = mode === 'delivery' && Boolean(session && isScheduledDeliverySession(session));
 
   function renderProjectGroup(item: NonNullable<typeof data>['projects'][number]) {
     const projectSessions = data?.sessions.filter(sessionItem => sessionItem.projectId === item.id) ?? [];
@@ -86,11 +88,11 @@ export function SidebarNav(props: SidebarNavProps) {
   }
 
   function renderDeliveryProjectGroup(item: DeliveryTaskProject) {
-    const projectSessions = data?.sessions.filter(sessionItem => sessionItem.deliveryProjectId === item.id) ?? [];
+    const projectSessions = sessionList.filter(sessionItem => sessionItem.deliveryProjectId === item.id);
     const expanded = !!expandedProjectSessions[item.id];
     const visibleSessions = expanded ? projectSessions : projectSessions.slice(0, 3);
     return <section className="project-group delivery-project-group" key={item.id} aria-label={`交付项目 ${item.name}`}>
-      <DeliveryProjectRow project={item} selected={item.id === projectId} disabled={!!busy || running} unread={data?.sessions.some(candidate => candidate.deliveryProjectId === item.id && !!unread[candidate.id]) ?? false} onSelect={() => { onSelectProject(item.id); onToggleDeliveryProject(item.id); }} onCreateSession={() => onOpenCreateSession(item.id)} onDeleted={async () => { const next = await onRefresh(); onDeliveryProjectDeleted(item.id, next); }} />
+      <DeliveryProjectRow project={item} selected={item.id === projectId} disabled={!!busy || running} unread={projectSessions.some(candidate => !!unread[candidate.id])} onSelect={() => { onSelectProject(item.id); onToggleDeliveryProject(item.id); }} onCreateSession={() => onOpenCreateSession(item.id)} onDeleted={async () => { const next = await onRefresh(); onDeliveryProjectDeleted(item.id, next); }} />
       <div id={`delivery-project-sessions-${item.id}`} hidden={item.collapsed !== false}>
         {visibleSessions.map(sessionItem => <SessionRow key={sessionItem.id} session={sessionItem} status={statuses[sessionItem.id] || sessionItem.status} running={isSessionRunActive(sessionItem.id, runningSessions, sendingSessions)} selected={sessionItem.id === sessionId} disabled={!!busy || running} unread={!!unread[sessionItem.id]} onSelect={() => onSelectSession(sessionItem, item.id)} onRenamed={async () => { await onRefresh(); }} onDeleted={async () => { const next = await onRefresh(); onSessionDeleted(sessionItem.id, item.id, next, true); }} />)}
         {projectSessions.length > 3 && <button type="button" className="project-more-sessions text-button" onClick={() => setExpandedProjectSessions(current => ({ ...current, [item.id]: !expanded }))}>{expanded ? '收起会话' : `… 还有 ${projectSessions.length - 3} 个会话`}</button>}
@@ -104,7 +106,7 @@ export function SidebarNav(props: SidebarNavProps) {
     <div className="sidebar-section top-nav">
       <button ref={newSessionButtonRef} className="nav-item" disabled={!data || !!busy} onContextMenu={(event: ReactMouseEvent<HTMLButtonElement>) => { event.preventDefault(); event.stopPropagation(); setNewSessionMenu({ x: event.clientX, y: event.clientY }); }} onClick={() => onOpenCreateSession()} title="新建会话 (Ctrl+N)" aria-keyshortcuts="Control+N"><Icon name="plus" />新建会话</button>
       <button type="button" className={`nav-item ${!session && !showSchedules && !diagnosticsOpen && !usageOpen ? 'active' : ''}`} disabled={!data || !!busy} onClick={onOpenWorkbench}><Icon name="layers" />{mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</button>
-      {mode === 'delivery' && <button type="button" className={`nav-item ${showSchedules ? 'active' : ''}`} aria-current={showSchedules ? 'page' : undefined} disabled={!data || !!busy} onClick={onOpenSchedules}><Icon name="clock" />定时任务</button>}
+      {mode === 'delivery' && <button type="button" className={`nav-item ${showSchedules || viewingScheduledRun ? 'active' : ''}`} aria-current={showSchedules ? 'page' : undefined} disabled={!data || !!busy} onClick={onOpenSchedules}><Icon name="clock" />定时任务</button>}
 
       {api.usage && <button type="button" className={`nav-item ${usageOpen ? 'active' : ''}`} aria-current={usageOpen ? 'page' : undefined} disabled={!data || !!busy} onClick={onOpenUsage}><Icon name="chart" />用量看板</button>}
     </div>

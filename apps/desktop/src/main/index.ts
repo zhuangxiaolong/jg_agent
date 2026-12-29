@@ -323,6 +323,8 @@ function emit(sessionId: string, type: AgentEvent['type'], text: string, request
   if (type === 'status' && (text === 'completed' || text === 'failed' || text === 'interrupted')) {
     if (ticket) finishExpertRun(store, ticket.orchestrationId, text, text === 'failed' ? clean(store.events(sessionId).filter(e => e.type === 'error').at(-1)?.text ?? 'Runtime 执行失败').slice(0, 300) : undefined);
     performanceService?.finish(sessionId, text as 'completed' | 'failed' | 'interrupted');
+    const terminalError = text === 'failed' ? clean(store.events(sessionId).filter(e => e.type === 'error').at(-1)?.text ?? 'Runtime 执行失败').slice(0, 500) : undefined;
+    deliverySchedules?.recordSessionTerminal(sessionId, text as 'completed' | 'failed' | 'interrupted', event.createdAt, terminalError);
   }
   const statusSession = type === 'status' && ['completed', 'waiting-approval', 'failed', 'interrupted'].includes(text)
     ? store.getSession(sessionId)

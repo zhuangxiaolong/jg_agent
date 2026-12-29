@@ -18,6 +18,7 @@ export function registerAppIpc(ctx: MainIpcContext): void {
     const selected = store.getRuntimeKind();
     const [codex, claude_agent_sdk] = (['codex', 'claude_agent_sdk'] as const).map(kind => runtimePrewarm!.snapshot(kind));
     const gitVersion = mode === 'development' ? await git.version().catch(() => '未检测到 Git，请安装官方 Git for Windows') : '';
+    if (mode === 'delivery') store.backfillLegacyScheduledSessions?.();
     const sessions = store.listSessions().filter(session => (session.workMode ?? 'development') === mode);
     const recent = sessions[0];
     if (recent && ((recent.runtimeKind ?? 'codex') === 'codex' || recent.runtimeKind === 'antigravity_sdk')) void prewarmCodexSession(recent.id).catch(() => undefined);

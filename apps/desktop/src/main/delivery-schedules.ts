@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { ProviderProfile, RuntimeKind, Session } from '../../../../packages/domain/src';
-import type { DeliverySchedule, DeliveryScheduleTime, DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
+import type { DeliverySchedule, DeliveryScheduleRunRecord, DeliveryScheduleRunView, DeliveryScheduleTime, DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
 import { deliveryScheduleNotificationModes, deliveryScheduleRuntimes, isDeliveryScheduleRuntime, resolveDeliveryScheduleNotificationMode } from '../../../../packages/domain/src/delivery-schedules';
 import { resolveModelRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import type { LocalStore } from '../../../../packages/storage/src';
@@ -57,8 +57,11 @@ function scheduledDeliveryPrompt(prompt: string): string {
   return `【精工Agent交付定时任务】本轮已经由应用内定时任务调度器按用户设定的时间触发。请直接执行下面的交付任务并汇报结果。不要创建、修改或配置 Windows 任务计划程序、schtasks 或其他操作系统级定时任务，也不要把设定重复交给用户配置。\n\n【本次交付任务】\n${prompt}`;
 }
 
+const MAX_RUN_RECORDS = 200;
+
 interface Dependencies {
-  store: Pick<LocalStore, 'listDeliverySchedules' | 'saveDeliverySchedules' | 'listDeliveryTaskProjects' | 'getSession'>;
+  store: Pick<LocalStore, 'listDeliverySchedules' | 'saveDeliverySchedules' | 'listDeliveryScheduleRuns' | 'saveDeliveryScheduleRuns' | 'listDeliveryTaskProjects' | 'getSession'>
+    & Partial<Pick<LocalStore, 'backfillLegacyScheduledSessions'>>;
   providers: () => ProviderProfile[];
   handle: (channel: string, fn: (...args: any[]) => unknown) => void;
   createSession: (task: DeliverySchedule) => Promise<Session>;
@@ -74,12 +77,15 @@ interface Dependencies {
 
 export class DeliverySchedules {
   private readonly starting = new Set<string>();
+  private readonly startingRuns = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private stopped = false;
+  private legacyBackfilled = false;
 
   constructor(private readonly deps: Dependencies) {
     const { handle, store } = deps;
     handle('delivery-schedule:list', () => store.listDeliverySchedules().map(task => this.view(task)));
+    handle('delivery-schedule:runs', () => this.listRuns());
     handle('delivery-schedule:save', (value: unknown, idValue: unknown) => this.save(value, idValue));
     handle('delivery-schedule:enable', (idValue: unknown, enabledValue: unknown) => {
       const task = this.get(idValue);
@@ -107,8 +113,23 @@ export class DeliverySchedules {
 
   start(): void {
     if (this.timer || this.stopped) return;
+    this.ensureLegacyBackfill();
     this.timer = setInterval(() => this.tick(), 5_000);
     this.tick();
+  }
+
+  recordSessionTerminal(sessionId: string, status: 'completed' | 'failed' | 'interrupted', finishedAt: string, errorMessage?: string): void {
+    const runs = this.deps.store.listDeliveryScheduleRuns();
+    const index = runs.findIndex(item => item.sessionId === sessionId);
+    if (index === -1) return;
+    const current = runs[index];
+    const nextError = status === 'failed' && !current.error && errorMessage ? this.errorMessage(errorMessage) : current.error;
+    const nextFinishedAt = current.finishedAt ?? finishedAt;
+    if (nextError === current.error && nextFinishedAt === current.finishedAt) return;
+    const updated = [...runs];
+    updated[index] = { ...current, finishedAt: nextFinishedAt, ...(nextError ? { error: nextError } : {}) };
+    this.deps.store.saveDeliveryScheduleRuns(updated);
+    this.deps.onChanged();
   }
 
   stop(): void {
@@ -186,25 +207,156 @@ export class DeliverySchedules {
     return { ...task, runStatus, resultSessionId: session?.id };
   }
 
+  private listRuns(): DeliveryScheduleRunView[] {
+    this.ensureLegacyBackfill();
+    const runs = this.deps.store.listDeliveryScheduleRuns();
+    return [...runs]
+      .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
+      .map(record => this.viewRun(record));
+  }
+
+  private ensureLegacyBackfill(): void {
+    if (this.legacyBackfilled) return;
+    this.legacyBackfilled = true;
+    try {
+      const existing = this.deps.store.listDeliveryScheduleRuns();
+      const knownSessionIds = new Set(existing.map(item => item.sessionId).filter((id): id is string => Boolean(id)));
+      const knownKeys = new Set(existing.map(item => `${item.scheduleId}:${item.startedAt}`));
+      const tasks = this.deps.store.listDeliverySchedules();
+      const taskById = new Map(tasks.map(item => [item.id, item]));
+      const added: DeliveryScheduleRunRecord[] = [];
+
+      for (const task of tasks) {
+        const last = task.lastRun;
+        if (!last) continue;
+        const key = `${task.id}:${last.startedAt}`;
+        if (knownKeys.has(key) || (last.sessionId && knownSessionIds.has(last.sessionId))) continue;
+        knownKeys.add(key);
+        if (last.sessionId) knownSessionIds.add(last.sessionId);
+        added.push({
+          id: randomUUID(),
+          scheduleId: task.id,
+          scheduleName: task.name,
+          trigger: 'scheduled',
+          startedAt: last.startedAt,
+          ...(task.deliveryProjectId ? { deliveryProjectId: task.deliveryProjectId } : {}),
+          runtimeKind: task.runtimeKind,
+          ...(task.providerId ? { providerId: task.providerId } : {}),
+          ...(task.model ? { model: task.model } : {}),
+          ...(task.reasoningEffort ? { reasoningEffort: task.reasoningEffort } : {}),
+          ...(last.sessionId ? { sessionId: last.sessionId } : {}),
+          ...(last.error ? { error: last.error } : {}),
+        });
+      }
+
+      const legacySessions = this.deps.store.backfillLegacyScheduledSessions?.() ?? [];
+      for (const session of legacySessions) {
+        if (knownSessionIds.has(session.id)) continue;
+        knownSessionIds.add(session.id);
+        const task = taskById.get(session.scheduleId);
+        added.push({
+          id: randomUUID(),
+          scheduleId: session.scheduleId,
+          scheduleName: task?.name ?? session.alias ?? (session.title || '历史定时任务'),
+          trigger: 'scheduled',
+          startedAt: session.createdAt,
+          ...(session.deliveryProjectId ? { deliveryProjectId: session.deliveryProjectId } : {}),
+          runtimeKind: session.runtimeKind ?? task?.runtimeKind ?? 'codex',
+          ...(session.providerId ? { providerId: session.providerId } : {}),
+          ...(session.model ? { model: session.model } : {}),
+          ...(session.reasoningEffort ? { reasoningEffort: session.reasoningEffort } : {}),
+          sessionId: session.id,
+        });
+      }
+
+      if (added.length) {
+        const merged = [...existing, ...added]
+          .sort((left, right) => right.startedAt.localeCompare(left.startedAt))
+          .slice(0, MAX_RUN_RECORDS);
+        this.deps.store.saveDeliveryScheduleRuns(merged);
+      }
+    } catch (error) {
+      console.warn('[delivery-schedule] 回填历史运行记录失败', this.errorMessage(error));
+    }
+  }
+
+  private saveRun(record: DeliveryScheduleRunRecord): void {
+    const runs = this.deps.store.listDeliveryScheduleRuns();
+    const index = runs.findIndex(item => item.id === record.id);
+    const next = index === -1
+      ? [record, ...runs].sort((left, right) => right.startedAt.localeCompare(left.startedAt)).slice(0, MAX_RUN_RECORDS)
+      : runs.map((item, idx) => idx === index ? record : item);
+    this.deps.store.saveDeliveryScheduleRuns(next);
+  }
+
+  private updateRun(id: string, patch: Partial<DeliveryScheduleRunRecord>): void {
+    const runs = this.deps.store.listDeliveryScheduleRuns();
+    const index = runs.findIndex(item => item.id === id);
+    if (index === -1) return;
+    const next = [...runs];
+    next[index] = { ...next[index], ...patch };
+    this.deps.store.saveDeliveryScheduleRuns(next);
+  }
+
+  private viewRun(record: DeliveryScheduleRunRecord): DeliveryScheduleRunView {
+    const session = record.sessionId ? this.deps.store.getSession(record.sessionId) : undefined;
+    const sessionDeleted = Boolean(record.sessionId && !session);
+    const status: DeliveryScheduleRunView['status'] = record.error
+      ? 'failed'
+      : this.startingRuns.has(record.id) && (!session || session.status === 'idle')
+        ? 'starting'
+        : session
+          ? session.status !== 'idle'
+            ? session.status
+            : this.deps.isSessionRunning(session.id)
+              ? 'running'
+              : 'interrupted'
+          : 'interrupted';
+    return {
+      ...record,
+      status,
+      ...(session ? { resultSessionId: session.id } : {}),
+      ...(sessionDeleted ? { sessionDeleted: true } : {}),
+    };
+  }
+
   private launch(task: DeliverySchedule, now: Date, scheduled: boolean): void {
     // 先保存本次领取时间与下次执行时间，避免重启后重复提交同一轮任务。
+    const startedAt = now.toISOString();
+    const runId = randomUUID();
+    const runRecord: DeliveryScheduleRunRecord = {
+      id: runId,
+      scheduleId: task.id,
+      scheduleName: task.name,
+      trigger: scheduled ? 'scheduled' : 'manual',
+      startedAt,
+      ...(task.deliveryProjectId ? { deliveryProjectId: task.deliveryProjectId } : {}),
+      runtimeKind: task.runtimeKind,
+      ...(task.providerId ? { providerId: task.providerId } : {}),
+      ...(task.model ? { model: task.model } : {}),
+      ...(task.reasoningEffort ? { reasoningEffort: task.reasoningEffort } : {}),
+    };
     const nextRunAt = scheduled
       ? task.schedule.frequency === 'once' ? undefined : nextDeliveryRun(task.schedule, now)
       : task.nextRunAt;
     this.starting.add(task.id);
+    this.startingRuns.add(runId);
     try {
-      this.update({ ...task, nextRunAt, enabled: scheduled ? !!nextRunAt : task.enabled, lastRun: { startedAt: now.toISOString() } });
+      this.saveRun(runRecord);
+      this.update({ ...task, nextRunAt, enabled: scheduled ? !!nextRunAt : task.enabled, lastRun: { startedAt } });
     } catch (error) {
       this.starting.delete(task.id);
+      this.startingRuns.delete(runId);
       throw error;
     }
-    void this.dispatch(task).catch(error => console.warn('[delivery-schedule]', this.errorMessage(error)));
+    void this.dispatch(task, runId).catch(error => console.warn('[delivery-schedule]', this.errorMessage(error)));
   }
 
-  private async dispatch(task: DeliverySchedule): Promise<void> {
+  private async dispatch(task: DeliverySchedule, runId: string): Promise<void> {
     try {
       const session = await this.deps.createSession(task);
       if (this.stopped) return;
+      this.updateRun(runId, { sessionId: session.id });
       const current = this.get(task.id);
       this.update({ ...current, lastRun: { ...current.lastRun!, sessionId: session.id } });
       this.deps.onSessionCreated(session);
@@ -212,11 +364,13 @@ export class DeliverySchedules {
     } catch (error) {
       if (this.stopped) return;
       const message = this.errorMessage(error);
+      this.updateRun(runId, { error: message, finishedAt: new Date().toISOString() });
       const current = this.get(task.id);
       this.update({ ...current, lastRun: { ...current.lastRun!, error: message } });
       this.deps.onError?.(current, message);
     } finally {
       this.starting.delete(task.id);
+      this.startingRuns.delete(runId);
       if (!this.stopped) this.deps.onChanged();
     }
   }

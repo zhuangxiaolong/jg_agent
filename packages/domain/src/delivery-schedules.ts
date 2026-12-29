@@ -1,4 +1,4 @@
-import type { ReasoningEffort, RuntimeKind, SessionStatus } from './index';
+import type { ReasoningEffort, RuntimeKind, Session, SessionStatus } from './index';
 
 export const deliveryScheduleRuntimes = ['claude_agent_sdk', 'codex'] as const;
 export type DeliveryScheduleRuntime = typeof deliveryScheduleRuntimes[number];
@@ -52,6 +52,34 @@ export interface DeliverySchedule extends Omit<DeliveryScheduleInput, 'runtimeKi
   lastRun?: { startedAt: string; sessionId?: string; error?: string };
 }
 
+export function isScheduledDeliverySession(session: Pick<Session, 'deliveryScheduleId' | 'deliveryScheduleNotificationMode'>): boolean {
+  return Boolean(session.deliveryScheduleId || session.deliveryScheduleNotificationMode);
+}
+
+export type DeliveryScheduleRunTrigger = 'scheduled' | 'manual';
+
+export interface DeliveryScheduleRunRecord {
+  id: string;
+  scheduleId: string;
+  scheduleName: string;
+  trigger: DeliveryScheduleRunTrigger;
+  startedAt: string;
+  finishedAt?: string;
+  deliveryProjectId?: string;
+  runtimeKind: RuntimeKind;
+  providerId?: string;
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
+  sessionId?: string;
+  error?: string;
+}
+
+export interface DeliveryScheduleRunView extends DeliveryScheduleRunRecord {
+  status: SessionStatus | 'starting';
+  resultSessionId?: string;
+  sessionDeleted?: boolean;
+}
+
 export interface DeliveryScheduleView extends DeliverySchedule {
   runStatus?: SessionStatus | 'starting';
   resultSessionId?: string;
@@ -59,6 +87,7 @@ export interface DeliveryScheduleView extends DeliverySchedule {
 
 export interface DeliverySchedulesApi {
   list(): Promise<DeliveryScheduleView[]>;
+  listRuns(): Promise<DeliveryScheduleRunView[]>;
   save(input: DeliveryScheduleInput, id?: string): Promise<void>;
   setEnabled(id: string, enabled: boolean): Promise<void>;
   remove(id: string): Promise<void>;

@@ -211,6 +211,7 @@ const api: DesktopApi = {
   createDeliveryProject: name => invoke('delivery-project:create', name),
   deliverySchedules: {
     list: () => invoke('delivery-schedule:list'),
+    listRuns: () => invoke('delivery-schedule:runs'),
     save: (input, id) => invoke('delivery-schedule:save', input, id),
     setEnabled: (id, enabled) => invoke('delivery-schedule:enable', id, enabled),
     remove: id => invoke('delivery-schedule:remove', id),

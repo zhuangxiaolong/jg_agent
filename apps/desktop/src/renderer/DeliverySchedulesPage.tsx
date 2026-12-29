@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { DeliveryTaskProject, DesktopApi, ReasoningEffort, RuntimeKind, SessionStatus, SettingsSnapshot } from '../../../../packages/domain/src';
-import { deliveryScheduleNotificationLabels, deliveryScheduleNotificationModes, deliveryScheduleRuntimes, isDeliveryScheduleRuntime, resolveDeliveryScheduleNotificationMode, type DeliveryScheduleInput, type DeliveryScheduleNotificationMode, type DeliveryScheduleRuntime, type DeliveryScheduleTime, type DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
+import { deliveryScheduleNotificationLabels, deliveryScheduleNotificationModes, deliveryScheduleRuntimes, isDeliveryScheduleRuntime, resolveDeliveryScheduleNotificationMode, type DeliveryScheduleInput, type DeliveryScheduleNotificationMode, type DeliveryScheduleRunView, type DeliveryScheduleRuntime, type DeliveryScheduleTime, type DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
 import { Icon } from './ui';
 import { reasoningLabels } from './branding';
 import { sessionProviderChoices } from './session-runtime-selection';
@@ -21,11 +21,31 @@ function scheduleLabel(schedule: DeliveryScheduleTime): string {
   return `${schedule.frequency === 'daily' ? '每天' : `每周${weekdays[schedule.weekday].slice(-1)}`} ${schedule.time}`;
 }
 
+const triggerLabels = { scheduled: '定时触发', manual: '手动触发' } as const;
+
+export type DeliverySchedulesTab = 'tasks' | 'runs';
+
+function formatDuration(startedAt: string, finishedAt?: string): string | undefined {
+  if (!finishedAt) return undefined;
+  const ms = Date.parse(finishedAt) - Date.parse(startedAt);
+  if (!Number.isFinite(ms) || ms < 0) return undefined;
+  const totalSeconds = Math.round(ms / 1000);
+  if (totalSeconds < 60) return `${totalSeconds} 秒`;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (minutes < 60) return seconds ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes ? `${hours} 小时 ${remMinutes} 分` : `${hours} 小时`;
+}
+
 interface Props {
   api: DesktopApi;
   projects: DeliveryTaskProject[];
   settings: SettingsSnapshot | undefined;
   defaultRuntime: RuntimeKind;
+  activeTab?: DeliverySchedulesTab;
+  onTabChange?: (tab: DeliverySchedulesTab) => void;
   onOpenSession: (id: string) => Promise<void>;
 }
 
@@ -45,13 +65,22 @@ interface Draft {
   weekday: number;
 }
 
-export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime, onOpenSession }: Props) {
+export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime, activeTab, onTabChange, onOpenSession }: Props) {
   const [tasks, setTasks] = useState<DeliveryScheduleView[]>();
+  const [runs, setRuns] = useState<DeliveryScheduleRunView[]>();
+  const [internalTab, setInternalTab] = useState<DeliverySchedulesTab>('tasks');
+  const [runScheduleFilter, setRunScheduleFilter] = useState('all');
+  const [runStatusFilter, setRunStatusFilter] = useState('all');
   const [draft, setDraft] = useState<Draft>();
   const [busy, setBusy] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
   const [reload, setReload] = useState(0);
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: DeliverySchedulesTab) => {
+    if (onTabChange) onTabChange(next);
+    else setInternalTab(next);
+  };
   const providerOptions = draft?.runtimeKind ? sessionProviderChoices(settings).map(provider => {
     const models = provider.models.filter(model => model.enabled);
     return { id: provider.id, name: provider.name, models, reason: !provider.hasKey ? '未配置密钥' : models.length ? '' : '无兼容模型' };
@@ -66,9 +95,10 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
     let version = 0;
     const load = () => {
       const request = ++version;
-      void api.deliverySchedules.list().then(next => {
+      void Promise.all([api.deliverySchedules.list(), api.deliverySchedules.listRuns()]).then(([nextTasks, nextRuns]) => {
         if (active && request === version) {
-          setTasks(next);
+          setTasks(nextTasks);
+          setRuns(nextRuns);
           setLoadError('');
         }
       }).catch(error => {
@@ -124,13 +154,40 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
     });
   }
 
+  const runScheduleOptions = (() => {
+    const options = new Map<string, string>();
+    for (const task of tasks ?? []) options.set(task.id, task.name);
+    for (const run of runs ?? []) {
+      if (!options.has(run.scheduleId)) options.set(run.scheduleId, `${run.scheduleName}${run.scheduleId.startsWith('legacy:') ? '（历史记录）' : '（已删除）'}`);
+    }
+    return [...options.entries()];
+  })();
+
+  const filteredRuns = (runs ?? []).filter(run => {
+    if (runScheduleFilter !== 'all' && run.scheduleId !== runScheduleFilter) return false;
+    if (runStatusFilter === 'active') return ['starting', 'running', 'waiting-approval'].includes(run.status);
+    if (runStatusFilter !== 'all' && run.status !== runStatusFilter) return false;
+    return true;
+  });
+
+  function openRunsForTask(taskId: string) {
+    setRunScheduleFilter(taskId);
+    setRunStatusFilter('all');
+    setTab('runs');
+  }
+
   return <div className="task-workbench delivery-schedules">
     <header className="task-workbench-header">
-      <div><h1>定时任务</h1><span>按本机时间执行。关闭窗口后可在托盘继续运行，退出应用后将在下次启动时补跑。</span></div>
-      <button type="button" className="primary-button" disabled={busy || !!draft} onClick={() => edit()}><Icon name="plus" />新建定时任务</button>
+      <div><h1>定时任务</h1><span>按本机时间执行。运行记录独立展示，不混入普通会话列表。</span></div>
+      <button type="button" className="primary-button" disabled={busy || !!draft} onClick={() => { setTab('tasks'); edit(); }}><Icon name="plus" />新建定时任务</button>
     </header>
+    <div className="delivery-schedule-tabs" role="tablist" aria-label="定时任务视图">
+      <button type="button" role="tab" aria-selected={tab === 'tasks'} className={tab === 'tasks' ? 'active' : ''} onClick={() => setTab('tasks')}>任务列表{tasks ? ` (${tasks.length})` : ''}</button>
+      <button type="button" role="tab" aria-selected={tab === 'runs'} className={tab === 'runs' ? 'active' : ''} onClick={() => setTab('runs')}>运行记录{runs ? ` (${runs.length})` : ''}</button>
+    </div>
     {loadError && <div className="form-error" role="alert">{loadError}<button type="button" className="text-button" onClick={() => setReload(current => current + 1)}>重新加载</button></div>}
     {actionError && <div className="form-error" role="alert">{actionError}</div>}
+    {tab === 'tasks' && <>
     {draft && <form className="delivery-schedule-form" onSubmit={save} aria-label={draft.id ? '编辑定时任务' : '新建定时任务'}>
       <h2>{draft.id ? '编辑任务' : '新建任务'}</h2>
       <fieldset disabled={busy}>
@@ -177,7 +234,7 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
       </div>
     </form>}
     {!tasks && !loadError && <p role="status">正在读取定时任务…</p>}
-    {tasks?.length === 0 && !draft && <div className="task-workbench-empty"><strong>暂无定时任务</strong><span>新建任务后，执行结果会保存在交付会话中。</span></div>}
+    {tasks?.length === 0 && !draft && <div className="task-workbench-empty"><strong>暂无定时任务</strong><span>新建任务后，执行结果将保存在“运行记录”列表中，不混入普通会话列表。</span></div>}
     {tasks?.map(task => {
       const active = task.runStatus && ['starting', 'running', 'waiting-approval'].includes(task.runStatus);
       const project = projects.find(item => item.id === task.deliveryProjectId);
@@ -200,15 +257,67 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
         </dl>
         {task.lastRun?.error && <p className="form-error">{task.lastRun.error}</p>}
         <div className="task-workbench-actions">
-          {task.resultSessionId && task.runStatus !== 'starting' && <button type="button" className="primary-button" disabled={busy} onClick={() => void act(() => onOpenSession(task.resultSessionId!))}>打开执行会话</button>}
+          {task.resultSessionId && task.runStatus !== 'starting' && <button type="button" className="primary-button" disabled={busy} onClick={() => void act(() => onOpenSession(task.resultSessionId!))}>打开执行记录</button>}
+          <button type="button" className="secondary-button" disabled={busy || !!draft} onClick={() => openRunsForTask(task.id)}>运行记录</button>
           <button type="button" className="secondary-button" disabled={busy || !!draft || !!active || !runtimeLabel} onClick={() => void act(() => api.deliverySchedules.runNow(task.id))}>立即运行</button>
           <button type="button" className="secondary-button" disabled={busy || !!draft} onClick={() => edit(task)}>编辑</button>
           <button type="button" className="secondary-button" disabled={busy || !!draft || !runtimeLabel} onClick={() => void act(() => api.deliverySchedules.setEnabled(task.id, !task.enabled))}>{task.enabled ? '暂停' : '启用'}</button>
           <button type="button" className="text-button" disabled={busy || !!draft || !!active} onClick={() => {
-            if (window.confirm(`删除定时任务“${task.name}”？已有执行会话会保留。`)) void act(() => api.deliverySchedules.remove(task.id));
+            if (window.confirm(`删除定时任务“${task.name}”？已有运行记录会保留。`)) void act(() => api.deliverySchedules.remove(task.id));
           }}>删除</button>
         </div>
       </article>;
     })}
+    </>}
+    {tab === 'runs' && <section className="delivery-schedule-runs" role="tabpanel" aria-label="定时任务运行记录">
+      <div className="delivery-schedule-run-filters">
+        <label><span>任务</span><select aria-label="筛选定时任务" value={runScheduleFilter} onChange={event => setRunScheduleFilter(event.target.value)}>
+          <option value="all">全部任务</option>
+          {runScheduleOptions.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select></label>
+        <label><span>状态</span><select aria-label="筛选运行状态" value={runStatusFilter} onChange={event => setRunStatusFilter(event.target.value)}>
+          <option value="all">全部状态</option>
+          <option value="active">执行中</option>
+          <option value="completed">已完成</option>
+          <option value="failed">失败</option>
+          <option value="interrupted">已中断</option>
+        </select></label>
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => setReload(current => current + 1)}><Icon name="refresh" />刷新</button>
+      </div>
+      {!runs && !loadError && <p role="status">正在读取运行记录…</p>}
+      {runs && filteredRuns.length === 0 && <div className="task-workbench-empty"><strong>暂无运行记录</strong><span>{runs.length ? '当前筛选条件下没有匹配的运行记录。' : '定时任务到点触发或点击“立即运行”后，记录会显示在这里。'}</span></div>}
+      {filteredRuns.length > 0 && <div className="delivery-schedule-run-list" role="list" aria-label="运行记录列表">
+        {filteredRuns.map(run => {
+          const project = projects.find(item => item.id === run.deliveryProjectId);
+          const runtimeLabel = isDeliveryScheduleRuntime(run.runtimeKind) ? runtimes[run.runtimeKind] : run.runtimeKind;
+          const provider = settings?.providers.find(item => item.id === run.providerId);
+          const providerLabel = run.providerId ? provider?.name ?? '中转站已删除' : '跟随会话默认';
+          const modelLabel = provider?.modelCatalog?.find(item => item.id === run.model)?.name ?? run.model;
+          const reasoningLabel = run.reasoningEffort ? `推理 ${reasoningLabels[run.reasoningEffort]}` : undefined;
+          const duration = formatDuration(run.startedAt, run.finishedAt);
+          return <article className="delivery-schedule-run-card" role="listitem" key={run.id}>
+            <header>
+              <div className="delivery-schedule-run-title">
+                <h2>{run.scheduleName}</h2>
+                <span className="delivery-schedule-trigger">{triggerLabels[run.trigger]}</span>
+              </div>
+              <span className={`delivery-schedule-status status-${run.status}`}>{statuses[run.status]}</span>
+            </header>
+            <p className="delivery-schedule-run-meta">{[project?.name ?? '未归属项目', runtimeLabel, providerLabel, modelLabel, reasoningLabel].filter(Boolean).join(' · ')}</p>
+            <dl>
+              <div><dt>开始时间</dt><dd>{formatDateTime.format(new Date(run.startedAt))}</dd></div>
+              {run.finishedAt && <div><dt>结束时间</dt><dd>{formatDateTime.format(new Date(run.finishedAt))}</dd></div>}
+              {duration && <div><dt>耗时</dt><dd>{duration}</dd></div>}
+            </dl>
+            {run.error && <p className="form-error">{run.error}</p>}
+            <div className="task-workbench-actions">
+              {run.resultSessionId && run.status !== 'starting' && <button type="button" className="primary-button" disabled={busy} onClick={() => void act(() => onOpenSession(run.resultSessionId!))}>打开执行详情</button>}
+              {run.sessionDeleted && <span className="delivery-schedule-muted">执行会话已删除</span>}
+              {run.status === 'starting' && <span className="delivery-schedule-muted">正在启动执行…</span>}
+            </div>
+          </article>;
+        })}
+      </div>}
+    </section>}
   </div>;
 }

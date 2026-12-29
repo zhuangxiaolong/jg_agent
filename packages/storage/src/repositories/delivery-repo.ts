@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { DeliverySchedule } from '../../../domain/src/delivery-schedules';
+import type { DeliverySchedule, DeliveryScheduleRunRecord } from '../../../domain/src/delivery-schedules';
 import type {
   DeliveryPackageRecord,
   DeliveryTaskProject,
@@ -31,6 +31,67 @@ export class DeliveryRepository {
 
   saveDeliverySchedules(schedules: DeliverySchedule[]): void {
     this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['delivery-schedules', JSON.stringify(schedules)]));
+  }
+
+  listDeliveryScheduleRuns(): DeliveryScheduleRunRecord[] {
+    return this.db.rows<DeliveryScheduleRunRecord[]>('SELECT value FROM settings WHERE key = ?', ['delivery-schedule-runs'])[0] ?? [];
+  }
+
+  saveDeliveryScheduleRuns(runs: DeliveryScheduleRunRecord[]): void {
+    this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['delivery-schedule-runs', JSON.stringify(runs)]));
+  }
+
+  backfillLegacyScheduledSessions(): Array<Pick<Session, 'id' | 'alias' | 'title' | 'createdAt' | 'deliveryProjectId' | 'runtimeKind' | 'providerId' | 'model' | 'reasoningEffort' | 'status'> & { scheduleId: string }> {
+    const schedules = this.listDeliverySchedules();
+    const scheduleBySessionId = new Map<string, DeliverySchedule>();
+    for (const schedule of schedules) {
+      if (schedule.lastRun?.sessionId) scheduleBySessionId.set(schedule.lastRun.sessionId, schedule);
+    }
+    const candidates = this.db.rows<Session>(
+      `SELECT value FROM sessions WHERE json_extract(value, '$.workMode') = 'delivery' ORDER BY created_at DESC, rowid DESC`,
+    ).map(normalizeSession);
+    const matched: Array<Pick<Session, 'id' | 'alias' | 'title' | 'createdAt' | 'deliveryProjectId' | 'runtimeKind' | 'providerId' | 'model' | 'reasoningEffort' | 'status'> & { scheduleId: string }> = [];
+    const toPatch: Array<{ session: Session; scheduleId: string }> = [];
+    for (const session of candidates) {
+      if (session.deliveryScheduleId || session.deliveryScheduleNotificationMode) {
+        matched.push({
+          id: session.id, alias: session.alias, title: session.title, createdAt: session.createdAt,
+          deliveryProjectId: session.deliveryProjectId, runtimeKind: session.runtimeKind, providerId: session.providerId,
+          model: session.model, reasoningEffort: session.reasoningEffort, status: session.status,
+          scheduleId: session.deliveryScheduleId ?? scheduleBySessionId.get(session.id)?.id ?? `legacy:${session.id}`,
+        });
+        continue;
+      }
+      const linked = scheduleBySessionId.get(session.id);
+      let isScheduled = Boolean(linked);
+      if (!isScheduled) {
+        const firstUser = this.db.rows<{ text?: string }>(
+          `SELECT value FROM events WHERE session_id = ? AND json_extract(value, '$.type') = 'user' ORDER BY seq LIMIT 1`,
+          [session.id],
+        )[0];
+        if (typeof firstUser?.text === 'string' && /^\s*【(?:精工Agent交付)?定时任务】/.test(firstUser.text)) {
+          isScheduled = true;
+        }
+      }
+      if (!isScheduled) continue;
+      const scheduleId = linked?.id ?? `legacy:${session.id}`;
+      toPatch.push({ session, scheduleId });
+      matched.push({
+        id: session.id, alias: session.alias, title: session.title, createdAt: session.createdAt,
+        deliveryProjectId: session.deliveryProjectId, runtimeKind: session.runtimeKind, providerId: session.providerId,
+        model: session.model, reasoningEffort: session.reasoningEffort, status: session.status,
+        scheduleId,
+      });
+    }
+    if (toPatch.length) {
+      this.db.transaction(() => {
+        for (const { session, scheduleId } of toPatch) {
+          const patched: Session = { ...session, deliveryScheduleId: scheduleId };
+          this.db.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(patched), session.id]);
+        }
+      });
+    }
+    return matched;
   }
 
   createDeliveryTaskProject(name: string): DeliveryTaskProject {

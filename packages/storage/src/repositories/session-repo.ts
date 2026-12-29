@@ -122,6 +122,11 @@ export class SessionRepository {
     if (session.requirementAdmission !== undefined) value.requirementAdmission = session.requirementAdmission;
     if (session.requirementAdmissionHistory !== undefined) value.requirementAdmissionHistory = session.requirementAdmissionHistory;
     if (session.unreadCompletionId !== undefined) value.unreadCompletionId = session.unreadCompletionId;
+    if (session.deliveryScheduleId !== undefined) value.deliveryScheduleId = session.deliveryScheduleId;
+    if (session.deliveryScheduleNotificationMode !== undefined) {
+      if (session.deliveryScheduleNotificationMode !== 'error_only' && session.deliveryScheduleNotificationMode !== 'always') throw new Error('定时任务消息提示模式无效');
+      value.deliveryScheduleNotificationMode = session.deliveryScheduleNotificationMode;
+    }
     if (session.imported) value.imported = true;
     if (session.readAccess !== undefined) {
       const access = session.readAccess;

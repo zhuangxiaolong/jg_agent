@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { AgentEvent, DeliveryTaskProject, DesktopApi, Session, SessionStatus } from '../../../../packages/domain/src';
+import { isScheduledDeliverySession } from '../../../../packages/domain/src/delivery-schedules';
 import { Icon } from './ui';
 import './delivery-workbench.css';
 
@@ -28,7 +29,8 @@ export function DeliveryTaskWorkbench({ api, projects, sessions, statuses, onOpe
   const [contentWarning, setContentWarning] = useState('');
   const [packBusy, setPackBusy] = useState(false);
   const [packMessage, setPackMessage] = useState('');
-  const latestSessions = useMemo(() => [...sessions].sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, 12), [sessions]);
+  const regularSessions = useMemo(() => sessions.filter(session => !isScheduledDeliverySession(session)), [sessions]);
+  const latestSessions = useMemo(() => [...regularSessions].sort((left, right) => right.createdAt.localeCompare(left.createdAt)).slice(0, 12), [regularSessions]);
   const contentSessionKey = latestSessions.map(session => session.id).join('|');
 
   useEffect(() => {
@@ -47,23 +49,23 @@ export function DeliveryTaskWorkbench({ api, projects, sessions, statuses, onOpe
 
   const summaries = useMemo(() => {
     return {
-      total: sessions.length,
-      active: sessions.filter(session => ['running', 'waiting-approval'].includes(statuses[session.id] ?? session.status)).length,
-      completed: sessions.filter(session => (statuses[session.id] ?? session.status) === 'completed').length,
-      attention: sessions.filter(session => ['failed', 'interrupted'].includes(statuses[session.id] ?? session.status)).length,
+      total: regularSessions.length,
+      active: regularSessions.filter(session => ['running', 'waiting-approval'].includes(statuses[session.id] ?? session.status)).length,
+      completed: regularSessions.filter(session => (statuses[session.id] ?? session.status) === 'completed').length,
+      attention: regularSessions.filter(session => ['failed', 'interrupted'].includes(statuses[session.id] ?? session.status)).length,
     };
-  }, [sessions, statuses]);
+  }, [regularSessions, statuses]);
 
   const sessionsByProject = useMemo(() => {
     const result = new Map<string, Session[]>();
-    for (const session of sessions) {
+    for (const session of regularSessions) {
       const projectId = session.deliveryProjectId ?? '';
       const bucket = result.get(projectId) ?? [];
       bucket.push(session);
       result.set(projectId, bucket);
     }
     return result;
-  }, [sessions]);
+  }, [regularSessions]);
 
   function renderSession(session: Session) {
     const status = statuses[session.id] ?? session.status;
@@ -111,7 +113,7 @@ export function DeliveryTaskWorkbench({ api, projects, sessions, statuses, onOpe
 
     {contentWarning && <p className="task-workbench-warning" role="status">{contentWarning}</p>}
     <section className="delivery-projects" aria-label="按项目汇总交付会话">
-      <div className="task-workbench-section-heading"><h2>项目进展</h2><span>{projects.length} 个项目 · {sessions.length} 个会话</span></div>
+      <div className="task-workbench-section-heading"><h2>项目进展</h2><span>{projects.length} 个项目 · {regularSessions.length} 个会话</span></div>
       {projects.map(project => {
         const projectSessions = sessionsByProject.get(project.id) ?? [];
         const attention = projectSessions.filter(session => ['failed', 'interrupted'].includes(statuses[session.id] ?? session.status)).length;
