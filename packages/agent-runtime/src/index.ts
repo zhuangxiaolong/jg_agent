@@ -92,8 +92,10 @@ export interface RuntimeOptions {
   onLifecycle?: (event: RuntimeLifecycleEvent) => void;
   /** 原生模式只覆盖动态工具；受控分析模式的全部工具均通过此网关。 */
   toolGateway?: (request: RuntimeToolInvocation, execute: () => Promise<Record<string, unknown>>) => Promise<Record<string, unknown>>;
-  /** 仅 Jinggong Runtime 按需暴露 Skill 元数据、正文和安全资源读取工具。 */
+  /** 仅按需暴露 Skill 元数据、正文和安全资源读取工具。 */
   skillTools?: RuntimeSkillToolProvider;
+  /** 精工 Agent 长期记忆检索与写入工具；唯一可写记忆入口。 */
+  memoryTools?: RuntimeSkillToolProvider;
   /** 仅主会话可绑定；受控分析子 Runtime 不注册平台委派工具。 */
   platformToolProvider?: RuntimePlatformToolProvider;
   /** 将 Runtime 已确认的活动轮次绑定到主进程 Run Ticket。 */
@@ -260,6 +262,7 @@ export class CodexRuntime {
     this.options.modelRequestGateway = options.modelRequestGateway;
     this.options.platformToolProvider = options.platformToolProvider;
     this.options.skillTools = options.skillTools;
+    this.options.memoryTools = options.memoryTools;
     this.options.onTurnStarted = options.onTurnStarted;
     this.options.executionRulesVersion = options.executionRulesVersion;
     this.options.onLifecycle = options.onLifecycle;
@@ -779,13 +782,16 @@ export class CodexRuntime {
       const authorizedBroker = threadId ? this.authorizedDirectoryBrokers.get(threadId) : undefined;
       const authorizedTool = AUTHORIZED_DIRECTORY_TOOLS.some(tool => tool.name === params.tool);
       const skillTool = this.options.skillTools?.definitions.some(tool => tool.name === params.tool) ?? false;
-      if ((!broker && !authorizedBroker) || !threadId || typeof params.turnId !== 'string' || !this.active.has(threadId) || this.active.get(threadId) !== params.turnId || ![null, undefined, 'functions'].includes(params.namespace)) throw new Error('文件工具未绑定当前会话与活动任务');
-      if (!skillTool && !['list_project_files', 'read_project_file', 'write_project_file', 'delete_project_file', 'publish_change_plan', 'search_dictionary', 'read_dictionary', ...AUTHORIZED_DIRECTORY_TOOLS.map(tool => tool.name)].includes(params.tool)) throw new Error('未授权的项目或目录工具');
+      const memoryTool = this.options.memoryTools?.definitions.some(tool => tool.name === params.tool) ?? false;
+      if ((!memoryTool && !skillTool && !broker && !authorizedBroker) || !threadId || typeof params.turnId !== 'string' || !this.active.has(threadId) || this.active.get(threadId) !== params.turnId || ![null, undefined, 'functions'].includes(params.namespace)) throw new Error('文件工具未绑定当前会话与活动任务');
+      if (!skillTool && !memoryTool && !['list_project_files', 'read_project_file', 'write_project_file', 'delete_project_file', 'publish_change_plan', 'search_dictionary', 'read_dictionary', ...AUTHORIZED_DIRECTORY_TOOLS.map(tool => tool.name)].includes(params.tool)) throw new Error('未授权的项目或目录工具');
       if (authorizedTool && !authorizedBroker) throw new Error('当前会话没有启用授权目录读取');
-      if (!authorizedTool && !skillTool && !broker) throw new Error('项目工具未绑定当前项目');
+      if (!authorizedTool && !skillTool && !memoryTool && !broker) throw new Error('项目工具未绑定当前项目');
       const dictionaryTool = params.tool === 'search_dictionary' || params.tool === 'read_dictionary';
       const executeTool = async (): Promise<Record<string, unknown>> => {
-      if (skillTool) {
+      if (memoryTool) {
+        result = await this.options.memoryTools!.call({ toolName: params.tool, arguments: params.arguments, threadId, turnId: params.turnId, requestId: id });
+      } else if (skillTool) {
         result = await this.options.skillTools!.call({ toolName: params.tool, arguments: params.arguments, threadId, turnId: params.turnId, requestId: id });
       } else if (params.tool === 'publish_change_plan') {
         const plan = parseChangePlan(params.arguments);
@@ -801,7 +807,7 @@ export class CodexRuntime {
         ? await this.options.toolGateway({ toolName: params.tool, arguments: params.arguments, threadId, turnId: params.turnId, requestId: id }, executeTool)
         : await executeTool();
       success = true;
-      this.emit({ threadId, type: 'tool', text: params.tool === 'publish_change_plan' ? `已发布${result.stage === 'draft' ? '初步' : ''}代码修改方案：${(result.files as string[]).length} 个文件` : `已执行${authorizedTool ? '授权目录' : dictionaryTool ? '字典' : '项目文件'}工具 ${params.tool}：${dictionaryTool ? (typeof result.totalMatches === 'number' ? `检索到 ${result.totalMatches} 条` : `读取字典 ${result.name}`) : typeof result.path === 'string' ? result.path : Array.isArray(result.files) ? `返回 ${result.files.length} 个文件` : typeof result.content === 'string' ? `读取 ${result.name ?? '文档'}` : '已完成'}${typeof result.hash === 'string' ? ` SHA256=${result.hash}` : ''}` });
+      this.emit({ threadId, type: 'tool', text: memoryTool ? `已执行记忆工具 ${params.tool}：${typeof result.message === 'string' ? result.message : Array.isArray(result.memories) ? `返回 ${result.memories.length} 条记忆` : '已完成'}` : params.tool === 'publish_change_plan' ? `已发布${result.stage === 'draft' ? '初步' : ''}代码修改方案：${(result.files as string[]).length} 个文件` : `已执行${authorizedTool ? '授权目录' : dictionaryTool ? '字典' : '项目文件'}工具 ${params.tool}：${dictionaryTool ? (typeof result.totalMatches === 'number' ? `检索到 ${result.totalMatches} 条` : `读取字典 ${result.name}`) : typeof result.path === 'string' ? result.path : Array.isArray(result.files) ? `返回 ${result.files.length} 个文件` : typeof result.content === 'string' ? `读取 ${result.name ?? '文档'}` : '已完成'}${typeof result.hash === 'string' ? ` SHA256=${result.hash}` : ''}` });
     } catch (error) {
       result = { error: this.clean((error as Error).message) };
       this.emit({ threadId, type: 'tool', text: `已拒绝文件或目录访问：${result.error}` });
@@ -811,7 +817,7 @@ export class CodexRuntime {
     catch { /* 取消或关闭后不再向已断开的通道发送工具结果。 */ }
   }
   private dynamicTools(): RuntimePlatformToolDefinition[] {
-    const existing = [...PROJECT_READ_TOOLS, ...(this.options.beforeWrite ? PROJECT_WRITE_TOOLS : []), CHANGE_PLAN_TOOL, ...DICTIONARY_TOOLS, ...(this.options.authorizedDirectories ? AUTHORIZED_DIRECTORY_TOOLS : []), ...(this.options.browser ? [BROWSER_TOOL] : []), ...(this.options.computer ? [COMPUTER_TOOL] : []), ...(this.options.skillTools?.definitions ?? [])];
+    const existing = [...PROJECT_READ_TOOLS, ...(this.options.beforeWrite ? PROJECT_WRITE_TOOLS : []), CHANGE_PLAN_TOOL, ...DICTIONARY_TOOLS, ...(this.options.authorizedDirectories ? AUTHORIZED_DIRECTORY_TOOLS : []), ...(this.options.browser ? [BROWSER_TOOL] : []), ...(this.options.computer ? [COMPUTER_TOOL] : []), ...(this.options.skillTools?.definitions ?? []), ...(this.options.memoryTools?.definitions ?? [])];
     const platform = this.options.platformToolProvider?.listTools() ?? [];
     if (platform.length > 10 || platform.some(tool => tool.type !== 'function' || !/^platform_[a-z0-9_]{1,60}$/.test(tool.name) || !tool.description || tool.description.length > 1000 || !tool.inputSchema || typeof tool.inputSchema !== 'object' || JSON.stringify(tool.inputSchema).length > 16000) || new Set(platform.map(tool => tool.name)).size !== platform.length) throw new Error('平台注册工具定义无效');
     const names = new Set(existing.map(tool => tool.name));

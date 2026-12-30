@@ -11,6 +11,7 @@ import type { WeComDeliveryRecord } from '../../../../packages/wecom-notificatio
 import type { WeComNotificationTarget } from '../../../../packages/wecom-notification/src';
 import { normalizeMemory, normalizeMemorySettings, scanMemoryText } from '../../../../packages/memory-engine/src';
 import { getLatestMemoryDiagnostics } from './session-memory';
+import { getCodexMemorySyncStatus } from './codex-memory';
 
 /** 短凭据与协议、域名和模型标识局部重合不等于泄漏；完整凭据和地址路径仍检查。 */
 function containsProviderCredential(value: string, secret: string, kind: 'text' | 'identifier' | 'url' = 'text'): boolean {
@@ -83,12 +84,13 @@ export class SettingsService {
   }
   snapshot(update: UpdateStatus = { state: 'disabled', message: '更新检查尚未启动' }, mode: WorkMode = 'development'): SettingsSnapshot {
     const development = mode === 'development';
-    const memories = this.store.listMemories().filter(memory => development || !memory.projectId).map(memory => normalizeMemory(memory));
+    const memories = this.store.listMemories().filter(memory => development || (!memory.projectId && memory.scope !== 'project')).map(memory => normalizeMemory(memory));
     const memorySettings = normalizeMemorySettings(this.store.getMemorySettings());
     const sessionModelDefaults = this.sessionModelDefaults();
     const autoLearningStatus = this.getAutoLearningStatus?.();
+    const codexMemorySyncStatus = getCodexMemorySyncStatus(this.store);
     const memoryDiagnostics = getLatestMemoryDiagnostics();
-    return { modelRouting: this.store.getModelRouting(), ...(sessionModelDefaults ? { sessionModelDefaults } : {}), runtimeAccess: this.store.getRuntimeAccess(), antigravity: this.store.getAntigravitySettings(), preferences: this.store.getPreferences(), providers: this.profiles(), jira: development ? { ...this.store.getJira(), hasPassword: this.jiraCredential().hasKey } : { baseUrl: '', account: '', hasPassword: false, projectKey: '', dateFieldId: '' }, documents: development ? this.store.listDocuments() : [], memories, memorySettings, ...(memoryDiagnostics ? { memoryDiagnostics } : {}), ...(autoLearningStatus ? { autoLearningStatus } : {}), update, appVersion: this.appVersion, updateUrl: this.store.getUpdateUrl() ?? DEFAULT_UPDATE_URL, runtimeKind: this.store.getRuntimeKind(), ...(development ? { requirementsSync: this.store.getRequirementsSync() } : {}), claude: this.claudeRuntime(), notificationWorkspaces: development ? this.store.listProjects().map(({ id, name }) => ({ id, name })) : [], wecom: { targets: this.wecomTargets(), deliveries: this.store.listWeComDeliveries().map((record: WeComDeliveryRecord) => ({ id: record.id, kind: record.kind, status: record.status, targetId: record.targetId, targetName: record.targetName, eventType: record.eventType, content: record.content, attempts: record.attempts, createdAt: record.createdAt, updatedAt: record.updatedAt, errorCode: record.errorCode, errorSummary: record.errorSummary, retryOfId: record.retryOfId })) } };
+    return { modelRouting: this.store.getModelRouting(), ...(sessionModelDefaults ? { sessionModelDefaults } : {}), runtimeAccess: this.store.getRuntimeAccess(), antigravity: this.store.getAntigravitySettings(), preferences: this.store.getPreferences(), providers: this.profiles(), jira: development ? { ...this.store.getJira(), hasPassword: this.jiraCredential().hasKey } : { baseUrl: '', account: '', hasPassword: false, projectKey: '', dateFieldId: '' }, documents: development ? this.store.listDocuments() : [], memories, memorySettings, ...(memoryDiagnostics ? { memoryDiagnostics } : {}), ...(autoLearningStatus ? { autoLearningStatus } : {}), codexMemorySyncStatus, update, appVersion: this.appVersion, updateUrl: this.store.getUpdateUrl() ?? DEFAULT_UPDATE_URL, runtimeKind: this.store.getRuntimeKind(), ...(development ? { requirementsSync: this.store.getRequirementsSync() } : {}), claude: this.claudeRuntime(), notificationWorkspaces: development ? this.store.listProjects().map(({ id, name }) => ({ id, name })) : [], wecom: { targets: this.wecomTargets(), deliveries: this.store.listWeComDeliveries().map((record: WeComDeliveryRecord) => ({ id: record.id, kind: record.kind, status: record.status, targetId: record.targetId, targetName: record.targetName, eventType: record.eventType, content: record.content, attempts: record.attempts, createdAt: record.createdAt, updatedAt: record.updatedAt, errorCode: record.errorCode, errorSummary: record.errorSummary, retryOfId: record.retryOfId })) } };
   }
   saveModelRouting(value: unknown) {
     const policy = modelRoutingSchema.parse(value);
@@ -331,12 +333,25 @@ export class SettingsService {
     const current = input.id ? records.find(memory => memory.id === input.id) : undefined;
     if (input.id && !current) throw new Error('要编辑的记忆不存在');
     if (!current && records.length >= 500) throw new Error('记忆最多保存 500 条，请先整理和删除');
-    const duplicate = !current ? records.find(memory => memory.content.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase() === input.content.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase()) : undefined;
+    const requestedScope = input.scope ?? (input.projectId ? 'project' : undefined);
+    const scope = requestedScope ?? current?.scope ?? (current?.projectId ? 'project' : 'global');
+    const projectId = scope === 'project' ? (input.projectId ?? current?.projectId) : undefined;
+    if (scope === 'project') {
+      if (!projectId || !this.store.listProjects().some(item => item.id === projectId)) {
+        throw new Error('项目级记忆必须关联已添加的本地项目');
+      }
+    }
+    const duplicate = !current ? records.find(memory =>
+      (memory.scope ?? (memory.projectId ? 'project' : 'global')) === scope
+      && (memory.projectId ?? '') === (projectId ?? '')
+      && memory.content.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase() === input.content.normalize('NFKC').replace(/\s+/g, ' ').trim().toLocaleLowerCase()
+    ) : undefined;
     const timestamp = new Date().toISOString();
     const memory: Memory = {
       id: current?.id ?? duplicate?.id ?? randomUUID(), title: input.title, content: input.content,
-      createdAt: current?.createdAt ?? duplicate?.createdAt ?? timestamp, updatedAt: timestamp, scope: 'global',
-      category: input.category ?? current?.category ?? duplicate?.category ?? 'other', status: 'active', memorySource: current?.memorySource ?? duplicate?.memorySource ?? 'manual',
+      createdAt: current?.createdAt ?? duplicate?.createdAt ?? timestamp, updatedAt: timestamp, scope,
+      ...(projectId ? { projectId } : {}),
+      category: input.category ?? current?.category ?? duplicate?.category ?? 'other', status: 'active', memorySource: current?.memorySource === 'codex_sync' ? 'manual' : (current?.memorySource ?? duplicate?.memorySource ?? 'manual'),
       confidence: current?.confidence ?? duplicate?.confidence ?? 1,
       evidence: [...(current?.evidence ?? duplicate?.evidence ?? []), { sourceType: 'manual' as const, createdAt: timestamp }].slice(-10)
     };

@@ -51,7 +51,7 @@ const sdkEventSchema = z.discriminatedUnion('event', [
   z.object({ event: z.literal('error'), text: z.string() }),
 ]);
 
-export interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model' | 'baseUrl' | 'apiKey' | 'reasoningEffort' | 'developerInstructions' | 'runtimeAccess' | 'delegationMode' | 'beforeWrite' | 'browser' | 'dictionaries' | 'authorizedDirectories' | 'toolGateway' | 'platformToolProvider' | 'skillTools' | 'onTurnStarted' | 'modelRequestGateway' | 'onLifecycle'> {
+export interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model' | 'baseUrl' | 'apiKey' | 'reasoningEffort' | 'developerInstructions' | 'runtimeAccess' | 'delegationMode' | 'beforeWrite' | 'browser' | 'dictionaries' | 'authorizedDirectories' | 'toolGateway' | 'platformToolProvider' | 'skillTools' | 'memoryTools' | 'onTurnStarted' | 'modelRequestGateway' | 'onLifecycle'> {
   executable: string;
   sidecar: string;
   projectName?: string;
@@ -419,6 +419,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
       ...(documents ? AUTHORIZED_DIRECTORY_TOOLS.filter(tool => tool.name !== 'request_authorized_directory') : []),
       ...(process.platform === 'win32' ? [COMMAND_TOOL] : []),
       ...(this.options.skillTools?.definitions ?? []),
+      ...(this.options.memoryTools?.definitions ?? []),
       ...(platform?.listTools() ?? []),
     ];
     const turnId = randomUUID();
@@ -503,6 +504,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
               const execute = async (): Promise<Record<string, unknown>> => {
                 if (abort.signal.aborted) throw new Error('本轮已结束');
                 if (platform?.listTools().some(tool => tool.name === call.name)) return platform.execute(request);
+                if (this.options.memoryTools?.definitions.some(tool => tool.name === call.name)) return this.options.memoryTools.call({ toolName: call.name, arguments: call.args, threadId, turnId, requestId: call.id });
                 if (this.options.skillTools?.definitions.some(tool => tool.name === call.name)) return this.options.skillTools.call({ toolName: call.name, arguments: call.args, threadId, turnId, requestId: call.id });
                 if (dictionary && DICTIONARY_TOOLS.some(tool => tool.name === call.name)) return dictionary.call(call.name, call.args);
                 if (documents && AUTHORIZED_DIRECTORY_TOOLS.some(tool => tool.name === call.name)) return documents.call(call.name, call.args);

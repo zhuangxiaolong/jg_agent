@@ -2,7 +2,7 @@ import './jira-password.css';
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from 'react';
 import { CONVERSATION_FONT_SIZE, type SystemFont } from '../../../../packages/domain/src/conversation-typography';
 import { isAntigravityRuntime } from '../../../../packages/domain/src/runtime-compatibility';
-import type { CompletionSound, DesktopApi, JiraConnectionResult, ManagedDocument, Memory, MemoryCategory, MemoryStatus, Preferences, ProductSystem, Project, ProviderModel, ProviderProfile, ReasoningEffort, RuntimeHealth, RuntimeKind, Session, SessionModelDefaults, SettingsSnapshot, UpdateStatus, UserProfile, WorkMode } from '../../../../packages/domain/src';
+import type { CompletionSound, DesktopApi, JiraConnectionResult, ManagedDocument, Memory, MemoryCategory, MemoryScope, MemoryStatus, Preferences, ProductSystem, Project, ProviderModel, ProviderProfile, ReasoningEffort, RuntimeHealth, RuntimeKind, Session, SessionModelDefaults, SettingsSnapshot, UpdateStatus, UserProfile, WorkMode } from '../../../../packages/domain/src';
 import { Icon } from './ui';
 import { DictionaryPreview } from './DictionaryPreview';
 import { readableError } from './dictionary-index';
@@ -86,7 +86,7 @@ export function SettingsPanel({ settings, sessions, projects, currentProjectId, 
         {tab === 'knowledge' && <KnowledgeCenter api={api} projects={projects} currentProjectId={currentProjectId} sessions={sessions} documents={snapshot.documents} pending={pending} act={act} />}
         {tab === 'requirements' && <RequirementsSyncPanel api={api} state={snapshot.requirementsSync} pending={pending} act={act} />}
         {tab === 'requirements' && <Documents key="requirement" kind="requirement" documents={snapshot.documents} pending={pending} act={act} api={api} />}
-        {tab === 'memories' && <Memories snapshot={snapshot} pending={pending} act={act} api={api} />}
+        {tab === 'memories' && <Memories snapshot={snapshot} projects={projects} currentProjectId={currentProjectId} pending={pending} act={act} api={api} />}
       </div>
     </div>
   </div></div>;
@@ -707,9 +707,12 @@ export function Documents({ documents, api, act, pending, kind, onKindChange }: 
   </section>;
 }
 
-function Memories({ snapshot, api, act, pending }: Operations & { snapshot: SettingsSnapshot }) {
+function Memories({ snapshot, projects, currentProjectId, api, act, pending }: Operations & { snapshot: SettingsSnapshot; projects: Project[]; currentProjectId?: string }) {
   const [title, setTitle] = useState(''); const [content, setContent] = useState('');
-  const [category, setCategory] = useState<MemoryCategory>('other'); const [query, setQuery] = useState(''); const [statusFilter, setStatusFilter] = useState<MemoryStatus | 'all'>('all'); const [categoryFilter, setCategoryFilter] = useState<MemoryCategory | 'all'>('all');
+  const [category, setCategory] = useState<MemoryCategory>('other');
+  const [scope, setScope] = useState<MemoryScope>('global');
+  const [memoryProjectId, setMemoryProjectId] = useState(currentProjectId || projects[0]?.id || '');
+  const [query, setQuery] = useState(''); const [statusFilter, setStatusFilter] = useState<MemoryStatus | 'all'>('all'); const [categoryFilter, setCategoryFilter] = useState<MemoryCategory | 'all'>('all'); const [scopeFilter, setScopeFilter] = useState<MemoryScope | 'all'>('all');
   const [selected, setSelected] = useState(''); const [deleting, setDeleting] = useState('');
   const deleteCancelRef = useRef<HTMLButtonElement>(null);
   const [editing, setEditing] = useState(false);
@@ -718,34 +721,69 @@ function Memories({ snapshot, api, act, pending }: Operations & { snapshot: Sett
   useEffect(() => {
     if (deletingMemory) deleteCancelRef.current?.focus();
   }, [deletingMemory?.id]);
+  const projectName = (id?: string) => id ? (projects.find(item => item.id === id)?.name ?? id.slice(0, 8)) : '';
+  const sourceLabel = (item: Memory) => {
+    const map: Record<string, string> = { manual: '手动录入', explicit_user: '对话明确写入', session_extraction: '会话自动提取', verified_experience: '已验证经验', legacy_session: '旧版会话', legacy_import: '分享导入', codex_sync: 'Codex 只读同步' };
+    const key = item.memorySource ?? (item.source === 'session' ? 'legacy_session' : 'manual');
+    return map[key] ?? key;
+  };
+  const scopeLabel = (item: Memory) => {
+    const itemScope: MemoryScope = item.scope ?? (item.projectId ? 'project' : 'global');
+    return itemScope === 'project' ? `项目：${projectName(item.projectId)}` : '全局';
+  };
   async function confirmDelete() {
     if (!deleting) return;
     if (await act(() => api.deleteMemory(deleting), '记忆已删除。')) {
       setDeleting('');
       setSelected('');
-      if (editing) { setEditing(false); setTitle(''); setContent(''); }
+      if (editing) { setEditing(false); setTitle(''); setContent(''); setScope('global'); }
     }
   }
-  const visibleMemories = snapshot.memories.filter(item => (!query || `${item.title} ${item.content}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())) && (statusFilter === 'all' || (item.status ?? (item.source === 'session' ? 'pending_review' : 'active')) === statusFilter) && (categoryFilter === 'all' || (item.category ?? 'other') === categoryFilter));
+  const visibleMemories = snapshot.memories.filter(item => {
+    const itemScope: MemoryScope = item.scope ?? (item.projectId ? 'project' : 'global');
+    return (!query || `${item.title} ${item.content}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
+      && (statusFilter === 'all' || (item.status ?? (item.source === 'session' ? 'pending_review' : 'active')) === statusFilter)
+      && (categoryFilter === 'all' || (item.category ?? 'other') === categoryFilter)
+      && (scopeFilter === 'all' || itemScope === scopeFilter);
+  });
   async function save(event: FormEvent) {
     event.preventDefault();
-    if (await act(() => api.saveMemory({ ...(editing && memory ? { id: memory.id } : {}), title: title.trim(), content: content.trim(), category }), editing ? '记忆已更新。' : '记忆已保存。')) { setTitle(''); setContent(''); setEditing(false); setSelected(''); }
+    const targetProjectId = scope === 'project' ? memoryProjectId : undefined;
+    if (await act(() => api.saveMemory({ ...(editing && memory ? { id: memory.id } : {}), title: title.trim(), content: content.trim(), category, scope, ...(targetProjectId ? { projectId: targetProjectId } : {}) }), editing ? '记忆已更新。' : '记忆已保存。')) { setTitle(''); setContent(''); setScope('global'); setEditing(false); setSelected(''); }
   }
-  function editMemory(item: Memory) { if (item.status === 'blocked_sensitive') return; setSelected(item.id); setTitle(item.title); setContent(item.content); setCategory(item.category ?? 'other'); setEditing(true); }
-  return <section aria-label="记忆管理"><div className="section-heading"><div><h3>本地记忆</h3><p>从用户明确表达中提取长期偏好。启用全局记忆注入后，回答还可参考同一工作范围内相关的已完成会话。检索在本机进行，命中的摘录可随本轮请求发送给当前模型。</p></div></div>
-    <div className="memory-controls"><label><input type="checkbox" checked={snapshot.memorySettings.autoCaptureEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...snapshot.memorySettings, autoCaptureEnabled: event.target.checked }))} />自动学习</label><label><input type="checkbox" checked={snapshot.memorySettings.globalInjectionEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...snapshot.memorySettings, globalInjectionEnabled: event.target.checked }))} />全局记忆注入</label><label><input type="checkbox" checked={snapshot.memorySettings.projectInjectionEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...snapshot.memorySettings, projectInjectionEnabled: event.target.checked }))} />项目上下文注入</label><label><input type="checkbox" checked={snapshot.memorySettings.codexMemoryInjectionEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...snapshot.memorySettings, codexMemoryInjectionEnabled: event.target.checked }))} />自动读取 Codex 记忆</label></div>
-    <p className="field-hint">自动读取本机 Codex 记忆摘要（优先读取 .codex/memories/memory_summary.md）；仅作为参考资料，可随时关闭，不读取原始记忆或工作区文件。</p>
+  function editMemory(item: Memory) {
+    if (item.status === 'blocked_sensitive') return;
+    const nextScope: MemoryScope = item.scope ?? (item.projectId ? 'project' : 'global');
+    setSelected(item.id); setTitle(item.title); setContent(item.content); setCategory(item.category ?? 'other'); setScope(nextScope);
+    if (item.projectId) setMemoryProjectId(item.projectId);
+    setEditing(true);
+  }
+  const codexSync = snapshot.codexMemorySyncStatus;
+  return <section aria-label="记忆管理"><div className="section-heading"><div><h3>精工 Agent 本地记忆</h3><p>以精工 Agent 自有记忆库为主记忆源（全局 + 项目级隔离）。对话中明确要求“记住/永久记录”会通过平台记忆工具写入本库，Codex 记忆仅做单向只读同步，绝不反向写入。</p></div></div>
+    <div className="memory-controls"><label><input type="checkbox" checked={snapshot.memorySettings.autoCaptureEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...snapshot.memorySettings, autoCaptureEnabled: event.target.checked }))} />自动学习</label><label><input type="checkbox" checked={snapshot.memorySettings.globalInjectionEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...snapshot.memorySettings, globalInjectionEnabled: event.target.checked }))} />全局记忆注入</label><label><input type="checkbox" checked={snapshot.memorySettings.projectInjectionEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...snapshot.memorySettings, projectInjectionEnabled: event.target.checked }))} />项目记忆与上下文注入</label><label><input type="checkbox" checked={snapshot.memorySettings.codexMemoryInjectionEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...snapshot.memorySettings, codexMemoryInjectionEnabled: event.target.checked }))} />单向同步 Codex 记忆（只读）</label></div>
+    <div className="general-learning-fields">
+      <label>单轮注入条数上限（1–20）
+        <input type="number" min={1} max={20} aria-label="单轮注入条数上限" key={`max-items-${snapshot.memorySettings.maxItems}`} defaultValue={snapshot.memorySettings.maxItems} disabled={pending} onBlur={event => { const next = Math.max(1, Math.min(20, Math.round(Number(event.target.value)))); if (Number.isFinite(next) && next !== snapshot.memorySettings.maxItems) void act(() => api.saveMemorySettings({ ...snapshot.memorySettings, maxItems: next }), '注入条数上限已保存。'); }} />
+      </label>
+      <label>单轮注入字符上限（500–10000）
+        <input type="number" min={500} max={10000} step={500} aria-label="单轮注入字符上限" key={`max-chars-${snapshot.memorySettings.maxChars}`} defaultValue={snapshot.memorySettings.maxChars} disabled={pending} onBlur={event => { const next = Math.max(500, Math.min(10000, Math.round(Number(event.target.value)))); if (Number.isFinite(next) && next !== snapshot.memorySettings.maxChars) void act(() => api.saveMemorySettings({ ...snapshot.memorySettings, maxChars: next }), '注入字符上限已保存。'); }} />
+      </label>
+    </div>
+    <p className="field-hint">单向同步本机 Codex 记忆摘要（优先读取 .codex/memories/memory_summary.md），按章节切片入库并自动匹配对应本地项目；不读取原始记忆，不向 Codex 文件写入任何内容。</p>
+    {codexSync && <p className="field-hint">Codex 同步状态：已同步 {codexSync.totalSynced} 条{codexSync.lastSyncAt ? ` · 上次同步 ${new Date(codexSync.lastSyncAt).toLocaleString('zh-CN')}（新增 ${codexSync.lastAdded} / 更新 ${codexSync.lastUpdated} / 敏感跳过 ${codexSync.lastSkippedSensitive}）` : ' · 尚未执行同步'}</p>}
     {snapshot.memoryDiagnostics && <p className="field-hint">最近检索：{snapshot.memoryDiagnostics.injectedCount} 条 / {snapshot.memoryDiagnostics.injectedChars} 字符，耗时 {snapshot.memoryDiagnostics.durationMs.toFixed(1)} ms；跳过 {snapshot.memoryDiagnostics.skippedCount} 条。</p>}
     <div className="settings-actions">
       <input aria-label="搜索记忆" value={query} onChange={event => setQuery(event.target.value)} placeholder="搜索标题与内容" />
+      <select aria-label="按作用域筛选" value={scopeFilter} onChange={event => setScopeFilter(event.target.value as MemoryScope | 'all')}><option value="all">全部作用域</option><option value="global">全局</option><option value="project">项目级</option></select>
       <select aria-label="按分类筛选" value={categoryFilter} onChange={event => setCategoryFilter(event.target.value as MemoryCategory | 'all')}><option value="all">全部分类</option><option value="preference">偏好</option><option value="working_style">工作方式</option><option value="constraint">约束</option><option value="tool_preference">工具偏好</option><option value="role_context">角色背景</option><option value="reusable_experience">可复用经验</option><option value="other">其他</option></select>
       <select aria-label="按状态筛选" value={statusFilter} onChange={event => setStatusFilter(event.target.value as MemoryStatus | 'all')}><option value="all">全部状态</option><option value="active">生效</option><option value="pending_review">待复核</option><option value="superseded">已替代</option><option value="archived">已归档</option><option value="blocked_sensitive">敏感拦截</option></select>
+      {api.syncCodexMemories && <button type="button" className="secondary-button" disabled={pending} onClick={() => { let summary = 'Codex 记忆同步完成。'; void act(async () => { const res = await api.syncCodexMemories!(); summary = res.skipped ? (res.sourceFile ? 'Codex 记忆未变化，无需重复同步。' : '未检测到本机 Codex 记忆摘要文件。') : `Codex 单向同步完成：新增 ${res.added} 条、更新 ${res.updated} 条、未变 ${res.unchanged} 条、敏感跳过 ${res.skippedSensitive} 条。`; return res; }, () => summary); }}>立即同步 Codex 记忆</button>}
       <button className="secondary-button" disabled={pending || !snapshot.memories.length} onClick={() => void act(() => api.exportShare({ kind: 'memories' }), '记忆导出操作已完成。')}>导出全部记忆</button>
       <button className="secondary-button" disabled={pending} onClick={() => void act(() => api.importShare(), '记忆导入操作已完成，重复记忆自动跳过。')}>导入记忆</button>
       {memory && <button className="secondary-button" disabled={pending} onClick={() => void act(() => api.exportShare({ kind: 'memories', memoryIds: [memory.id] }), '所选记忆导出操作已完成。')}>导出所选记忆</button>}
     </div>
-    <div className="managed-list">{!visibleMemories.length && <div className="settings-empty">{snapshot.memories.length ? '没有匹配的记忆。' : '暂无本地记忆。可手动添加，或在对话中明确说“记住：……”'}</div>}{visibleMemories.map(item => { const state = item.status ?? (item.source === 'session' ? 'pending_review' : 'active'); return <div className={`managed-row ${selected === item.id ? 'selected' : ''}`} key={item.id}><button className="managed-select" aria-label={`查看记忆 ${item.title}`} onClick={() => setSelected(selected === item.id ? '' : item.id)} aria-expanded={selected === item.id}><Icon name="chat" /><span><strong>{item.title}</strong><small>{item.category ?? 'other'} · {item.memorySource ?? (item.source === 'session' ? 'legacy_session' : 'manual')} · {state} · {new Date(item.updatedAt ?? item.createdAt).toLocaleString('zh-CN')}</small></span></button><button className="secondary-button" disabled={pending || state === 'blocked_sensitive'} onClick={() => void act(() => api.setMemoryStatus(item.id, state === 'active' ? 'archived' : 'active'), state === 'active' ? '记忆已停用。' : '记忆已恢复。')}>{state === 'active' ? '停用' : '恢复'}</button>{state !== 'blocked_sensitive' && <button className="secondary-button" disabled={pending} onClick={() => editMemory(item)}>编辑</button>}<button className="danger-button" onClick={() => setDeleting(item.id)} disabled={pending} aria-label={`删除记忆 ${item.title}`}>删除</button></div>; })}</div>
-    {memory && <div className="memory-preview"><strong>{memory.title}</strong><small>{memory.evidence?.length ? `来源证据：${memory.evidence.map(item => item.sessionId ? `${item.sessionId}/${item.eventId ?? item.sourceId ?? '事件'}` : item.sourceType).join('、')}` : '来源证据：手动记忆或旧版本未记录'}</small><pre aria-label="已保存的记忆内容">{memory.status === 'blocked_sensitive' ? '[敏感内容已拦截，内容隐藏]' : memory.content}</pre></div>}
+    <div className="managed-list">{!visibleMemories.length && <div className="settings-empty">{snapshot.memories.length ? '没有匹配的记忆。' : '暂无本地记忆。可手动添加，或在对话中明确说“记住：……”'}</div>}{visibleMemories.map(item => { const state = item.status ?? (item.source === 'session' ? 'pending_review' : 'active'); return <div className={`managed-row ${selected === item.id ? 'selected' : ''}`} key={item.id}><button className="managed-select" aria-label={`查看记忆 ${item.title}`} onClick={() => setSelected(selected === item.id ? '' : item.id)} aria-expanded={selected === item.id}><Icon name="chat" /><span><strong>{item.title}</strong><small>{scopeLabel(item)} · {item.category ?? 'other'} · {sourceLabel(item)} · {state} · {new Date(item.updatedAt ?? item.createdAt).toLocaleString('zh-CN')}</small></span></button><button className="secondary-button" disabled={pending || state === 'blocked_sensitive'} onClick={() => void act(() => api.setMemoryStatus(item.id, state === 'active' ? 'archived' : 'active'), state === 'active' ? '记忆已停用。' : '记忆已恢复。')}>{state === 'active' ? '停用' : '恢复'}</button>{state !== 'blocked_sensitive' && <button className="secondary-button" disabled={pending} onClick={() => editMemory(item)}>编辑</button>}<button className="danger-button" onClick={() => setDeleting(item.id)} disabled={pending} aria-label={`删除记忆 ${item.title}`}>删除</button></div>; })}</div>
+    {memory && <div className="memory-preview"><strong>{memory.title}</strong><small>{scopeLabel(memory)} · {sourceLabel(memory)}{memory.reviewReason ? ` · ${memory.reviewReason}` : ''} · {memory.evidence?.length ? `来源证据：${memory.evidence.map(item => item.sessionId ? `${item.sessionId}/${item.eventId ?? item.sourceId ?? '事件'}` : item.sourceType).join('、')}` : '来源证据：手动记忆或旧版本未记录'}</small><pre aria-label="已保存的记忆内容">{memory.status === 'blocked_sensitive' ? '[敏感内容已拦截，内容隐藏]' : memory.content}</pre></div>}
     {deletingMemory && <div className="modal-backdrop provider-delete-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !pending) setDeleting(''); }} onKeyDown={event => { if (event.key === 'Escape' && !pending) { event.preventDefault(); event.stopPropagation(); setDeleting(''); } }}>
       <div className="settings-modal provider-delete-modal" role="alertdialog" aria-modal="true" aria-labelledby="memory-delete-title" aria-describedby="memory-delete-desc">
         <div className="modal-heading">
@@ -760,5 +798,5 @@ function Memories({ snapshot, api, act, pending }: Operations & { snapshot: Sett
         </div>
       </div>
     </div>}
-    <form className="settings-form memory-form" onSubmit={save}><h4>{editing ? '编辑记忆' : '新增记忆'}</h4><label htmlFor="memory-title">记忆标题</label><input id="memory-title" value={title} onChange={event => setTitle(event.target.value)} required disabled={pending} maxLength={120} placeholder="例如：回复风格偏好" /><label htmlFor="memory-content">记忆内容</label><textarea id="memory-content" rows={5} value={content} onChange={event => setContent(event.target.value)} required disabled={pending} maxLength={12000} placeholder="填写已确认的信息，避免保存密码或 Token。" /><label htmlFor="memory-category">记忆分类</label><select id="memory-category" value={category} disabled={pending} onChange={event => setCategory(event.target.value as MemoryCategory)}><option value="preference">偏好</option><option value="working_style">工作方式</option><option value="constraint">约束</option><option value="tool_preference">工具偏好</option><option value="role_context">角色背景</option><option value="reusable_experience">可复用经验</option><option value="other">其他</option></select><div className="settings-actions"><button className="primary-button" type="submit" disabled={pending || !title.trim() || !content.trim()}>{editing ? '保存修改' : '新增记忆'}<Icon name="plus" /></button>{editing && <button className="secondary-button" type="button" disabled={pending} onClick={() => { setEditing(false); setTitle(''); setContent(''); }}>取消编辑</button>}</div></form></section>;
+    <form className="settings-form memory-form" onSubmit={save}><h4>{editing ? '编辑记忆' : '新增记忆'}</h4><label htmlFor="memory-title">记忆标题</label><input id="memory-title" value={title} onChange={event => setTitle(event.target.value)} required disabled={pending} maxLength={120} placeholder="例如：回复风格偏好" /><label htmlFor="memory-content">记忆内容</label><textarea id="memory-content" rows={5} value={content} onChange={event => setContent(event.target.value)} required disabled={pending} maxLength={12000} placeholder="填写已确认的信息，避免保存密码或 Token。" /><div className="general-learning-fields"><label>记忆分类<select id="memory-category" value={category} disabled={pending} onChange={event => setCategory(event.target.value as MemoryCategory)}><option value="preference">偏好</option><option value="working_style">工作方式</option><option value="constraint">约束</option><option value="tool_preference">工具偏好</option><option value="role_context">角色背景</option><option value="reusable_experience">可复用经验</option><option value="other">其他</option></select></label><label>作用域<select id="memory-scope" value={scope} disabled={pending} onChange={event => setScope(event.target.value as MemoryScope)}><option value="global">全局（跨项目）</option><option value="project" disabled={!projects.length}>仅当前所选项目</option></select></label>{scope === 'project' && projects.length > 0 && <label>关联项目<select id="memory-project" value={memoryProjectId} disabled={pending} onChange={event => setMemoryProjectId(event.target.value)}>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>}</div><div className="settings-actions"><button className="primary-button" type="submit" disabled={pending || !title.trim() || !content.trim() || (scope === 'project' && !memoryProjectId)}>{editing ? '保存修改' : '新增记忆'}<Icon name="plus" /></button>{editing && <button className="secondary-button" type="button" disabled={pending} onClick={() => { setEditing(false); setTitle(''); setContent(''); setScope('global'); }}>取消编辑</button>}</div></form></section>;
 }

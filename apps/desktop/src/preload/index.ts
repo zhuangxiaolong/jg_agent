@@ -389,6 +389,7 @@ const api: DesktopApi = {
   saveMemory: input => invoke('settings:memory-save', input),
   setMemoryStatus: (id, status) => invoke('settings:memory-status', id, status),
   saveMemorySettings: input => invoke('settings:memory-settings-save', input),
+  syncCodexMemories: () => invoke('settings:codex-memory-sync'),
   runAutoLearningScan: () => invoke('settings:auto-learning-scan'),
   deleteMemory: id => invoke('settings:memory-delete', id),
   getGitState: id => invoke('git:state', id),

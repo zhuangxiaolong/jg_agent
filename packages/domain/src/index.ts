@@ -354,11 +354,11 @@ export interface JiraSearchPage { issues: JiraIssue[]; startAt: number; maxResul
 export interface JiraSavedQuery { id: string; input: JiraSearchInput; page: JiraSearchPage; savedAt: string }
 export type ProductSystem = 'MES5' | 'MES6' | 'WMS' | '前端' | '通用';
 export interface ManagedDocument { id: string; kind: 'dictionary' | 'requirement'; system: ProductSystem; name: string; content: string; digest: string; createdAt: string; enabled: boolean; remote?: { source: string; key: string; version: string; digest: string } }
-export type MemoryScope = 'global';
+export type MemoryScope = 'global' | 'project';
 export type MemoryCategory = 'preference' | 'working_style' | 'constraint' | 'tool_preference' | 'role_context' | 'reusable_experience' | 'other';
 export type MemoryStatus = 'active' | 'pending_review' | 'superseded' | 'archived' | 'blocked_sensitive';
-export type MemorySource = 'manual' | 'explicit_user' | 'session_extraction' | 'verified_experience' | 'legacy_session' | 'legacy_import';
-export interface MemoryEvidence { sourceType: 'session_event' | 'manual' | 'verification' | 'import'; sourceId?: string; sessionId?: string; eventId?: string; createdAt: string }
+export type MemorySource = 'manual' | 'explicit_user' | 'session_extraction' | 'verified_experience' | 'legacy_session' | 'legacy_import' | 'codex_sync';
+export interface MemoryEvidence { sourceType: 'session_event' | 'manual' | 'verification' | 'import' | 'codex_sync'; sourceId?: string; sessionId?: string; eventId?: string; createdAt: string }
 export interface Memory {
   id: string; title: string; content: string; createdAt: string;
   source?: 'session'; sessionId?: string; projectId?: string; sourceEventId?: string;
@@ -378,7 +378,9 @@ export interface BrowserTabState { id: string; title: string; url: string; activ
 export interface BrowserPanelState { sessionId: string; visible: boolean; tabs: BrowserTabState[]; downloads: string[] }
 export interface BrowserViewport { sessionId: string; visible: boolean; bounds?: { x: number; y: number; width: number; height: number } }
 export interface SessionModelDefaults { providerId: string; model: string; reasoningEffort?: ReasoningEffort }
-export interface SettingsSnapshot { runtimeAccess?: RuntimeAccess; antigravity?: AntigravitySettings; modelRouting?: ModelRoutingPolicy; sessionModelDefaults?: SessionModelDefaults; preferences: Preferences; providers: ProviderProfile[]; jira: JiraSettings; documents: ManagedDocument[]; memories: Memory[]; memorySettings: MemorySettings; memoryDiagnostics?: MemoryDiagnostics; autoLearningStatus?: AutoLearningStatus; update: UpdateStatus; appVersion: string; updateUrl: string; runtimeKind?: RuntimeKind; requirementsSync?: RequirementsSync; wecom?: WeComNotificationSettings; claude?: ClaudeRuntimeSettings; notificationWorkspaces?: Array<{ id: string; name: string }> }
+export interface CodexMemorySyncStatus { lastSyncAt?: string; sourceFile?: string; totalSynced: number; lastAdded: number; lastUpdated: number; lastSkippedSensitive: number }
+export interface CodexMemorySyncResult { skipped: boolean; sourceFile?: string; added: number; updated: number; unchanged: number; skippedSensitive: number; totalSynced: number }
+export interface SettingsSnapshot { runtimeAccess?: RuntimeAccess; antigravity?: AntigravitySettings; modelRouting?: ModelRoutingPolicy; sessionModelDefaults?: SessionModelDefaults; preferences: Preferences; providers: ProviderProfile[]; jira: JiraSettings; documents: ManagedDocument[]; memories: Memory[]; memorySettings: MemorySettings; memoryDiagnostics?: MemoryDiagnostics; autoLearningStatus?: AutoLearningStatus; codexMemorySyncStatus?: CodexMemorySyncStatus; update: UpdateStatus; appVersion: string; updateUrl: string; runtimeKind?: RuntimeKind; requirementsSync?: RequirementsSync; wecom?: WeComNotificationSettings; claude?: ClaudeRuntimeSettings; notificationWorkspaces?: Array<{ id: string; name: string }> }
 export interface GitCommit { hash: string; shortHash: string; author: string; date: string; message: string }
 export interface GitState { branch: string; upstream?: string; commits: GitCommit[]; remotes: string[]; dirty: boolean; changesBlockedReason?: string }
 export interface GitFileEntry { path: string; status?: string }
@@ -640,9 +642,10 @@ export interface DesktopApi {
   cancelOperationManualJob(id: string): Promise<boolean>;
   testOperationManualSearch(input: { productTypes: import('../../operation-manuals/src').ManualProductType[]; query: string }): Promise<Array<import('../../operation-manuals/src').ManualSearchHit & { citation: string }>>;
   setSessionManualKnowledgeScope(sessionId: string, scope: Session['manualKnowledgeScope']): Promise<Session>;
-  saveMemory(input: { id?: string; title: string; content: string; category?: MemoryCategory }): Promise<Memory>;
+  saveMemory(input: { id?: string; title: string; content: string; category?: MemoryCategory; scope?: MemoryScope; projectId?: string }): Promise<Memory>;
   setMemoryStatus(id: string, status: MemoryStatus): Promise<void>;
   saveMemorySettings(input: MemorySettings): Promise<MemorySettings>;
+  syncCodexMemories?: () => Promise<CodexMemorySyncResult>;
   runAutoLearningScan?: () => Promise<AutoLearningScanResult>;
   deleteMemory(id: string): Promise<void>;
   getGitState(sessionId: string): Promise<GitState>;

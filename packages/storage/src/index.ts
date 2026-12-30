@@ -227,6 +227,8 @@ export class LocalStore {
   saveMemorySettings(settings: MemorySettings): void { this.sessions.saveMemorySettings(settings); }
   getAutoLearningState<T>(): T | undefined { return this.sessions.getAutoLearningState<T>(); }
   saveAutoLearningState<T>(state: T): void { this.sessions.saveAutoLearningState(state); }
+  getCodexMemorySyncState<T>(): T | undefined { return this.sessions.getCodexMemorySyncState<T>(); }
+  saveCodexMemorySyncState<T>(state: T): void { this.sessions.saveCodexMemorySyncState(state); }
   saveMemory(memory: Memory): void { this.sessions.saveMemory(memory); }
   deleteMemory(id: string): void { this.sessions.deleteMemory(id); }
 

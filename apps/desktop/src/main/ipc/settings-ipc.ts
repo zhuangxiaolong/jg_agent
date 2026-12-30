@@ -69,6 +69,10 @@ export function registerSettingsIpc(ctx: MainIpcContext): void {
     ctx.onMemorySettingsChanged?.();
     return saved;
   });
+  handle('settings:codex-memory-sync', () => {
+    if (!ctx.syncCodexMemories) return { skipped: true, added: 0, updated: 0, unchanged: 0, skippedSensitive: 0, totalSynced: 0 };
+    return ctx.syncCodexMemories();
+  });
   handle('settings:auto-learning-scan', async () => {
     if (!ctx.runAutoLearningScan) return { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'unavailable' };
     return ctx.runAutoLearningScan();

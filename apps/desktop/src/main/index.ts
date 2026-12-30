@@ -53,6 +53,7 @@ import { idSchema, jiraIssueKeySchema, jiraProjectScopeSchema, redact } from './
 import { SessionFollowups } from './session-followups';
 import { SessionGitService } from './session-git';
 import { rememberCompletedSession } from './session-memory';
+import { syncCodexMemories } from './codex-memory';
 import { AutoLearningService } from './auto-learning';
 import { SessionRuntimes } from './session-runtimes';
 import { resetRuntimeAfterReadAccessChange, sessionReadAccess, SessionTurnService } from './session-turn-service';
@@ -443,6 +444,12 @@ if (primaryInstance) app.whenReady().then(async () => {
   sessionGit = new SessionGitService(git, path.join(dataRoot, 'session-git'));
   await migrateLegacySessionWorkspaces();
   settings = new SettingsService(store, dataRoot, assertIdle, app.getVersion(), () => autoLearningService?.getStatusSummary());
+  if (!cliMode && store.getMemorySettings()?.codexMemoryInjectionEnabled !== false) {
+    try {
+      const synced = syncCodexMemories(store, { knownSecrets: settings.memorySecrets() });
+      if (!synced.skipped && (synced.added || synced.updated)) console.info(`已单向只读同步 Codex 记忆：新增 ${synced.added} 条，更新 ${synced.updated} 条，跳过敏感 ${synced.skippedSensitive} 条`);
+    } catch { console.warn('[codex-memory] 启动时单向只读同步失败，已跳过'); }
+  }
   autoLearningService = new AutoLearningService({
     store,
     dataRoot,
@@ -607,6 +614,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     removeEmptyConversationWorkspace,
     emitToRenderer: (channel, payload) => { if (window && !window.isDestroyed()) window.webContents.send(channel, payload); },
     onMemorySettingsChanged: () => { autoLearningService?.reschedule(false); },
+    syncCodexMemories: () => syncCodexMemories(store, { knownSecrets: settings.memorySecrets(), force: true }),
     runAutoLearningScan: async () => (autoLearningService ? autoLearningService.runPeriodicScan({ force: true }) : { scannedCount: 0, memoriesSaved: 0, skillsPublished: 0, skippedReason: 'unavailable' }),
     registerDeliverySchedules: h => {
       deliverySchedules = new DeliverySchedules({

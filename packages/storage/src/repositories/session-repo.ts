@@ -260,9 +260,20 @@ export class SessionRepository {
     this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['auto-learning-state-v1', JSON.stringify(state)]));
   }
 
+  getCodexMemorySyncState<T>(): T | undefined {
+    return this.db.rows<T>('SELECT value FROM settings WHERE key = ?', ['codex-memory-sync-state-v1'])[0];
+  }
+
+  saveCodexMemorySyncState<T>(state: T): void {
+    this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['codex-memory-sync-state-v1', JSON.stringify(state)]));
+  }
+
   saveMemory(memory: Memory): void {
     const value: Memory = { id: memory.id, title: memory.title, content: memory.content, createdAt: memory.createdAt };
-    if (memory.source === 'session') { value.source = 'session'; value.sessionId = memory.sessionId; value.projectId = memory.projectId; value.sourceEventId = memory.sourceEventId; }
+    if (memory.source === 'session') value.source = 'session';
+    if (memory.sessionId) value.sessionId = memory.sessionId;
+    if (memory.projectId) value.projectId = memory.projectId;
+    if (memory.sourceEventId) value.sourceEventId = memory.sourceEventId;
     if (memory.scope) value.scope = memory.scope;
     if (memory.category) value.category = memory.category;
     if (memory.status) value.status = memory.status;

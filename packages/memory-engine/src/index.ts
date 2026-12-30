@@ -52,7 +52,7 @@ export function normalizeMemory(memory: Memory, knownSecrets: string[] = []): Me
   const status: MemoryStatus = !scan.safe ? 'blocked_sensitive' : memory.status ?? (legacyAutomatic ? 'pending_review' : 'active');
   const category = memory.category ?? legacyCategory(memory.content);
   const memorySource = memory.memorySource ?? (legacyAutomatic ? 'legacy_session' : 'manual');
-  const scope = memory.scope ?? (legacyAutomatic && memory.projectId ? undefined : 'global');
+  const scope = memory.scope ?? (legacyAutomatic && memory.projectId ? undefined : (memory.projectId && !legacyAutomatic ? 'project' : 'global'));
   if (!scan.safe || memory.status === 'blocked_sensitive') return { ...memory, title: '已拦截的敏感记忆', content: '[敏感内容已拦截，内容隐藏]', category, memorySource, status: 'blocked_sensitive', ...(scope ? { scope } : {}), reviewReason: scan.reasons.join(',') || memory.reviewReason };
   return { ...memory, category, memorySource, status, ...(scope ? { scope } : {}) };
 }
@@ -131,22 +131,29 @@ export function extractMemoryCandidates(messages: MemoryInputMessage[], sessionI
 }
 
 export function retrieveMemories(input: {
-  memories: Memory[]; task: string; settings?: MemorySettings; knownSecrets?: string[]; limit?: number;
+  memories: Memory[]; task: string; settings?: MemorySettings; knownSecrets?: string[]; limit?: number; projectId?: string;
 }): { memories: Memory[]; diagnostics: MemoryDiagnostics } {
   const started = performance.now();
   const settings = normalizeMemorySettings(input.settings);
   const knownSecrets = input.knownSecrets ?? [];
   const normalized = input.memories.map(memory => normalizeMemory(memory, knownSecrets));
-  const eligible = settings.globalInjectionEnabled ? normalized.filter(memory => memory.status === 'active' && memory.scope === 'global' && scanMemoryText(`${memory.title}\n${memory.content}`, knownSecrets).safe) : [];
+  const eligible = normalized.filter(memory => {
+    if (memory.status !== 'active' || !scanMemoryText(`${memory.title}\n${memory.content}`, knownSecrets).safe) return false;
+    if (memory.scope === 'project' || (memory.projectId && memory.scope !== 'global')) {
+      return Boolean(settings.projectInjectionEnabled && input.projectId && memory.projectId === input.projectId);
+    }
+    return settings.globalInjectionEnabled && memory.scope === 'global';
+  });
   const queryTokens = textTokens(input.task);
   const scored = eligible.map(memory => {
     const memoryTokens = textTokens(`${memory.title} ${memory.content} ${(memory.tags ?? []).join(' ')}`);
     const matches = [...queryTokens].filter(token => memoryTokens.has(token)).length;
+    const projectMatch = Boolean(input.projectId && memory.projectId === input.projectId && memory.scope === 'project');
     const baseline = ['preference', 'working_style'].includes(memory.category ?? 'other');
-    return { memory, matches, score: queryTokens.size ? matches / queryTokens.size : 0, baseline };
-  }).filter(item => item.baseline || item.matches >= 2 || (item.matches === 1 && item.score >= 0.25))
-    .sort((left, right) => Number(right.baseline) - Number(left.baseline) || right.score - left.score || (right.memory.updatedAt ?? right.memory.createdAt).localeCompare(left.memory.updatedAt ?? left.memory.createdAt));
-  const categoryBudgets: Record<MemoryCategory, number> = { preference: 2000, working_style: 2000, constraint: 2000, tool_preference: 2000, role_context: 2000, reusable_experience: 1000, other: 2000 };
+    return { memory, matches, score: queryTokens.size ? matches / queryTokens.size : 0, baseline, projectMatch };
+  }).filter(item => item.projectMatch || item.baseline || item.matches >= 2 || (item.matches === 1 && item.score >= 0.25))
+    .sort((left, right) => Number(right.projectMatch) - Number(left.projectMatch) || Number(right.baseline) - Number(left.baseline) || Number(right.memory.memorySource !== 'codex_sync') - Number(left.memory.memorySource !== 'codex_sync') || right.score - left.score || (right.memory.updatedAt ?? right.memory.createdAt).localeCompare(left.memory.updatedAt ?? left.memory.createdAt));
+  const categoryBudgets: Record<MemoryCategory, number> = { preference: 2000, working_style: 2000, constraint: 2500, tool_preference: 2000, role_context: 2000, reusable_experience: 2500, other: 2500 };
   const categoryUsage = new Map<MemoryCategory, number>();
   const selected: Memory[] = [];
   let chars = 0;

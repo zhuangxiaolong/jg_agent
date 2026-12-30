@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron';
-import type { AgentDelegationMode, AgentEvent, AgentOrchestrationAvailability, AgentRunEvent, AgentRunRecord, ConversationAttachment, JiraIssue, RequirementAdmission, RuntimeHealth, RuntimeKind, Session, UpdateMode, UpdateStatus, VerificationRunSummary } from '../../../../../packages/domain/src';
+import type { AgentDelegationMode, AgentEvent, AgentOrchestrationAvailability, AgentRunEvent, AgentRunRecord, CodexMemorySyncResult, ConversationAttachment, JiraIssue, RequirementAdmission, RuntimeHealth, RuntimeKind, Session, UpdateMode, UpdateStatus, VerificationRunSummary } from '../../../../../packages/domain/src';
 import type { DeliverySchedule } from '../../../../../packages/domain/src/delivery-schedules';
 import type { GitConnector } from '../../../../../packages/git-connector/src';
 import type { JiraConnector } from '../../../../../packages/jira-connector/src';
@@ -144,6 +144,7 @@ export interface MainIpcContext {
   removeEmptyConversationWorkspace: (session: Session) => Promise<void>;
   emitToRenderer: (channel: string, payload: unknown) => void;
   onMemorySettingsChanged?: () => void;
+  syncCodexMemories?: () => CodexMemorySyncResult;
   runAutoLearningScan?: () => Promise<{ scannedCount: number; memoriesSaved: number; skillsPublished: number; skippedReason?: string }>;
   registerDeliverySchedules: (handle: RegisterHandle) => void;
 }

@@ -85,11 +85,7 @@ export function rememberSessionAllTurns(store: LocalStore, session: Session, opt
 
 export function sessionMemories(memories: Memory[], projectId?: string, task = '', settings?: MemorySettings, knownSecrets: string[] = []): Memory[] {
   const normalizedSettings = normalizeMemorySettings(settings);
-  if (!normalizedSettings.globalInjectionEnabled) {
-    latestDiagnostics = retrieveMemories({ memories: [], task, settings: normalizedSettings }).diagnostics;
-    return [];
-  }
-  const result = retrieveMemories({ memories, task, settings: normalizedSettings, knownSecrets });
+  const result = retrieveMemories({ memories, task, projectId, settings: normalizedSettings, knownSecrets });
   latestDiagnostics = result.diagnostics;
   return result.memories;
 }
