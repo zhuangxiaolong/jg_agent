@@ -1113,7 +1113,7 @@ async function runDesktopSmoke() {
   assert.equal(settingsAfterRestart.preferences.conversationFontSize, 20);
   assert.equal(settingsAfterRestart.updateUrl, 'https://updates.example.invalid/agent/');
   assert.equal(recovered.layout.composerHeight, 150);
-  assert.equal(recovered.projects[0].collapsed, false);
+  await expect(page.locator('.project-item').first()).toHaveAttribute('aria-expanded', 'false');
   assert.equal(settingsAfterRestart.providers.length, 2); assert.equal(settingsAfterRestart.jira.hasPassword, true);
   assert.ok(settingsAfterRestart.documents.length >= 5);
   assert.deepEqual(new Set(settingsAfterRestart.documents.filter(item => item.kind === 'dictionary').map(item => item.system)), new Set(['MES5', 'MES6', 'WMS']));
@@ -1143,7 +1143,7 @@ async function runDesktopSmoke() {
   }
   db.close();
   page = await launch();
-  if ((await page.evaluate(id => window.jinggong.bootstrap().then(state => state.projects.find(project => project.id === id)?.collapsed), session.projectId)) !== false) {
+  if ((await page.getByRole('region', { name: '项目 样本项目 空格', exact: true }).locator('.project-item').getAttribute('aria-expanded')) !== 'true') {
     await page.getByRole('region', { name: '项目 样本项目 空格', exact: true }).locator('.project-item').click();
   }
   const cleanupProjectGroup = page.getByRole('region', { name: '项目 样本项目 空格', exact: true });
@@ -1167,8 +1167,7 @@ async function runDesktopSmoke() {
   };
   page.on('dialog', handleDeletionDialog);
   for (const item of [...legacyDeleteSessions, dirtyDeleteSession]) {
-    const current = await page.evaluate(() => window.jinggong.bootstrap());
-    if (current.projects.find(project => project.id === session.projectId)?.collapsed !== false) await page.locator('.project-item').click();
+    if ((await page.locator('.project-item').first().getAttribute('aria-expanded')) !== 'true') await page.locator('.project-item').first().click();
     confirmDeletion = false;
     const row = page.locator('.session-item').filter({ hasText: item.alias ?? item.title }).first();
     const selectedBefore = await page.locator('.session-item.selected').first().getAttribute('title');

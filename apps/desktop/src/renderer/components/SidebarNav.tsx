@@ -65,22 +65,25 @@ export function SidebarNav(props: SidebarNavProps) {
     busy, running, statuses, unread, modeUnread, runningSessions, sendingSessions, newSessionButtonRef, newSessionMenuRef,
     newSessionMenu, setNewSessionMenu, onSwitchWorkMode, onOpenCreateSession, onOpenIndependentSession,
     onOpenWorkbench, onOpenSchedules, onOpenDiagnostics, onOpenUsage, onAddProject, onOpenDeliveryProjectDialog,
-    onToggleProject, onToggleDeliveryProject, onSelectProject, onSelectSession, onRefresh,
+    onToggleDeliveryProject, onSelectProject, onSelectSession, onRefresh,
     onProjectDeleted, onDeliveryProjectDeleted, onSessionDeleted, onOpenSettings,
     onCreateWorkspaceSession, onError, onNotice,
     onBeginResize, onAdjustResize, onChangeLayout,
   } = props;
+  const [expandedDevProjects, setExpandedDevProjects] = useState<Record<string, boolean>>({});
   const [expandedProjectSessions, setExpandedProjectSessions] = useState<Record<string, boolean>>({});
   const sessionList = (data?.sessions ?? []).filter(item => !isScheduledDeliverySession(item));
   const viewingScheduledRun = mode === 'delivery' && Boolean(session && isScheduledDeliverySession(session));
 
   function renderProjectGroup(item: NonNullable<typeof data>['projects'][number]) {
     const projectSessions = data?.sessions.filter(sessionItem => sessionItem.projectId === item.id) ?? [];
+    // 开发模式项目会话默认收起，仅在当前窗口点击展开时显示。
+    const projectExpanded = !!expandedDevProjects[item.id];
     const expanded = !!expandedProjectSessions[item.id];
     const visibleSessions = expanded ? projectSessions : projectSessions.slice(0, 3);
     return <section className="project-group" key={item.id} aria-label={`项目 ${item.name}`}>
-      <ProjectRow project={item} selected={item.id === projectId} disabled={!!busy || running} createDisabled={!!busy} unread={data?.sessions.some(candidate => candidate.projectId === item.id && !!unread[candidate.id]) ?? false} onSelect={() => { onSelectProject(item.id); onToggleProject(item.id); }} onCreateSession={() => onOpenCreateSession(item.id)} onRenamed={async () => { await onRefresh(); }} onDeleted={async () => { const next = await onRefresh(); onProjectDeleted(item.id, next); }} />
-      <div id={`project-sessions-${item.id}`} hidden={item.collapsed !== false}>
+      <ProjectRow project={{ ...item, collapsed: !projectExpanded }} selected={item.id === projectId} disabled={!!busy || running} createDisabled={!!busy} unread={data?.sessions.some(candidate => candidate.projectId === item.id && !!unread[candidate.id]) ?? false} onSelect={() => { onSelectProject(item.id); setExpandedDevProjects(current => ({ ...current, [item.id]: !current[item.id] })); }} onCreateSession={() => onOpenCreateSession(item.id)} onRenamed={async () => { await onRefresh(); }} onDeleted={async () => { const next = await onRefresh(); onProjectDeleted(item.id, next); }} />
+      <div id={`project-sessions-${item.id}`} hidden={!projectExpanded}>
         {visibleSessions.map(sessionItem => <SessionRow key={sessionItem.id} session={sessionItem} status={statuses[sessionItem.id] || sessionItem.status} running={isSessionRunActive(sessionItem.id, runningSessions, sendingSessions)} selected={sessionItem.id === sessionId} disabled={!!busy || running} unread={!!unread[sessionItem.id]} onSelect={() => onSelectSession(sessionItem, item.id)} onRenamed={async () => { await onRefresh(); }} onDeleted={async () => { const next = await onRefresh(); onSessionDeleted(sessionItem.id, item.id, next, false); }} />)}
         {projectSessions.length > 3 && <button type="button" className="project-more-sessions text-button" onClick={() => setExpandedProjectSessions(current => ({ ...current, [item.id]: !expanded }))}>{expanded ? '收起会话' : `… 还有 ${projectSessions.length - 3} 个会话`}</button>}
       </div>

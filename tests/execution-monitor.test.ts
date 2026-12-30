@@ -76,11 +76,17 @@ test('存在 TaskPlan 时优先展示真实计划步骤与工具调用倒序时�
       { id: 'sp2', traceId: 'trace-1', stage: 'command.execute', operation: 'Find weather query events', status: 'running', startedAt: '2026-12-21T06:00:02.000Z' },
     ],
   };
-  const agentTasks: AgentTask[] = [{
-    id: 'at-1', sessionId: 'session-1', name: '后台检索任务', role: 'developer', description: '检索', workspaceMode: 'read',
-    dependencyIds: [], status: 'RUNNING', maxAttempts: 1, attempt: 1, createdAt: '2026-12-21T06:00:00.000Z', updatedAt: '2026-12-21T06:00:02.000Z',
-  }];
-  const otherSession: Session = { ...sampleSession, id: 'session-2', title: '另一运行中会话' };
+  const agentTasks: AgentTask[] = [
+    {
+      id: 'at-1', sessionId: 'session-1', name: '后台检索任务', role: 'developer', description: '检索', workspaceMode: 'read',
+      dependencyIds: [], status: 'RUNNING', maxAttempts: 1, attempt: 1, createdAt: '2026-12-21T06:00:00.000Z', updatedAt: '2026-12-21T06:00:02.000Z',
+    },
+    {
+      id: 'at-other', sessionId: 'session-2', name: '其他会话子任务', role: 'developer', description: '不应串入当前会话', workspaceMode: 'read',
+      dependencyIds: [], status: 'RUNNING', maxAttempts: 1, attempt: 1, createdAt: '2026-12-21T06:00:00.000Z', updatedAt: '2026-12-21T06:00:02.000Z',
+    },
+  ];
+  const otherSession: Session = { ...sampleSession, id: 'session-2', projectId: 'project-other', title: '另一运行中会话' };
 
   const model = buildExecutionMonitorModel({
     session: sampleSession,
@@ -106,7 +112,25 @@ test('存在 TaskPlan 时优先展示真实计划步骤与工具调用倒序时�
   assert.equal(model.toolCalls[1].durationMs, 100);
   assert.equal(model.elapsedMs, 15_000);
   assert.equal(model.elapsedLive, true);
-  assert.equal(model.backgroundTasks.length, 2);
+  assert.equal(model.backgroundTasks.length, 1);
+  assert.equal(model.backgroundTasks[0].id, 'task:at-1');
+});
+
+test('未选择会话时不泄露任何后台任务', () => {
+  const model = buildExecutionMonitorModel({
+    session: undefined,
+    running: false,
+    status: 'idle',
+    runtimeKind: 'codex',
+    sessionEvents: [],
+    agentTasks: [{
+      id: 'at-leak', sessionId: 'session-2', name: '跨会话任务', role: 'developer', description: '不应泄露', workspaceMode: 'read',
+      dependencyIds: [], status: 'RUNNING', maxAttempts: 1, attempt: 1, createdAt: '2026-12-21T06:00:00.000Z', updatedAt: '2026-12-21T06:00:02.000Z',
+    }],
+    runningSessionIds: new Set(['session-2']),
+    allSessions: [{ ...sampleSession, id: 'session-2', title: '运行中会话' }],
+  });
+  assert.deepEqual(model.backgroundTasks, []);
 });
 
 test('无 TaskPlan 时基于真实事件构建阶段进度并在完成后定格耗时', () => {

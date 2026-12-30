@@ -20,8 +20,8 @@ import './settings-feedback.css';
 export type SettingsTab = 'general' | 'providers' | 'appearance' | 'jira' | 'requirements' | 'memories' | 'runtime' | 'wecom' | 'plugins' | 'skills' | 'sessions' | 'experts' | 'knowledge';
 type Tab = SettingsTab;
 const tabs: { id: Tab; name: string; icon: 'box' | 'layers' | 'branch' | 'file' | 'chat' | 'shield' | 'refresh' | 'terminal' | 'edit' }[] = [
-  { id: 'general', name: '通用设置', icon: 'layers' }, { id: 'providers', name: '模型中转站', icon: 'box' }, { id:'experts',name:'专家中心',icon:'layers' }, { id:'knowledge',name:'知识中心',icon:'layers' }, { id: 'appearance', name: '外观', icon: 'layers' },
-  { id: 'jira', name: 'Jira 连接', icon: 'branch' }, { id: 'runtime', name: '运行时', icon: 'terminal' }, { id: 'plugins', name: '插件管理', icon: 'box' }, { id: 'skills', name: '技能管理', icon: 'layers' }, { id: 'sessions', name: '会话与数据', icon: 'chat' }, { id: 'wecom', name: '企业微信通知', icon: 'chat' }, { id: 'requirements', name: '开发要求与规范', icon: 'shield' }, { id: 'memories', name: '记忆', icon: 'chat' },
+  { id: 'general', name: '通用设置', icon: 'layers' }, { id: 'providers', name: '模型中转站', icon: 'box' }, { id:'experts',name:'专家中心',icon:'layers' }, { id:'knowledge',name:'知识中心',icon:'layers' }, { id: 'memories', name: '记忆', icon: 'chat' }, { id: 'appearance', name: '外观', icon: 'layers' },
+  { id: 'jira', name: 'Jira 连接', icon: 'branch' }, { id: 'runtime', name: '运行时', icon: 'terminal' }, { id: 'plugins', name: '插件管理', icon: 'box' }, { id: 'skills', name: '技能管理', icon: 'layers' }, { id: 'sessions', name: '会话与数据', icon: 'chat' }, { id: 'wecom', name: '企业微信通知', icon: 'chat' }, { id: 'requirements', name: '开发要求与规范', icon: 'shield' },
 ];
 const failure = readableError;
 type SuccessNotice = string | (() => string);

@@ -1,6 +1,6 @@
 import type { AgentEvent, AgentTask, RuntimeKind, Session, SessionStatus, TaskPlan, TaskPlanStep } from '../../../../packages/domain/src';
 import type { PerformanceSpan, PerformanceStage, PerformanceTrace } from '../../../../packages/performance/src/types';
-import { compactToolEvent, engineText, hidesRuntimeToolEvents, sessionDisplayName, toolPlatformText } from './branding';
+import { compactToolEvent, engineText, hidesRuntimeToolEvents, toolPlatformText } from './branding';
 
 export type MonitorStepStatus = 'running' | 'completed' | 'failed' | 'pending';
 
@@ -326,13 +326,13 @@ function buildStageSteps(
 function buildBackgroundTasks(
   session: Session | undefined,
   agentTasks: readonly AgentTask[] | undefined,
-  runningSessionIds: ReadonlySet<string> | undefined,
-  allSessions: readonly Session[] | undefined,
 ): MonitorBackgroundItem[] {
+  if (!session) return [];
   const items: MonitorBackgroundItem[] = [];
   const activeTaskStatuses = new Set(['RUNNING', 'PENDING', 'WAITING']);
   for (const task of agentTasks ?? []) {
-    if (session && task.sessionId !== session.id) continue;
+    // 执行监控严格按当前会话隔离，不混入其他会话或其他项目的后台任务。
+    if (task.sessionId !== session.id) continue;
     if (!activeTaskStatuses.has(task.status)) continue;
     items.push({
       id: `task:${task.id}`,
@@ -341,19 +341,6 @@ function buildBackgroundTasks(
       subtitle: task.role ? `子 Agent · ${task.role}` : '子 Agent 任务',
       status: task.status === 'RUNNING' ? '执行中' : task.status === 'WAITING' ? '等待依赖' : '排队中',
     });
-  }
-  if (runningSessionIds && allSessions) {
-    for (const id of runningSessionIds) {
-      if (session && id === session.id) continue;
-      const target = allSessions.find(item => item.id === id);
-      items.push({
-        id: `session:${id}`,
-        kind: 'session',
-        title: target ? sessionDisplayName(target) : '后台运行会话',
-        subtitle: '后台会话执行中',
-        status: '执行中',
-      });
-    }
   }
   return items;
 }
@@ -465,7 +452,7 @@ export function buildExecutionMonitorModel(input: ExecutionMonitorInput): Execut
   }
 
   const { elapsedMs, elapsedLive } = resolveElapsedMs(turnEvents, input.trace, input.running, nowMs);
-  const backgroundTasks = buildBackgroundTasks(input.session, input.agentTasks, input.runningSessionIds, input.allSessions);
+  const backgroundTasks = buildBackgroundTasks(input.session, input.agentTasks);
 
   return {
     state,
