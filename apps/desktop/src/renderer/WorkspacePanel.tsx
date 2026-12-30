@@ -371,7 +371,7 @@ export function WorkspaceSidebarSection({
     </div>
     {!workspaces.length && <div className="sidebar-empty">可建工作区把后端 API 与前端仓库分开显示，便于联调修改。</div>}
     {workspaces.map(ws => {
-      const isOpen = expanded[ws.id] !== false;
+      const isOpen = expanded[ws.id] === true;
       const isRenaming = renamingId === ws.id;
       return <div className="project-group" key={ws.id}>
         <div className="project-row" onContextMenu={event => { event.preventDefault(); event.stopPropagation(); setRepoContextMenu(null); setContextMenu({ workspace: ws, x: event.clientX, y: event.clientY }); }}>

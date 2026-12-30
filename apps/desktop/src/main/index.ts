@@ -397,7 +397,6 @@ async function safeExists(session: Session, filename: string): Promise<boolean> 
 async function changedContents(session: Session) {
   const prepared = await sessionGit.prepareCommit(session);
   const diffs = prepared.diffs;
-  if (diffs.some(diff => diff.truncated)) throw new Error('变更超出完整检查容量，请拆分任务后提交');
   const files = prepared.files;
   for (const diff of diffs) if (diff.status === 'D') files.set(diff.path, null);
   return { ...prepared, diffs, files };

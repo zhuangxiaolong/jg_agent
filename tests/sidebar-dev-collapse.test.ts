@@ -4,6 +4,8 @@ import { createElement, createRef } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Bootstrap, DesktopApi } from '../packages/domain/src';
 import { SidebarNav } from '../apps/desktop/src/renderer/components/SidebarNav';
+import { WorkspaceSidebarSection } from '../apps/desktop/src/renderer/WorkspacePanel';
+import { readFileSync } from 'node:fs';
 
 test('开发模式本地项目会话默认收起，即使快照中 collapsed 为 false', () => {
   const noop = () => undefined;
@@ -70,4 +72,11 @@ test('开发模式本地项目会话默认收起，即使快照中 collapsed 为
   assert.match(html, /id="project-sessions-p2"[^>]*hidden=""/);
   assert.match(html, /aria-expanded="false"[^>]*aria-controls="project-sessions-p1"/);
   assert.match(html, /aria-expanded="false"[^>]*aria-controls="project-sessions-p2"/);
+});
+
+test('开发模式多仓工作区列表默认收起', () => {
+  const source = readFileSync('apps/desktop/src/renderer/WorkspacePanel.tsx', 'utf8');
+  assert.match(source, /const isOpen = expanded\[ws\.id\] === true;/);
+  assert.doesNotMatch(source, /const isOpen = expanded\[ws\.id\] !== false;/);
+  assert.equal(typeof WorkspaceSidebarSection, 'function');
 });
