@@ -12,8 +12,8 @@ const SAFE_EXTENSIONLESS = new Set(['dockerfile', 'makefile', 'license', 'notice
 
 export const PROJECT_READ_TOOLS = [
   { type: 'function', name: 'list_project_files', description: '列出本次项目中的代码文件（相对路径）。recursive=false 时列出当前层的文件和子目录，可逐层定位模块。', inputSchema: { type: 'object', properties: { path: { type: 'string', description: '项目内相对目录，根目录用 .' }, recursive: { type: 'boolean' }, limit: { type: 'integer', minimum: 1, maximum: 500 } }, required: ['path'], additionalProperties: false } },
-  { type: 'function', name: 'search_project_files', description: '在当前已挂载项目中按关键词搜索文件名和 UTF-8 代码内容（不区分大小写），快速定位 Controller、Service、Repository、实体或业务关键词所在文件与行号。自动跳过凭据与二进制文件。', inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 200, description: '要搜索的关键词（类名、方法名、表名、字段名或业务中文词）' }, path: { type: 'string', description: '项目内相对目录，默认根目录 .' }, filePattern: { type: 'string', maxLength: 100, description: '可选文件名/后缀过滤关键词（如 .cs、Controller、Maintenance）' }, limit: { type: 'integer', minimum: 1, maximum: 100 } }, required: ['query'], additionalProperties: false } },
-  { type: 'function', name: 'read_project_file', description: '分页读取本次项目的 UTF-8 代码文件，支持最多 16 MiB 的大文件。offset 为从 0 开始的 UTF-16 字符偏移，默认 0；length 默认 8000。返回完整文件 hash、行号、totalCharacters 和 nextOffset。truncated=true 时须用 nextOffset 与本页 hash 作为 expectedHash 继续读取，直到 nextOffset=null；不能把片段当全文。禁止越界、链接、凭据文件和二进制。', inputSchema: { type: 'object', properties: { path: { type: 'string', description: '项目内相对文件路径' }, offset: { type: 'integer', minimum: 0 }, length: { type: 'integer', minimum: 1, maximum: MAX_OUTPUT_CHARS }, expectedHash: { type: 'string', pattern: '^[a-f0-9]{64}$', description: '续读时传入首段返回的完整文件 hash，防止混用不同版本代码' } }, required: ['path'], additionalProperties: false } },
+  { type: 'function', name: 'search_project_files', description: '在当前已挂载项目中按关键词搜索文件名和 UTF-8 代码内容（不区分大小写），快速定位 Controller、Service、Repository、实体或业务关键词所在文件与行号。path 可传项目内相对目录（默认 .）或单个相对文件路径。自动跳过凭据与二进制文件。', inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 200, description: '要搜索的关键词（类名、方法名、表名、字段名或业务中文词）' }, path: { type: 'string', description: '项目内相对目录或单个文件路径，默认根目录 .' }, filePattern: { type: 'string', maxLength: 100, description: '可选文件名/后缀过滤关键词（如 .cs、Controller、Maintenance）' }, limit: { type: 'integer', minimum: 1, maximum: 100 } }, required: ['query'], additionalProperties: false } },
+  { type: 'function', name: 'read_project_file', description: '读取本次项目的 UTF-8 代码文件，支持最多 16 MiB 的大文件。支持两种模式：(1) 按字符分页：offset（从 0 开始，默认 0）、length（默认 8000），truncated=true 时续读须传 nextOffset 与首段返回的 hash 作为 expectedHash；(2) 按行号范围直读：传入 startLine（从 1 开始）及可选 endLine（含，默认最多 200 行），无需先从 offset=0 读取，不可与 offset/length 混用。返回完整文件 hash、行号、totalCharacters 和 nextOffset。禁止越界、链接、凭据文件和二进制。', inputSchema: { type: 'object', properties: { path: { type: 'string', description: '项目内相对文件路径' }, offset: { type: 'integer', minimum: 0 }, length: { type: 'integer', minimum: 1, maximum: MAX_OUTPUT_CHARS }, startLine: { type: 'integer', minimum: 1, description: '按行读取起始行号（从 1 开始，不可与 offset/length 混用）' }, endLine: { type: 'integer', minimum: 1, description: '按行读取结束行号（含，须 >= startLine，不可与 offset/length 混用）' }, expectedHash: { type: 'string', pattern: '^[a-f0-9]{64}$', description: '续读时传入首段返回的完整文件 hash，防止混用不同版本代码' } }, required: ['path'], additionalProperties: false } },
 ] as const;
 export const PROJECT_WRITE_TOOLS = [
   { type: 'function', name: 'write_project_file', description: '在已授权隔离工作区写入 UTF-8 代码文件。修改已有文件必须传入 read_project_file 返回的 hash；新文件可以省略 expectedHash。写入前执行项目强制规则。', inputSchema: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' }, expectedHash: { type: 'string', pattern: '^[a-f0-9]{64}$' } }, required: ['path', 'content'], additionalProperties: false } },
@@ -67,7 +67,7 @@ export class ProjectReadBroker {
   async call(tool: string, input: unknown): Promise<Record<string, unknown>> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('项目文件工具参数必须为对象');
     const args = input as Record<string, unknown>;
-    const allowedKeys = tool === 'list_project_files' ? ['path', 'limit', 'recursive'] : tool === 'search_project_files' ? ['query', 'path', 'filePattern', 'limit'] : tool === 'read_project_file' ? ['path', 'offset', 'length', 'expectedHash'] : tool === 'write_project_file' ? ['path', 'content', 'expectedHash'] : tool === 'delete_project_file' ? ['path', 'expectedHash'] : ['path'];
+    const allowedKeys = tool === 'list_project_files' ? ['path', 'limit', 'recursive'] : tool === 'search_project_files' ? ['query', 'path', 'filePattern', 'limit'] : tool === 'read_project_file' ? ['path', 'offset', 'length', 'startLine', 'endLine', 'expectedHash'] : tool === 'write_project_file' ? ['path', 'content', 'expectedHash'] : tool === 'delete_project_file' ? ['path', 'expectedHash'] : ['path'];
     if (Object.keys(args).some((key) => !allowedKeys.includes(key))) throw new Error('项目文件工具包含未知参数');
     if (tool === 'search_project_files') return this.searchFiles(args);
     if (typeof args.path !== 'string') throw new Error('项目文件工具需要相对路径');
@@ -145,16 +145,24 @@ export class ProjectReadBroker {
     return result;
   }
 
+  private async verifyRootUnchanged(): Promise<void> {
+    const rootStats = await lstat(this.requestedRoot);
+    await verifyRootAncestors(this.requestedRoot);
+    if (rootStats.isSymbolicLink() || rootStats.dev !== this.rootIdentity.dev || rootStats.ino !== this.rootIdentity.ino || await realpath(this.requestedRoot) !== this.root || await realpath(this.root) !== this.root) {
+      throw new Error('项目路径已变化或超出授权目录');
+    }
+  }
+
   private async searchFiles(args: Record<string, unknown>): Promise<Record<string, unknown>> {
     const rawQuery = typeof args.query === 'string' ? args.query.trim() : '';
     if (!rawQuery || rawQuery.length > 200) throw new Error('搜索关键词必须为 1–200 个字符');
     const relative = args.path === undefined ? '.' : args.path;
-    if (typeof relative !== 'string') throw new Error('搜索目录路径必须为字符串');
+    if (typeof relative !== 'string') throw new Error('搜索路径必须为字符串');
     const filePattern = args.filePattern === undefined ? '' : typeof args.filePattern === 'string' ? args.filePattern.trim().toLowerCase() : (() => { throw new Error('filePattern 必须为字符串'); })();
     const limit = args.limit === undefined ? 50 : args.limit;
     if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('搜索结果上限必须为 1–100');
     const target = await this.checkedPath(relative);
-    if (!(await lstat(target)).isDirectory()) throw new Error('搜索路径必须是项目内目录');
+    const targetStats = await lstat(target);
     const needle = rawQuery.toLowerCase();
     const matches: Array<{ path: string; line: number; text: string }> = [];
     const fileMatches: string[] = [];
@@ -162,49 +170,114 @@ export class ProjectReadBroker {
     let truncated = false;
     const MAX_SEARCH_FILES = 3000;
     const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
-    const walk = async (directory: string, depth: number): Promise<void> => {
-      if (depth > 14 || scannedFiles >= MAX_SEARCH_FILES || matches.length >= limit) { truncated = true; return; }
-      const entries = (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
-      for (const entry of entries) {
-        if (scannedFiles >= MAX_SEARCH_FILES || matches.length >= limit) { truncated = true; return; }
-        if (entry.isSymbolicLink() || forbiddenName(entry.name)) continue;
-        const full = path.join(directory, entry.name);
+    const SEARCH_CONCURRENCY = 16;
+    const readCandidate = async (safePath: string, expected: { dev: number; ino: number; size: number }): Promise<string | null> => {
+      const handle = await open(safePath, 'r');
+      try {
+        const opened = await handle.stat();
+        if (!opened.isFile() || opened.nlink > 1 || opened.dev !== expected.dev || opened.ino !== expected.ino || opened.size !== expected.size || opened.size > MAX_SEARCH_FILE_BYTES) return null;
+        const buffer = Buffer.alloc(opened.size);
+        let bytesRead = 0;
+        while (bytesRead < opened.size) {
+          const chunk = await handle.read(buffer, bytesRead, opened.size - bytesRead, bytesRead);
+          if (chunk.bytesRead === 0) break;
+          bytesRead += chunk.bytesRead;
+        }
+        const slice = buffer.subarray(0, bytesRead);
+        if (slice.includes(0)) return null;
+        return new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(slice);
+      } finally { await handle.close(); }
+    };
+    const recordMatches = async (fullPath: string, relPath: string, content: string | null): Promise<void> => {
+      let canonicalPath: string | undefined;
+      const ensureCanonical = async (): Promise<string | null> => {
+        if (canonicalPath !== undefined) return canonicalPath;
         try {
-          const safePath = await this.checkedPath(path.relative(this.root, full));
-          const stats = await lstat(safePath);
-          if (stats.isDirectory()) {
-            await walk(safePath, depth + 1);
-            continue;
-          }
-          if (!stats.isFile() || stats.nlink > 1 || !readableName(entry.name) || stats.size > MAX_SEARCH_FILE_BYTES) continue;
-          const relPath = path.relative(this.root, safePath).replaceAll('\\', '/');
-          if (filePattern && !relPath.toLowerCase().includes(filePattern)) continue;
-          scannedFiles += 1;
-          if (relPath.toLowerCase().includes(needle) && fileMatches.length < limit) fileMatches.push(relPath);
-          const handle = await open(safePath, 'r');
-          try {
-            const buffer = Buffer.alloc(stats.size);
-            let bytesRead = 0;
-            while (bytesRead < stats.size) {
-              const chunk = await handle.read(buffer, bytesRead, stats.size - bytesRead, bytesRead);
-              if (chunk.bytesRead === 0) break;
-              bytesRead += chunk.bytesRead;
-            }
-            if (buffer.subarray(0, bytesRead).includes(0)) continue;
-            const content = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true }).decode(buffer.subarray(0, bytesRead));
-            if (!content.toLowerCase().includes(needle)) continue;
-            const lines = content.split(/\r?\n/);
-            for (let i = 0; i < lines.length; i += 1) {
-              if (lines[i].toLowerCase().includes(needle)) {
-                matches.push({ path: relPath, line: i + 1, text: lines[i].trim().slice(0, 240) });
-                if (matches.length >= limit) { truncated = true; break; }
-              }
-            }
-          } finally { await handle.close(); }
-        } catch { /* 忽略扫描过程中无权访问或变化中的条目。 */ }
+          const resolved = await realpath(fullPath);
+          if (!relativeInside(this.root, resolved) || path.relative(this.root, resolved).split(path.sep).some(forbiddenName)) return null;
+          canonicalPath = path.relative(this.root, resolved).replaceAll('\\', '/');
+          return canonicalPath;
+        } catch { return null; }
+      };
+      if (relPath.toLowerCase().includes(needle) && fileMatches.length < limit) {
+        const resolved = await ensureCanonical();
+        if (resolved) fileMatches.push(resolved);
+      }
+      if (!content || !content.toLowerCase().includes(needle)) return;
+      const resolved = await ensureCanonical();
+      if (!resolved) return;
+      const lines = content.split(/\r?\n/);
+      for (let i = 0; i < lines.length; i += 1) {
+        if (lines[i].toLowerCase().includes(needle)) {
+          matches.push({ path: resolved, line: i + 1, text: lines[i].trim().slice(0, 240) });
+          if (matches.length >= limit) { truncated = true; break; }
+        }
       }
     };
-    await walk(target, 0);
+    if (targetStats.isFile()) {
+      if (targetStats.nlink > 1 || !readableName(path.basename(target)) || targetStats.size > MAX_SEARCH_FILE_BYTES) {
+        throw new Error('该文件类型、凭据文件、硬链接或超大文件不允许搜索');
+      }
+      const relPath = path.relative(this.root, target).replaceAll('\\', '/');
+      scannedFiles = 1;
+      const content = await readCandidate(target, { dev: targetStats.dev, ino: targetStats.ino, size: targetStats.size });
+      await recordMatches(target, relPath, content);
+    } else if (targetStats.isDirectory()) {
+      const walk = async (directory: string, relDir: string, depth: number): Promise<void> => {
+        if (depth > 14 || scannedFiles >= MAX_SEARCH_FILES || matches.length >= limit) { truncated = true; return; }
+        const entries = (await readdir(directory, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
+        const subDirs: string[] = [];
+        const candidates: Array<{ full: string; relPath: string; dev: number; ino: number; size: number }> = [];
+        for (const entry of entries) {
+          if (entry.isSymbolicLink() || forbiddenName(entry.name)) continue;
+          const full = path.join(directory, entry.name);
+          if (entry.isDirectory()) {
+            subDirs.push(full);
+            continue;
+          }
+          if (!entry.isFile() || !readableName(entry.name)) continue;
+          const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+          if (filePattern && !relPath.toLowerCase().includes(filePattern)) continue;
+          candidates.push({ full, relPath, dev: 0, ino: 0, size: 0 });
+        }
+        for (let offset = 0; offset < candidates.length; offset += SEARCH_CONCURRENCY) {
+          if (scannedFiles >= MAX_SEARCH_FILES || matches.length >= limit) { truncated = true; return; }
+          const remaining = MAX_SEARCH_FILES - scannedFiles;
+          const batch = candidates.slice(offset, offset + Math.min(SEARCH_CONCURRENCY, remaining));
+          const loaded = await Promise.all(batch.map(async item => {
+            try {
+              const stats = await lstat(item.full);
+              if (!stats.isFile() || stats.isSymbolicLink() || stats.nlink > 1 || stats.size > MAX_SEARCH_FILE_BYTES) return null;
+              const content = await readCandidate(item.full, { dev: stats.dev, ino: stats.ino, size: stats.size });
+              return { full: item.full, relPath: item.relPath, content };
+            } catch { return null; }
+          }));
+          for (const item of loaded) {
+            if (!item) continue;
+            scannedFiles += 1;
+            await recordMatches(item.full, item.relPath, item.content);
+            if (matches.length >= limit) { truncated = true; return; }
+          }
+          if (batch.length < candidates.length - offset) { truncated = true; return; }
+        }
+        for (const subFull of subDirs) {
+          if (scannedFiles >= MAX_SEARCH_FILES || matches.length >= limit) { truncated = true; return; }
+          try {
+            const subStats = await lstat(subFull);
+            if (!subStats.isDirectory() || subStats.isSymbolicLink()) continue;
+            const realSub = await realpath(subFull);
+            const nextRelDir = path.relative(this.root, realSub).replaceAll('\\', '/');
+            if (!relativeInside(this.root, realSub) || (nextRelDir && nextRelDir.split('/').some(forbiddenName))) continue;
+            await walk(realSub, nextRelDir, depth + 1);
+          } catch { /* 忽略扫描过程中无权访问或变化中的条目。 */ }
+        }
+      };
+      const startRelDir = path.relative(this.root, target).replaceAll('\\', '/');
+      await walk(target, startRelDir, 0);
+    } else {
+      throw new Error('搜索路径必须是项目内目录或普通文件');
+    }
+    await this.verifyRootUnchanged();
     const result = { query: rawQuery, matches, fileMatches, scannedFiles, truncated };
     while (JSON.stringify(result).length > MAX_SERIALIZED_CHARS && result.matches.length > 0) { result.matches.pop(); result.truncated = true; }
     while (JSON.stringify(result).length > MAX_SERIALIZED_CHARS && result.fileMatches.length > 0) { result.fileMatches.pop(); result.truncated = true; }
@@ -212,11 +285,23 @@ export class ProjectReadBroker {
   }
 
   private async readFile(relative: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    const useLineRange = args.startLine !== undefined || args.endLine !== undefined;
+    if (useLineRange && (args.offset !== undefined || args.length !== undefined)) throw new Error('不能同时传入 startLine/endLine 与 offset/length');
     const offset = args.offset === undefined ? 0 : args.offset;
     const length = args.length === undefined ? 8000 : args.length;
-    if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || typeof length !== 'number' || !Number.isSafeInteger(length) || length < 1 || length > MAX_OUTPUT_CHARS) throw new Error('代码分页参数无效：offset 必须为非负整数，length 必须为 1–12000');
+    if (!useLineRange && (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || typeof length !== 'number' || !Number.isSafeInteger(length) || length < 1 || length > MAX_OUTPUT_CHARS)) throw new Error('代码分页参数无效：offset 必须为非负整数，length 必须为 1–12000');
+    let requestedStartLine: number | undefined;
+    let requestedEndLine: number | undefined;
+    if (useLineRange) {
+      requestedStartLine = args.startLine === undefined ? 1 : (args.startLine as number);
+      if (typeof requestedStartLine !== 'number' || !Number.isSafeInteger(requestedStartLine) || requestedStartLine < 1) throw new Error('行号参数无效：startLine 必须为 >= 1 的整数');
+      if (args.endLine !== undefined) {
+        requestedEndLine = args.endLine as number;
+        if (typeof requestedEndLine !== 'number' || !Number.isSafeInteger(requestedEndLine) || requestedEndLine < requestedStartLine) throw new Error('行号参数无效：endLine 必须为 >= startLine 的整数');
+      }
+    }
     if (args.expectedHash !== undefined && (typeof args.expectedHash !== 'string' || !/^[a-f0-9]{64}$/.test(args.expectedHash))) throw new Error('续读需要有效的完整文件 SHA256');
-    if (offset > 0 && args.expectedHash === undefined) throw new Error('续读必须传入首段返回的 expectedHash，请先从 offset=0 读取');
+    if (!useLineRange && (offset as number) > 0 && args.expectedHash === undefined) throw new Error('续读必须传入首段返回的 expectedHash，请先从 offset=0 读取');
     if (!readableName(path.basename(relative))) throw new Error('该文件类型或凭据文件不允许读取');
     const target = await this.checkedPath(relative);
     const before = await lstat(target);
@@ -240,19 +325,36 @@ export class ProjectReadBroker {
       const content = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer.subarray(0, bytesRead));
       const hash = createHash('sha256').update(buffer.subarray(0, bytesRead)).digest('hex');
       if (args.expectedHash !== undefined && args.expectedHash !== hash) throw new Error('文件 SHA256 已变化，不能继续拼接旧片段，请重新从首段读取');
-      if (offset > content.length || (offset > 0 && /[\uD800-\uDBFF]/.test(content[offset - 1]) && /[\uDC00-\uDFFF]/.test(content[offset] ?? ''))) throw new Error('代码分页偏移超出文件或位于字符中间，请使用返回的 nextOffset');
-      const safeEnd = (end: number) => end > offset && /[\uD800-\uDBFF]/.test(content[end - 1]) && /[\uDC00-\uDFFF]/.test(content[end] ?? '') ? end === offset + 1 ? end + 1 : end - 1 : end;
-      const startLine = content.slice(0, offset).split('\n').length;
-      const result = { path: path.relative(this.root, target).replaceAll('\\', '/'), content: content.slice(offset, safeEnd(Math.min(content.length, offset + length))), truncated: false, bytes: bytesRead, hash, offset, endOffset: offset, totalCharacters: content.length, startLine, endLine: startLine, nextOffset: null as number | null };
+      let effectiveOffset = offset as number;
+      let effectiveMaxEnd: number;
+      let totalLines: number | undefined;
+      if (useLineRange && requestedStartLine !== undefined) {
+        const lineStarts = [0];
+        for (let i = 0; i < content.length; i += 1) {
+          if (content.charCodeAt(i) === 10) lineStarts.push(i + 1);
+        }
+        totalLines = lineStarts.length;
+        if (requestedStartLine > totalLines) throw new Error(`startLine 超出文件总行数（共 ${totalLines} 行）`);
+        const resolvedEnd = Math.min(totalLines, requestedEndLine ?? requestedStartLine + 199);
+        effectiveOffset = lineStarts[requestedStartLine - 1];
+        effectiveMaxEnd = resolvedEnd < totalLines ? lineStarts[resolvedEnd] : content.length;
+      } else {
+        if (effectiveOffset > content.length || (effectiveOffset > 0 && /[\uD800-\uDBFF]/.test(content[effectiveOffset - 1]) && /[\uDC00-\uDFFF]/.test(content[effectiveOffset] ?? ''))) throw new Error('代码分页偏移超出文件或位于字符中间，请使用返回的 nextOffset');
+        effectiveMaxEnd = Math.min(content.length, effectiveOffset + (length as number));
+      }
+      const safeEnd = (end: number) => end > effectiveOffset && /[\uD800-\uDBFF]/.test(content[end - 1]) && /[\uDC00-\uDFFF]/.test(content[end] ?? '') ? end === effectiveOffset + 1 ? end + 1 : end - 1 : end;
+      const startLine = useLineRange && requestedStartLine !== undefined ? requestedStartLine : content.slice(0, effectiveOffset).split('\n').length;
+      const result: Record<string, unknown> = { path: path.relative(this.root, target).replaceAll('\\', '/'), content: content.slice(effectiveOffset, safeEnd(effectiveMaxEnd)), truncated: false, bytes: bytesRead, hash, offset: effectiveOffset, endOffset: effectiveOffset, totalCharacters: content.length, startLine, endLine: startLine, ...(totalLines !== undefined ? { totalLines } : {}), nextOffset: null as number | null };
       const updateRange = () => {
-        result.endOffset = offset + result.content.length;
-        result.truncated = result.endOffset < content.length;
+        const sliceText = result.content as string;
+        result.endOffset = effectiveOffset + sliceText.length;
+        result.truncated = (result.endOffset as number) < content.length;
         result.nextOffset = result.truncated ? result.endOffset : null;
-        result.endLine = startLine + result.content.split('\n').length - 1 - (result.content.endsWith('\n') ? 1 : 0);
+        result.endLine = startLine + sliceText.split('\n').length - 1 - (sliceText.endsWith('\n') ? 1 : 0);
       };
       updateRange();
       if (JSON.stringify(result).length > MAX_SERIALIZED_CHARS) {
-        const page = result.content;
+        const page = result.content as string;
         let low = 0;
         let high = page.length;
         while (low < high) {
@@ -261,7 +363,7 @@ export class ProjectReadBroker {
           if (JSON.stringify(result).length <= MAX_SERIALIZED_CHARS) low = middle;
           else high = middle - 1;
         }
-        result.content = content.slice(offset, safeEnd(offset + low)); updateRange();
+        result.content = content.slice(effectiveOffset, safeEnd(effectiveOffset + low)); updateRange();
       }
       return result;
     } finally { await handle.close(); }

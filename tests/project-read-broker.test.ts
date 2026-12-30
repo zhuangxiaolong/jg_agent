@@ -260,3 +260,46 @@ test('Windows 8.3 短名归一到实际文件和父目录，规则不能绕过�
   await assert.rejects(broker.call('write_project_file', { path: `${shortFolder}/new.ts`, content: 'no' }), /长目录名规则/);
   assert.ok(seen.every((file) => !file.includes('~')));
 });
+
+test('search_project_files 支持直接搜索单个普通文件并拒绝凭据或越界文件', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jinggong-search-single-file-'));
+  await mkdir(path.join(root, 'src'));
+  const filePath = 'src/SimpleSOPRoutesController.cs';
+  await writeFile(path.join(root, filePath), 'line1\nvar PART_NO = "1241324332201";\nline3\nPART_NO.Trim();\n');
+  await writeFile(path.join(root, '.env'), 'PART_NO=secret\n');
+  const broker = await ProjectReadBroker.create(root);
+  const res = await broker.call('search_project_files', { query: 'PART_NO', path: filePath });
+  assert.equal(res.scannedFiles, 1);
+  assert.deepEqual(res.matches, [
+    { path: filePath, line: 2, text: 'var PART_NO = "1241324332201";' },
+    { path: filePath, line: 4, text: 'PART_NO.Trim();' },
+  ]);
+  await assert.rejects(broker.call('search_project_files', { query: 'PART_NO', path: '.env' }), Error);
+  await assert.rejects(broker.call('search_project_files', { query: 'PART_NO', path: '../outside.cs' }), Error);
+});
+
+test('read_project_file 支持按 startLine/endLine 直读片段并校验参数边界', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jinggong-read-lines-'));
+  const lines = Array.from({ length: 500 }, (_, i) => `// line ${i + 1}: 内容😀`);
+  const code = lines.join('\n');
+  const rel = 'Controller.cs';
+  await writeFile(path.join(root, rel), code);
+  const broker = await ProjectReadBroker.create(root);
+  const slice = await broker.call('read_project_file', { path: rel, startLine: 320, endLine: 325 });
+  assert.equal(slice.startLine, 320);
+  assert.equal(slice.endLine, 325);
+  assert.equal(slice.totalLines, 500);
+  assert.equal(slice.truncated, true);
+  assert.equal(slice.hash, createHash('sha256').update(code).digest('hex'));
+  assert.equal(slice.content, lines.slice(319, 325).join('\n') + '\n');
+  const tail = await broker.call('read_project_file', { path: rel, startLine: 498 });
+  assert.equal(tail.startLine, 498);
+  assert.equal(tail.endLine, 500);
+  assert.equal(tail.truncated, false);
+  assert.equal(tail.nextOffset, null);
+  assert.equal(tail.content, lines.slice(497).join('\n'));
+  await assert.rejects(broker.call('read_project_file', { path: rel, startLine: 1, offset: 0 }), /不能同时传入/);
+  await assert.rejects(broker.call('read_project_file', { path: rel, startLine: 0 }), /startLine/);
+  await assert.rejects(broker.call('read_project_file', { path: rel, startLine: 10, endLine: 5 }), /endLine/);
+  await assert.rejects(broker.call('read_project_file', { path: rel, startLine: 501 }), /超出文件总行数/);
+});

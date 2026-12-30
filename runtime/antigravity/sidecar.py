@@ -31,6 +31,7 @@ from sse_proxy import GeminiSseProxy
 
 MAX_LINE = 1024 * 1024
 THOUGHT_HEARTBEAT_SECONDS = 15.0
+STEP_STATUS_MIN_INTERVAL_SECONDS = 5.0
 PROTOCOL = sys.stdout
 SUBAGENT_READONLY_TOOLS = {
     "list_project_files",
@@ -213,6 +214,14 @@ def _session_signature(request):
 
 def _elapsed_ms(started):
     return round((time.perf_counter() - started) * 1000, 1)
+
+
+def _format_elapsed(seconds):
+    total = max(1, int(seconds))
+    if total < 60:
+        return f"{total} 秒"
+    minutes, secs = divmod(total, 60)
+    return f"{minutes} 分 {secs} 秒" if secs else f"{minutes} 分"
 
 
 def _sanitize_status(text, api_key=""):
@@ -477,21 +486,38 @@ class PersistentSession:
             subagent_calls = {}
             thinking_started = None
             last_thought_emit = 0.0
+            thinking_step = 0
+            tool_call_count = 0
+            awaiting_next_step = True
+
+            def _thinking_status(sustained=False):
+                if thinking_step <= 1 and tool_call_count == 0 and not sustained:
+                    return "Antigravity 正在思考…"
+                verb = "持续思考" if sustained else "思考"
+                parts = [f"第 {max(1, thinking_step)} 步"]
+                if tool_call_count > 0:
+                    parts.append(f"已调用 {tool_call_count} 次工具")
+                parts.append(f"已用时 {_format_elapsed(time.perf_counter() - turn_started)}")
+                return f"Antigravity 正在{verb}（{' · '.join(parts)}）…"
+
             async for chunk in response.chunks:
                 if "first_chunk_ms" not in self.timings:
                     self.timings["first_chunk_ms"] = _elapsed_ms(turn_started)
                 if isinstance(chunk, types.Thought):
-                    # 仅透出通用思考进度，不转发模型隐藏推理文本，并做跨工具轮次节流避免刷屏。
+                    # 仅透出通用思考进度（含步数、工具数与累计耗时），不转发模型隐藏推理文本，并做节流避免刷屏。
                     now = time.monotonic()
                     if thinking_started is None:
                         thinking_started = now
-                        if last_thought_emit == 0.0 or now - last_thought_emit >= THOUGHT_HEARTBEAT_SECONDS:
+                        if awaiting_next_step:
+                            thinking_step += 1
+                            awaiting_next_step = False
+                        min_gap = STEP_STATUS_MIN_INTERVAL_SECONDS if tool_call_count > 0 else THOUGHT_HEARTBEAT_SECONDS
+                        if last_thought_emit == 0.0 or now - last_thought_emit >= min_gap:
                             last_thought_emit = now
-                            emit_status("Antigravity 正在思考…")
+                            emit_status(_thinking_status(sustained=False))
                     elif now - last_thought_emit >= THOUGHT_HEARTBEAT_SECONDS:
                         last_thought_emit = now
-                        elapsed_sec = max(1, int(now - thinking_started))
-                        emit_status(f"Antigravity 正在持续思考（已用时 {elapsed_sec} 秒）…")
+                        emit_status(_thinking_status(sustained=True))
                 elif isinstance(chunk, types.Text):
                     thinking_started = None
                     token = chunk.text
@@ -501,6 +527,8 @@ class PersistentSession:
                         emit("delta", text=token[offset:offset + 4096])
                 elif isinstance(chunk, types.ToolCall) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
                     thinking_started = None
+                    awaiting_next_step = True
+                    tool_call_count += 1
                     args = chunk.args if isinstance(chunk.args, dict) else {}
                     sub_name = str(args.get("subagent_type") or args.get("type_name") or args.get("name") or args.get("role") or "subagent")[:120]
                     detail = str(args.get("role") or args.get("description") or args.get("prompt") or "")[:300]
@@ -509,11 +537,17 @@ class PersistentSession:
                     emit("subagent", action="start", name=sub_name, detail=detail)
                 elif isinstance(chunk, types.ToolResult) and chunk.name in (types.BuiltinTools.INVOKE_SUBAGENT, "invoke_subagent"):
                     thinking_started = None
+                    awaiting_next_step = True
                     sub_name = subagent_calls.pop(chunk.id, "subagent") if chunk.id else "subagent"
                     detail = str(chunk.error)[:300] if chunk.error else ""
                     emit("subagent", action="done", name=sub_name, detail=detail)
-                elif isinstance(chunk, (types.ToolCall, types.ToolResult)):
+                elif isinstance(chunk, types.ToolCall):
                     thinking_started = None
+                    awaiting_next_step = True
+                    tool_call_count += 1
+                elif isinstance(chunk, types.ToolResult):
+                    thinking_started = None
+                    awaiting_next_step = True
         finally:
             turn_active = False
             if self.proxy is not None:

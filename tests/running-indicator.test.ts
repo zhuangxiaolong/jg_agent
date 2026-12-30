@@ -92,10 +92,11 @@ test('运行中指示器保留最新瞬态思考与等待进度并按类别去�
     event('3', 'status', 'Antigravity 正在思考…'),
     event('4', 'status', '正在等待中转站响应（已等待 10 秒）…'),
     event('5', 'status', 'Antigravity 正在持续思考（已用时 15 秒）…'),
+    event('6', 'status', 'Antigravity 正在思考（第 3 步 · 已调用 2 次工具 · 已用时 42 秒）…'),
   ];
   assert.deepEqual(
     runningIndicatorDetails(events, 5, 'antigravity_sdk').map(item => item.text),
-    ['正在等待中转站响应（已等待 10 秒）…', 'Antigravity 正在持续思考（已用时 15 秒）…'],
+    ['正在等待中转站响应（已等待 10 秒）…', 'Antigravity 正在思考（第 3 步 · 已调用 2 次工具 · 已用时 42 秒）…'],
   );
-  assert.equal(latestRunningIndicator(events, 'antigravity_sdk'), 'Antigravity 正在持续思考（已用时 15 秒）…');
+  assert.equal(latestRunningIndicator(events, 'antigravity_sdk'), 'Antigravity 正在思考（第 3 步 · 已调用 2 次工具 · 已用时 42 秒）…');
 });
