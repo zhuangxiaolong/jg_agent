@@ -94,7 +94,7 @@ export function buildFdeEvidenceChecklist(input: {
       key: 'api',
       label: '② 接口实测通过',
       status: input.apiStatus ?? 'pending_token',
-      detail: input.apiDetail ?? '若无可用 Token/登录态，请先向用户索取并在测试环境实测',
+      detail: input.apiDetail ?? '若无可用 Token/登录态，可提供 Token 或登录地址+账号密码（由 Agent 自动登录取 Token）后在测试环境实测',
     },
     {
       key: 'database',

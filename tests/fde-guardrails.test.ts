@@ -29,6 +29,8 @@ test('FDE 护栏汇总与人话变更说明书包含四级证据门槛', () => {
   const evidence = buildFdeEvidenceChecklist({ compileStatus: 'passed', compileDetail: 'npm run build 通过' });
   assert.equal(evidence.length, 4);
   assert.equal(evidence[1].status, 'pending_token');
+  assert.match(evidence[1].detail, /登录地址/);
+  assert.match(evidence[1].detail, /自动登录取 Token/);
 
   const md = buildFdeChangeBriefMarkdown({
     title: '过站报工校验优化',
@@ -50,11 +52,13 @@ test('FDE 护栏汇总与人话变更说明书包含四级证据门槛', () => {
 });
 
 test('运行时执行指令注入四级交付证据门槛与 MES5/MES6 分代规范', () => {
-  assert.ok(RUNTIME_EXECUTION_RULES_VERSION >= 11);
+  assert.ok(RUNTIME_EXECUTION_RULES_VERSION >= 12);
   const text = buildRuntimeExecutionInstructions();
   assert.match(text, /四级交付证据门槛/);
   assert.match(text, /静态\/编译通过/);
   assert.match(text, /接口实测通过/);
+  assert.match(text, /登录地址、账号和密码/);
+  assert.match(text, /视为已补 Token/);
   assert.match(text, /数据库落账核对/);
   assert.match(text, /客户现场业务闭环/);
   assert.match(text, /MES5\/MES6 分代规范强制/);

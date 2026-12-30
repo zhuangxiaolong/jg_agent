@@ -448,7 +448,8 @@ export class GitConnector {
   /** 固定本会话 tree 创建提交，真实索引通过双树合并保留无关暂存内容。 */
   async commitSessionChanges(workspacePath: string, prepared: SessionGitPrepared, input: { message: string; authorName?: string; authorEmail?: string; beforeCommit?: (files: Map<string, string | null>) => Promise<void>; onCommitCreated?: (hash: string) => Promise<void> }, allowProjectRoot = false): Promise<string> {
     const workspace = await this.workspace(workspacePath, allowProjectRoot);
-    if (!prepared.diffs.length || prepared.diffs.some(item => item.binary || item.truncated)) throw new Error('没有可完整校验的本会话文本变更');
+    if (!prepared.diffs.length) throw new Error('没有可提交的本会话变更');
+    if (input.beforeCommit && prepared.diffs.some(item => item.binary || item.truncated)) throw new Error('没有可完整校验的本会话文本变更');
     if (!input.message.trim() || input.message.length > 4000 || input.message.includes('\0')) throw new Error('提交说明无效');
     for (const file of prepared.diffs) await this.validateCommitPath(workspace, file.path);
     const branch = (await this.run(workspace, ['symbolic-ref', '--quiet', 'HEAD'])).text.trim();

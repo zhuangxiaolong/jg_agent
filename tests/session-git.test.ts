@@ -102,6 +102,12 @@ test('会话修改的大文本文件仍展示差异，但标记超限以阻止�
     assert.match(prepared.diffs[0].diff, /新值/);
     assert.equal(prepared.diffs[0].truncated, true);
     assert.equal(prepared.files.has('大型源码.cs'), false);
+    await assert.rejects(
+      f.connector.commitSessionChanges(f.repo, prepared, { message: '需要完整校验时应拦截', beforeCommit: async () => {} }, true),
+      /没有可完整校验的本会话文本变更/,
+    );
+    const hash = await f.connector.commitSessionChanges(f.repo, prepared, { message: '允许提交超 512KiB 的大文本文件' }, true);
+    assert.match(hash, /^[a-f0-9]{40,64}$/);
   } finally { await rm(f.root, { recursive: true, force: true }); }
 });
 
