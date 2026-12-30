@@ -137,7 +137,7 @@ export function RightInspectorDock(props: RightInspectorDockProps) {
         <button role="menuitem" onClick={() => { setInspector('git'); setFileContextMenu(null); }}><Icon name="branch" />在 Git 面板中处理</button>
       </div>}
       <GitChangesResizeHandle height={gitDiffHeight} onResize={setGitDiffHeight} />
-      {sessionProject && <FdeEvidenceStrip api={api} title={session?.title || sessionProject.name} repoLabel={sessionProject.name} branch={session?.branch || sessionProject.branch} diffs={diffs} onNotice={setNotice} />}
+      {sessionProject && <FdeEvidenceStrip api={api} sessionId={session?.id} title={session?.title || sessionProject.name} repoLabel={sessionProject.name} branch={session?.branch || sessionProject.branch} diffs={diffs} onNotice={setNotice} />}
       <div className="inspector-footnote"><Icon name="branch" /><span>{session ? '仅展示本次会话任务产生的代码修改' : '选择会话后查看 Git 状态'}</span></div>
       <div className="git-panel-unified"><div className="git-session-changes-heading"><strong>本次会话代码变更</strong><span>{diffs.length} 个文件</span></div>{sessionProject && !projectBindingChanged ? <GitPanel key={`${sessionId}-${sessionProject.id}-${session?.workspacePath}-${session?.system}`} sessionId={sessionId} project={sessionProject} workspacePath={session?.workspacePath} baseBranch={session?.baseBranch} jiraUrl={session?.jiraIssue?.url} running={running} onChanged={async () => { await onRefresh(); await onRefreshDiff(sessionId); }} /> : !session && project ? <ProjectGitPanel key={`project-${project.id}`} project={project} disabled={running || !!busy} onChanged={async () => { await onRefresh(); }} /> : null}</div>
     </div>

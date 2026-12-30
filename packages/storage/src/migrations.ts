@@ -9,7 +9,7 @@ import { backfillContextFts, ensureContextFtsTable } from './context-fts';
 import type { EngineeringRepository } from './repositories/engineering-repo';
 import { LEGACY_PROVIDER_ID, normalizeSession } from './validators';
 
-export const SCHEMA_VERSION = 35;
+export const SCHEMA_VERSION = 36;
 
 /** 执行从历史版本（v0~v30）到当前 Schema 版本的增量原地迁移。 */
 export function runMigrations(db: StorageDb, version: number): void {
@@ -523,6 +523,24 @@ export function runMigrations(db: StorageDb, version: number): void {
         'INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
         ['active-runtime-delegation-native-migrated-v1', JSON.stringify(true)],
       );
+    });
+  }
+  if (version <= 35) {
+    db.transaction(() => {
+      db.run(`
+        CREATE TABLE IF NOT EXISTS fde_evidence_records (
+          session_id TEXT PRIMARY KEY,
+          project_id TEXT,
+          updated_at TEXT NOT NULL,
+          value TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS project_environment_vaults (
+          project_id TEXT PRIMARY KEY,
+          updated_at TEXT NOT NULL,
+          value TEXT NOT NULL
+        );
+        PRAGMA user_version = 36;
+      `);
     });
   }
 }

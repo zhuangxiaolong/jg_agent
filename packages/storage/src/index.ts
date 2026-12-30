@@ -19,6 +19,9 @@ import { Database, StorageDb } from './db';
 import { backfillEvidence, listEvidence } from './evidence';
 import { recoverOnStartup, runMigrations, SCHEMA_VERSION } from './migrations';
 import { DeliveryRepository } from './repositories/delivery-repo';
+import { FdeRepository } from './repositories/fde-repo';
+import type { FdeEvidenceSnapshot } from '../../domain/src/fde';
+import type { ProjectEnvironmentVault } from '../../domain/src/environment-vault';
 import { DiagnosticsRepository } from './repositories/diagnostics-repo';
 import { EngineeringRepository } from './repositories/engineering-repo';
 import { IntelligenceRepository } from './repositories/intelligence-repo';
@@ -42,6 +45,7 @@ export class LocalStore {
   private readonly diagnostics: DiagnosticsRepository;
   private readonly engineering: EngineeringRepository;
   private readonly delivery: DeliveryRepository;
+  private readonly fde: FdeRepository;
   private readonly intelligence: IntelligenceRepository;
 
   private constructor(raw: Database, filePath: string) {
@@ -53,6 +57,7 @@ export class LocalStore {
     this.diagnostics = new DiagnosticsRepository(this.db);
     this.engineering = new EngineeringRepository(this.db);
     this.delivery = new DeliveryRepository(this.db);
+    this.fde = new FdeRepository(this.db);
     this.intelligence = new IntelligenceRepository(this.db);
   }
 
@@ -385,4 +390,10 @@ export class LocalStore {
   appendPluginAudit(record: PluginAuditRecord): void { this.plugins.appendPluginAudit(record); }
   listPluginAudits(options: { pluginId?: string; limit?: number } = {}): PluginAuditRecord[] { return this.plugins.listPluginAudits(options); }
   deletePluginAuditsBefore(cutoffIso: string): number { return this.plugins.deletePluginAuditsBefore(cutoffIso); }
+
+  // FDE 四级证据与项目环境保险箱
+  getFdeEvidence(sessionId: string): FdeEvidenceSnapshot | undefined { return this.fde.getFdeEvidence(sessionId); }
+  saveFdeEvidence(snapshot: FdeEvidenceSnapshot): FdeEvidenceSnapshot { return this.fde.saveFdeEvidence(snapshot); }
+  getEnvironmentVault(projectId: string): ProjectEnvironmentVault { return this.fde.getEnvironmentVault(projectId); }
+  saveEnvironmentVault(vault: ProjectEnvironmentVault): ProjectEnvironmentVault { return this.fde.saveEnvironmentVault(vault); }
 }

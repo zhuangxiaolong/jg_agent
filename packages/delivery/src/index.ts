@@ -6,6 +6,7 @@ import type { DeliveryGate, DeliverySnapshot } from '../../domain/src/delivery';
 export interface DeliveryAttachment { name: string; bytes: Uint8Array; kind: 'report' | 'log' | 'screenshot' | 'customer_source' | 'repository_code' }
 export interface DeliveryBuildOptions { revision: number; includeAttachments?: boolean; includeCustomerSource?: boolean }
 export interface DeliveryManifest { schemaVersion: 1; taskId: string; revision: number; generatedAt: string; sourceSnapshotSha256: string; files: Array<{ name: string; size: number; sha256: string }>; excluded: Array<{ name: string; reason: string }>; gate?: DeliveryGate }
+export * from './three-docs';
 export function deliveryHash(value: string | Uint8Array): string { return createHash('sha256').update(value).digest('hex'); }
 export function nextDeliveryRevision(records: DeliveryPackageRecord[], taskId: string): number { return Math.max(0, ...records.filter(item => item.taskId === taskId).map(item => item.revision)) + 1; }
 

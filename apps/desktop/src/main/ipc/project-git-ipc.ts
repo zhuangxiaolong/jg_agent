@@ -6,7 +6,9 @@ import path from 'node:path';
 import { z } from 'zod';
 import { taskContentHash } from '../../../../../packages/agent-orchestrator/src';
 import type { Project, Session } from '../../../../../packages/domain/src';
-import { discoverGitRepositories, type WorkspaceAccess, type WorkspaceRepositoryRole } from '../../../../../packages/workspace/src';
+import { discoverGitRepositories, evaluateFdeGuardrail, type WorkspaceAccess, type WorkspaceRepositoryRole } from '../../../../../packages/workspace/src';
+import { auditMes5PackageFiles, buildRealTestReportMarkdown, evaluateDatabaseSqlGuard, inspectMes5BuildOutput, validateRealTestReport, type TestEvidenceReportInput } from '../../../../../packages/verification/src';
+import { generateThreeDocsFromSurvey } from '../../../../../packages/delivery/src';
 import { appendJiraCommitUrl } from '../commit-message';
 import { commitSchema, gitFileSchema, idSchema, projectIdSchema, projectNameSchema } from '../security';
 import { verificationProfile } from '../verification-service';
@@ -406,6 +408,11 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     if (state.dirty) throw new Error('请先检查并提交本会话变更，再推送');
     const project = store.listProjects().find(item => item.id === session.projectId);
     if (!project) throw new Error('该操作需要关联的本机项目');
+    const changedDiffs = await sessionGit.diff(session);
+    const guardrail = evaluateFdeGuardrail(changedDiffs.map(item => item.path));
+    if (session.workMode === 'delivery' && guardrail.blockedForFde) {
+      throw new Error(`FDE 红灯硬门禁拦截：${guardrail.headline}（涉及：${guardrail.blockedPaths.slice(0, 5).join('、')}）。请转交开发组 3 分钟快审后再推送。`);
+    }
     const pullResult = await sessionGit.pullBeforePush(session, remote);
     if (pullResult.pulled) {
       const latest = store.getSession(session.id);
@@ -480,5 +487,110 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     const file = gitFileSchema.parse(fileValue);
     const opened = await shell.openPath(await git.filePath(session.workspacePath, file, true));
     if (opened) throw new Error(`无法打开文件：${opened}`);
+  });
+
+  // FDE 四级证据持久化与项目环境保险箱 / 数据库分级策略 / 强制真实测试报告
+  handle('fde:evidence-get', (sessionIdValue: unknown) => {
+    const session = sessionById(sessionIdValue);
+    return store.getFdeEvidence(session.id) ?? null;
+  });
+  handle('fde:evidence-save', (sessionIdValue: unknown, input: unknown) => {
+    const session = sessionById(sessionIdValue);
+    const payload = z.object({
+      evidence: z.array(z.object({
+        key: z.enum(['compile', 'api', 'database', 'field']),
+        label: z.string().min(1).max(80),
+        status: z.enum(['passed', 'pending_token', 'pending', 'failed']),
+        detail: z.string().max(1000),
+      })).max(8),
+      testReportSha256: z.string().regex(/^[a-f0-9]{64}$/i).optional(),
+      testReportValidated: z.boolean().optional(),
+      testReportSummary: z.string().max(2000).optional(),
+      manualSqlScript: z.string().max(50000).optional(),
+    }).parse(input);
+    return store.saveFdeEvidence({
+      sessionId: session.id,
+      ...(session.projectId ? { projectId: session.projectId } : {}),
+      ...payload,
+      updatedAt: new Date().toISOString(),
+    });
+  });
+  handle('fde:guardrail-check', async (sessionIdValue: unknown) => {
+    const session = await projectDevelopmentSession(sessionIdValue);
+    const diffs = await sessionGit.diff(session);
+    return evaluateFdeGuardrail(diffs.map(item => item.path));
+  });
+  handle('fde:env-vault-get', (projectIdValue: unknown) => {
+    const projectId = projectIdSchema.parse(projectIdValue);
+    return store.getEnvironmentVault(projectId);
+  });
+  handle('fde:env-vault-save', (projectIdValue: unknown, input: unknown) => {
+    const projectId = projectIdSchema.parse(projectIdValue);
+    const parsed = z.object({
+      databases: z.array(z.object({
+        id: z.string().min(1).max(120),
+        name: z.string().min(1).max(120),
+        dialect: z.enum(['oracle', 'sqlserver', 'postgresql', 'mysql']),
+        env: z.enum(['test', 'production']),
+        host: z.string().min(1).max(255),
+        port: z.number().int().min(1).max(65535).optional(),
+        database: z.string().max(128).optional(),
+        username: z.string().max(128).optional(),
+        hasPassword: z.boolean(),
+        readonly: z.boolean(),
+        maxRows: z.number().int().min(1).max(2000),
+        timeoutMs: z.number().int().min(1000).max(120000),
+        notes: z.string().max(1000).optional(),
+      })).max(20),
+      apis: z.array(z.object({
+        id: z.string().min(1).max(120),
+        name: z.string().min(1).max(120),
+        env: z.enum(['dev', 'test', 'production']),
+        baseUrl: z.string().url().max(500),
+        loginPath: z.string().max(255).optional(),
+        username: z.string().max(128).optional(),
+        hasPassword: z.boolean(),
+        hasToken: z.boolean(),
+        tokenHeader: z.string().max(80).optional(),
+        notes: z.string().max(1000).optional(),
+      })).max(20),
+    }).parse(input);
+    return store.saveEnvironmentVault({ projectId, ...parsed, updatedAt: new Date().toISOString() });
+  });
+  handle('fde:sql-guard', (input: unknown) => {
+    const parsed = z.object({
+      sql: z.string().min(1).max(50000),
+      env: z.enum(['test', 'production']),
+      dialect: z.enum(['oracle', 'sqlserver', 'postgresql', 'mysql']),
+      maxRows: z.number().int().min(1).max(2000).optional(),
+      databaseName: z.string().max(128).optional(),
+      purpose: z.string().max(500).optional(),
+    }).parse(input);
+    return evaluateDatabaseSqlGuard(parsed);
+  });
+  handle('fde:test-report-validate', (input: unknown) => {
+    const parsed = input as TestEvidenceReportInput;
+    const check = validateRealTestReport(parsed);
+    const markdown = buildRealTestReportMarkdown(parsed);
+    return { check, markdown };
+  });
+  handle('fde:mes5-package-audit', (input: unknown) => {
+    const parsed = z.object({
+      repoRoot: z.string().min(1).max(1000),
+      candidateFiles: z.array(z.string().max(260)).max(200).optional(),
+    }).parse(input);
+    return parsed.candidateFiles
+      ? auditMes5PackageFiles({ outputDir: parsed.repoRoot, candidateFiles: parsed.candidateFiles })
+      : inspectMes5BuildOutput(parsed.repoRoot);
+  });
+  handle('fde:three-docs-generate', (input: unknown) => {
+    const parsed = z.object({
+      projectName: z.string().min(1).max(200),
+      surveyDate: z.string().min(1).max(40),
+      attendees: z.array(z.string().max(80)).max(100).optional(),
+      rawNotes: z.string().min(1).max(100000),
+      prefix: z.string().max(16).optional(),
+    }).parse(input);
+    return generateThreeDocsFromSurvey(parsed);
   });
 }

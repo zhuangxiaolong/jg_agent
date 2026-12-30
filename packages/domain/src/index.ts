@@ -13,6 +13,7 @@ export * from './evidence';
 export * from './context';
 export * from './diagnostic-stages';
 export * from './model-routing';
+export * from './environment-vault';
 export * from './runtime-capabilities';
 import type { ModelRouteTaskType, ModelRoutingPolicy } from './model-routing';
 import type { KnowledgeApi } from './knowledge';
@@ -676,4 +677,15 @@ export interface DesktopApi {
   onEvent(listener: (event: AgentEvent) => void): () => void;
   onSessionTitleChanged(listener: (session: Pick<Session, 'id' | 'title' | 'titleSource'>) => void): () => void;
   onAgentTaskEvent(listener: (event: AgentTaskEvent) => void): () => void;
+  fde?: {
+    getEvidence(sessionId: string): Promise<import('./fde').FdeEvidenceSnapshot | null>;
+    saveEvidence(sessionId: string, input: Omit<import('./fde').FdeEvidenceSnapshot, 'sessionId' | 'projectId' | 'updatedAt'>): Promise<import('./fde').FdeEvidenceSnapshot>;
+    checkGuardrail(sessionId: string): Promise<unknown>;
+    getEnvironmentVault(projectId: string): Promise<import('./environment-vault').ProjectEnvironmentVault>;
+    saveEnvironmentVault(projectId: string, input: Omit<import('./environment-vault').ProjectEnvironmentVault, 'projectId' | 'updatedAt'>): Promise<import('./environment-vault').ProjectEnvironmentVault>;
+    evaluateSqlGuard(input: { sql: string; env: 'test' | 'production'; dialect: 'oracle' | 'sqlserver' | 'postgresql' | 'mysql'; maxRows?: number; databaseName?: string; purpose?: string }): Promise<unknown>;
+    validateTestReport(input: unknown): Promise<{ check: unknown; markdown: string }>;
+    auditMes5Package(input: { repoRoot: string; candidateFiles?: string[] }): Promise<unknown>;
+    generateThreeDocs(input: { projectName: string; surveyDate: string; attendees?: string[]; rawNotes: string; prefix?: string }): Promise<unknown>;
+  };
 }

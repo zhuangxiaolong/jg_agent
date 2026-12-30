@@ -22,8 +22,10 @@ test('共享查询指引按实际 Shell 提供兼容建议并保留原任务', (
   assert.match(windows, /Invoke-WebRequest 和 ConvertFrom-Json 均没有 -Encoding 参数/);
   assert.match(windows, /localObsDateTime/);
   assert.match(windows, /只有工具返回明确的权限拒绝\/安全拦截结果，才能报告/);
-  assert.match(windows, /用户明确授权的测试环境数据库写入/);
-  assert.equal(RUNTIME_EXECUTION_RULES_VERSION, 12);
+  assert.match(windows, /【数据库分级策略】/);
+  assert.match(windows, /正式库（production）严禁 Agent 自动执行任何写入或 DDL 语句/);
+  assert.match(windows, /【真实测试报告强制输出】/);
+  assert.equal(RUNTIME_EXECUTION_RULES_VERSION, 13);
   assert.match(windows, /【富媒体排版与图文卡片】/);
   assert.match(windows, /jinggong-cards/);
   assert.match(windows, /【交互引导与深入推进】/);
@@ -32,8 +34,8 @@ test('共享查询指引按实际 Shell 提供兼容建议并保留原任务', (
   assert.match(windows, /先调用当前 Runtime 的原生文件或 Shell 工具实际检查路径，包括工作区外的路径/);
   assert.match(windows, /-LiteralPath/);
   assert.match(windows, /接口改动需要验证时，自动构建并启动受影响服务/);
-  assert.match(windows, /接口测试数据与 Markdown 对接文档必须逐项引用真实请求和实际响应，不得编造样例/);
-  assert.match(windows, /将接口测试标红并说明具体原因/);
+  assert.match(windows, /严禁输出空报告、零用例报告/);
+  assert.match(windows, /标为“待补Token\/待实测”并写明具体缺失原因/);
   assert.match(windows, /项目文件工具和项目文件 IPC 只接受当前项目\/工作区根目录内的相对路径/);
   assert.match(windows, /禁止传入 Windows 盘符绝对路径、UNC 绝对路径/);
   assert.doesNotMatch(buildRuntimeExecutionInstructions('原始业务要求', 'linux'), /Windows Shell|wttr.in\/Nanjing/);

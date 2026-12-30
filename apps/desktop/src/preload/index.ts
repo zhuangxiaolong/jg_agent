@@ -422,5 +422,16 @@ const api: DesktopApi = {
   onEvent: listener => { const callback = (_event: unknown, value: Parameters<typeof listener>[0]) => listener(value); ipcRenderer.on('agent:event', callback); return () => { ipcRenderer.removeListener('agent:event', callback); }; },
   onSessionTitleChanged: listener => { const callback = (_event: unknown, value: Parameters<typeof listener>[0]) => listener(value); ipcRenderer.on('session:title-changed', callback); return () => { ipcRenderer.removeListener('session:title-changed', callback); }; },
   onAgentTaskEvent: listener => { const callback = (_event: unknown, value: Parameters<typeof listener>[0]) => listener(value); ipcRenderer.on('agent-task:event', callback); return () => { ipcRenderer.removeListener('agent-task:event', callback); }; },
+  fde: {
+    getEvidence: sessionId => invoke('fde:evidence-get', sessionId),
+    saveEvidence: (sessionId, input) => invoke('fde:evidence-save', sessionId, input),
+    checkGuardrail: sessionId => invoke('fde:guardrail-check', sessionId),
+    getEnvironmentVault: projectId => invoke('fde:env-vault-get', projectId),
+    saveEnvironmentVault: (projectId, input) => invoke('fde:env-vault-save', projectId, input),
+    evaluateSqlGuard: input => invoke('fde:sql-guard', input),
+    validateTestReport: input => invoke('fde:test-report-validate', input),
+    auditMes5Package: input => invoke('fde:mes5-package-audit', input),
+    generateThreeDocs: input => invoke('fde:three-docs-generate', input),
+  },
 };
 contextBridge.exposeInMainWorld('jinggong', Object.freeze(api));

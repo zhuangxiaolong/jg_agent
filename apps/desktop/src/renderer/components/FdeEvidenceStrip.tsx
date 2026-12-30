@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { DesktopApi, FileDiff } from '../../../../../packages/domain/src';
 import { buildFdeChangeBriefMarkdown, buildFdeEvidenceChecklist, evaluateFdeGuardrail, type FdeEvidenceItem } from '../../../../../packages/workspace/src/fde-guardrails';
 import { Icon } from '../ui';
@@ -13,6 +13,7 @@ const STATUS_META: Record<FdeEvidenceItem['status'], { text: string; color: stri
 
 export function FdeEvidenceStrip({
   api,
+  sessionId,
   title,
   repoLabel,
   branch,
@@ -20,6 +21,7 @@ export function FdeEvidenceStrip({
   onNotice,
 }: {
   api: DesktopApi;
+  sessionId?: string;
   title: string;
   repoLabel: string;
   branch?: string;
@@ -27,13 +29,39 @@ export function FdeEvidenceStrip({
   onNotice: (text: string) => void;
 }) {
   const [statuses, setStatuses] = useState<Partial<Record<FdeEvidenceItem['key'], FdeEvidenceItem['status']>>>({});
+  const [details, setDetails] = useState<Partial<Record<FdeEvidenceItem['key'], string>>>({});
   const guardrail = useMemo(() => evaluateFdeGuardrail(diffs.map(d => d.path)), [diffs]);
   const evidence = useMemo(() => buildFdeEvidenceChecklist({
     compileStatus: statuses.compile === 'pending_token' ? 'pending' : statuses.compile,
+    compileDetail: details.compile,
     apiStatus: statuses.api,
+    apiDetail: details.api,
     dbStatus: statuses.database === 'pending_token' ? 'pending' : statuses.database,
+    dbDetail: details.database,
     fieldStatus: statuses.field === 'pending_token' ? 'pending' : statuses.field,
-  }), [statuses]);
+    fieldDetail: details.field,
+  }), [statuses, details]);
+
+  useEffect(() => {
+    let active = true;
+    if (!sessionId || !api.fde?.getEvidence) {
+      setStatuses({});
+      setDetails({});
+      return;
+    }
+    void api.fde.getEvidence(sessionId).then(saved => {
+      if (!active || !saved) return;
+      const nextStatuses: Partial<Record<FdeEvidenceItem['key'], FdeEvidenceItem['status']>> = {};
+      const nextDetails: Partial<Record<FdeEvidenceItem['key'], string>> = {};
+      for (const item of saved.evidence) {
+        nextStatuses[item.key] = item.status;
+        nextDetails[item.key] = item.detail;
+      }
+      setStatuses(nextStatuses);
+      setDetails(nextDetails);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [api, sessionId]);
 
   const badgeColor = guardrail.overallLevel === 'red' ? '#dc2626' : guardrail.overallLevel === 'yellow' ? '#d97706' : '#16a34a';
   const badgeText = guardrail.overallLevel === 'red' ? '🔴 红灯拦截' : guardrail.overallLevel === 'yellow' ? '🟡 黄灯快审' : '🟢 绿灯自助';
@@ -41,7 +69,21 @@ export function FdeEvidenceStrip({
   function cycle(key: FdeEvidenceItem['key'], current: FdeEvidenceItem['status']) {
     const allowed = key === 'api' ? STATUS_CYCLE : STATUS_CYCLE.filter(s => s !== 'pending_token');
     const next = allowed[(allowed.indexOf(current) + 1) % allowed.length];
-    setStatuses(prev => ({ ...prev, [key]: next }));
+    const nextStatuses = { ...statuses, [key]: next };
+    setStatuses(nextStatuses);
+    if (sessionId && api.fde?.saveEvidence) {
+      const nextEvidence = buildFdeEvidenceChecklist({
+        compileStatus: nextStatuses.compile === 'pending_token' ? 'pending' : nextStatuses.compile,
+        compileDetail: details.compile,
+        apiStatus: nextStatuses.api,
+        apiDetail: details.api,
+        dbStatus: nextStatuses.database === 'pending_token' ? 'pending' : nextStatuses.database,
+        dbDetail: details.database,
+        fieldStatus: nextStatuses.field === 'pending_token' ? 'pending' : nextStatuses.field,
+        fieldDetail: details.field,
+      });
+      void api.fde.saveEvidence(sessionId, { evidence: nextEvidence }).catch(() => {});
+    }
   }
 
   async function copyBrief() {

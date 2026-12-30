@@ -124,6 +124,31 @@ export function registerVerificationPerformanceIpc(ctx: MainIpcContext): void {
       publishVerification({ runId, sessionId: session.id, state: 'started', processStatus: 'running' });
       void promise.then(result => {
         store.registerVerificationExecution({ runId: result.record.runId, sessionId: result.record.sessionId, projectId: result.record.projectId, kind: result.record.runType === 'test' ? 'test_report' : 'build_log', recordHash: taskContentHash(result.record), manifestHash: taskContentHash(result.manifest), createdAt: new Date().toISOString() });
+        // 自动回填并持久化 FDE 四级证据的「① 静态/编译通过」状态
+        const prevFde = store.getFdeEvidence(result.record.sessionId);
+        const baseItems = prevFde?.evidence ?? [
+          { key: 'compile' as const, label: '① 静态/编译通过', status: 'pending' as const, detail: '待执行构建/类型检查或单元测试' },
+          { key: 'api' as const, label: '② 接口实测通过', status: 'pending_token' as const, detail: '待实测并输出真实请求/响应测试报告' },
+          { key: 'database' as const, label: '③ 数据库落账核对', status: 'pending' as const, detail: '测试库可实写并 SELECT 核对；正式库仅只读核对或输出人工 SQL 脚本' },
+          { key: 'field' as const, label: '④ 客户现场业务闭环', status: 'pending' as const, detail: '待客户现场操作确认与改后截图留痕' },
+        ];
+        const nextItems = baseItems.map(item => item.key === 'compile'
+          ? {
+              ...item,
+              status: result.record.status === 'passed' ? 'passed' as const : 'failed' as const,
+              detail: `${result.record.runType === 'test' ? '测试' : '构建'}退出码 ${result.record.exitCode ?? '未知'}（Run ${result.record.runId.slice(0, 8)}）`,
+            }
+          : item);
+        store.saveFdeEvidence({
+          sessionId: result.record.sessionId,
+          projectId: result.record.projectId,
+          evidence: nextItems,
+          testReportSha256: result.record.testReport?.reportSha256 ?? prevFde?.testReportSha256,
+          testReportValidated: result.record.runType === 'test' ? result.record.status === 'passed' && Boolean(result.record.testReport?.total) : prevFde?.testReportValidated,
+          testReportSummary: result.record.testReport ? `实测总数 ${result.record.testReport.total}，通过 ${result.record.testReport.passed}，失败 ${result.record.testReport.failed}` : prevFde?.testReportSummary,
+          manualSqlScript: prevFde?.manualSqlScript,
+          updatedAt: new Date().toISOString(),
+        });
         publishVerification({ runId, sessionId: session.id, state: 'completed', status: result.record.status, processStatus: result.record.processStatus, exitCode: result.record.exitCode });
       }).catch(error => {
         const message = clean(error instanceof Error ? error.message : String(error));

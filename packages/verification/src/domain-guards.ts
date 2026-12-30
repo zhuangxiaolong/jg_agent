@@ -268,6 +268,21 @@ export function evaluateDomainGuards(input: {
           });
         }
       }
+      // 7. MES5_PACKAGING_FORBIDDEN_FILES (warning)
+      if (/(?:^|\/)(?:appsettings(?:\.[^/]+)?\.json|.*\.pdb|.*\.deps\.json|.*\.runtimeconfig\.json)$/i.test(filePath)) {
+        if (/zip|package|release|publish/i.test(contextText)) {
+          findings.push({
+            ruleId: 'MES5_PACKAGING_FORBIDDEN_FILES',
+            severity: 'warning',
+            system: 'MES5',
+            filePath,
+            line: 1,
+            message: 'MES5 API 打包严禁夹带 appsettings*.json、.pdb、deps.json 或 runtimeconfig.json',
+            suggestion: '仅打包 MES5 标准 14 个 DLL/EXE/XML 文件（可通过 MES5 合规打包检查器核验）。',
+            snippet: filePath,
+          });
+        }
+      }
     }
   }
 
