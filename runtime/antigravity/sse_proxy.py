@@ -5,6 +5,7 @@
 """
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import base64
 import http.client
 import json
 import socket
@@ -21,6 +22,106 @@ _RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504, 520, 521, 52
 _WAIT_STATUS_INITIAL_SECONDS = 5.0
 _WAIT_STATUS_INTERVAL_SECONDS = 15.0
 _STALE_ERRORS = (http.client.RemoteDisconnected, http.client.BadStatusLine, ConnectionResetError, ConnectionAbortedError, BrokenPipeError)
+_PLAINTEXT_THOUGHT_SIGNATURES = (
+    "skip_thought_signature_validator",
+    "context_engineering_is_the_way_to_go",
+)
+_SENTINEL_TO_B64 = {
+    sentinel: base64.b64encode(sentinel.encode("ascii")).decode("ascii")
+    for sentinel in _PLAINTEXT_THOUGHT_SIGNATURES
+}
+_THOUGHT_SIGNATURE_KEYS = ("thoughtSignature", "thought_signature")
+
+
+def _normalize_sse_data_line(line, on_sentinel=None):
+    """将 Gemini SSE 响应中的明文 thoughtSignature 哨兵值转为标准 Base64，避免 Go []uint8 解码失败。"""
+    if b"thoughtSignature" not in line and b"thought_signature" not in line:
+        return line
+    if line.endswith(b"\r\n"):
+        content, ending = line[:-2], b"\r\n"
+    elif line.endswith((b"\n", b"\r")):
+        content, ending = line[:-1], line[-1:]
+    else:
+        content, ending = line, b""
+    if not content.startswith(b"data:"):
+        return line
+    rest = content[5:]
+    if rest.startswith(b" "):
+        prefix, payload = b"data: ", rest[1:]
+    else:
+        prefix, payload = b"data:", rest
+    try:
+        data = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return line
+    if not isinstance(data, dict):
+        return line
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list):
+        return line
+    changed = False
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            continue
+        candidate_content = candidate.get("content")
+        if not isinstance(candidate_content, dict):
+            continue
+        parts = candidate_content.get("parts")
+        if not isinstance(parts, list):
+            continue
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            for key in _THOUGHT_SIGNATURE_KEYS:
+                value = part.get(key)
+                if isinstance(value, str) and value in _SENTINEL_TO_B64:
+                    part[key] = _SENTINEL_TO_B64[value]
+                    changed = True
+                    if on_sentinel is not None:
+                        on_sentinel(value)
+    if not changed:
+        return line
+    return prefix + json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + ending
+
+
+def _restore_upstream_sentinels(body, seen_sentinels):
+    """若上游曾下发明文 thoughtSignature 哨兵值，在后续请求回传时还原为原明文哨兵值。"""
+    if not seen_sentinels or not body or (b"thoughtSignature" not in body and b"thought_signature" not in body):
+        return body
+    lookup = {}
+    for sentinel in seen_sentinels:
+        raw = sentinel.encode("ascii")
+        lookup[base64.b64encode(raw).decode("ascii").rstrip("=")] = sentinel
+        lookup[base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")] = sentinel
+    try:
+        data = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return body
+    if not isinstance(data, dict):
+        return body
+    contents = data.get("contents")
+    if not isinstance(contents, list):
+        return body
+    changed = False
+    for entry in contents:
+        if not isinstance(entry, dict):
+            continue
+        parts = entry.get("parts")
+        if not isinstance(parts, list):
+            continue
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            for key in _THOUGHT_SIGNATURE_KEYS:
+                value = part.get(key)
+                if isinstance(value, str):
+                    sentinel = lookup.get(value.rstrip("="))
+                    if sentinel is not None:
+                        part[key] = sentinel
+                        changed = True
+    if not changed:
+        return body
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
 def _format_upstream_error(exc):
@@ -65,6 +166,19 @@ class GeminiSseProxy:
         self._ssl_context = None
         self._on_status = on_status
         self._retry_count = 0
+        self._seen_plaintext_sentinels = set()
+
+    def _record_plaintext_sentinel(self, sentinel):
+        with self._lock:
+            self._seen_plaintext_sentinels.add(sentinel)
+
+    def _normalize_downstream_line(self, line):
+        return _normalize_sse_data_line(line, on_sentinel=self._record_plaintext_sentinel)
+
+    def _normalize_upstream_body(self, body):
+        with self._lock:
+            seen = frozenset(self._seen_plaintext_sentinels)
+        return _restore_upstream_sentinels(body, seen)
 
     def set_status_callback(self, callback):
         with self._lock:
@@ -98,6 +212,7 @@ class GeminiSseProxy:
                 return
             self.base_url = base
             stale, self._idle = self._idle, []
+            self._seen_plaintext_sentinels.clear()
         for _, conn, _ in stale:
             conn.close()
 
@@ -226,6 +341,7 @@ class GeminiSseProxy:
 
                 heartbeat_thread = threading.Thread(target=_wait_heartbeat, daemon=True)
                 heartbeat_thread.start()
+                body = proxy._normalize_upstream_body(body)
                 try:
                     key, conn, response, reused = proxy._open("POST", self.path, body, headers)
                 except Exception as exc:
@@ -312,6 +428,7 @@ class GeminiSseProxy:
                                     if first_data_at is None:
                                         first_data_at = time.perf_counter()
                                         wait_done.set()
+                                    line = proxy._normalize_downstream_line(line)
                                 self.wfile.write(line)
                             self.wfile.flush()
                         except OSError:
@@ -319,6 +436,8 @@ class GeminiSseProxy:
                             break
                     if not stream_broken and pending and not pending.startswith(b":"):
                         try:
+                            if pending.startswith(b"data:"):
+                                pending = proxy._normalize_downstream_line(pending)
                             self.wfile.write(pending)
                             self.wfile.flush()
                         except OSError:

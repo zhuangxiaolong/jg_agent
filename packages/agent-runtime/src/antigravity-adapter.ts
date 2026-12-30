@@ -21,6 +21,22 @@ const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGES = 20;
 const TURN_TIMEOUT = 30 * 60 * 1000;
+const HARNESS_METADATA_ARGS = new Set(['toolAction', 'toolSummary']);
+
+function stripUndeclaredHarnessArgs(
+  tool: { inputSchema?: unknown },
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  const schema = tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema as { properties?: Record<string, unknown> } : undefined;
+  const declared = schema?.properties && typeof schema.properties === 'object' ? new Set(Object.keys(schema.properties)) : new Set<string>();
+  const keys = Object.keys(args);
+  if (!keys.some(key => HARNESS_METADATA_ARGS.has(key) && !declared.has(key))) return args;
+  const cleaned: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (declared.has(key) || !HARNESS_METADATA_ARGS.has(key)) cleaned[key] = args[key];
+  }
+  return cleaned;
+}
 const PROJECT_TOOL_INSTRUCTIONS = [
   '当前会话已真实挂载本地项目代码仓，精工Agent已提供完整的项目读写、搜索、数据字典与命令执行工具（list_project_files、search_project_files、read_project_file、write_project_file、delete_project_file、search_dictionary、read_dictionary、execute_command）。SDK 自身显示的私有工作目录仅用于进程隔离，不代表项目目录；项目工具的相对路径与 execute_command 均直接作用于当前已挂载的真实本地项目根目录。',
   '无论本轮是需求分析、优化、缺陷修复还是代码调研，即使同时附带了 Jira 截图或图片，只要任务涉及当前项目，必须先调用 search_project_files 或 list_project_files（path 为 "."）定位真实源码，再用 read_project_file 读取实际文件，修改代码调用 write_project_file。工具的 path 使用以 / 分隔的项目相对路径。',
@@ -495,31 +511,33 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
             }
             if (event.event === 'tool') {
               const call = event.call;
-              if (toolIds.has(call.id) || toolIds.size >= (this.options.delegationMode === 'native' ? 300 : 120) || !tools.some(tool => tool.name === call.name)) {
+              const matchedTool = tools.find(tool => tool.name === call.name);
+              if (toolIds.has(call.id) || toolIds.size >= (this.options.delegationMode === 'native' ? 300 : 120) || !matchedTool) {
                 fail(new Error('Antigravity 返回重复或未授权的工具调用'));
                 return;
               }
               toolIds.add(call.id);
-              const request = { toolName: call.name, arguments: call.args, turnId, threadId, requestId: call.id, toolCallId: call.id };
+              const args = stripUndeclaredHarnessArgs(matchedTool, call.args);
+              const request = { toolName: call.name, arguments: args, turnId, threadId, requestId: call.id, toolCallId: call.id };
               const execute = async (): Promise<Record<string, unknown>> => {
                 if (abort.signal.aborted) throw new Error('本轮已结束');
                 if (platform?.listTools().some(tool => tool.name === call.name)) return platform.execute(request);
-                if (this.options.memoryTools?.definitions.some(tool => tool.name === call.name)) return this.options.memoryTools.call({ toolName: call.name, arguments: call.args, threadId, turnId, requestId: call.id });
-                if (this.options.skillTools?.definitions.some(tool => tool.name === call.name)) return this.options.skillTools.call({ toolName: call.name, arguments: call.args, threadId, turnId, requestId: call.id });
-                if (dictionary && DICTIONARY_TOOLS.some(tool => tool.name === call.name)) return dictionary.call(call.name, call.args);
-                if (documents && AUTHORIZED_DIRECTORY_TOOLS.some(tool => tool.name === call.name)) return documents.call(call.name, call.args);
+                if (this.options.memoryTools?.definitions.some(tool => tool.name === call.name)) return this.options.memoryTools.call({ toolName: call.name, arguments: args, threadId, turnId, requestId: call.id });
+                if (this.options.skillTools?.definitions.some(tool => tool.name === call.name)) return this.options.skillTools.call({ toolName: call.name, arguments: args, threadId, turnId, requestId: call.id });
+                if (dictionary && DICTIONARY_TOOLS.some(tool => tool.name === call.name)) return dictionary.call(call.name, args);
+                if (documents && AUTHORIZED_DIRECTORY_TOOLS.some(tool => tool.name === call.name)) return documents.call(call.name, args);
                 if (call.name === BROWSER_TOOL.name && this.options.browser) {
                   if (!this.hasFullAccess() && !this.options.isToolAlwaysAllowed?.(call.name)) {
                     const allowed = await this.approvals.request(threadId, {
                       title: '允许 Antigravity 使用会话浏览器？', toolName: call.name,
-                      input: JSON.stringify({ action: this.clean(String(call.args.action ?? ''), 80), url: this.clean(String(call.args.url ?? ''), 500) }),
+                      input: JSON.stringify({ action: this.clean(String(args.action ?? ''), 80), url: this.clean(String(args.url ?? ''), 500) }),
                     }, abort.signal);
                     if (!allowed || abort.signal.aborted) throw new Error('本次浏览器操作未获批准');
                   }
-                  return { text: (await this.options.browser(call.args)).text };
+                  return { text: (await this.options.browser(args)).text };
                 }
                 if (call.name === COMMAND_TOOL.name && process.platform === 'win32') {
-                  const command = commandSchema.parse(call.args);
+                  const command = commandSchema.parse(args);
                   if (!this.hasFullAccess() && !this.options.isToolAlwaysAllowed?.(call.name)) {
                     const allowed = await this.approvals.request(threadId, {
                       title: '允许 Antigravity 在当前项目执行命令？', toolName: call.name,
@@ -543,11 +561,11 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
                 }
                 if (PROJECT_WRITE_TOOLS.some(tool => tool.name === call.name)) {
                   if (!this.hasFullAccess() && !this.options.isToolAlwaysAllowed?.(call.name)) {
-                    const allowed = await this.approvals.request(threadId, { title: '允许 Antigravity 修改当前工作区？', toolName: call.name, input: JSON.stringify({ path: this.clean(String(call.args.path ?? ''), 500) }) }, abort.signal);
+                    const allowed = await this.approvals.request(threadId, { title: '允许 Antigravity 修改当前工作区？', toolName: call.name, input: JSON.stringify({ path: this.clean(String(args.path ?? ''), 500) }) }, abort.signal);
                     if (!allowed || abort.signal.aborted) throw new Error('本次工作区修改未获批准');
                   }
                 }
-                return broker.call(call.name, call.args);
+                return broker.call(call.name, args);
               };
               this.emit({ threadId, type: 'tool', text: `Antigravity 工具 · ${call.name}` });
               void Promise.resolve().then(() => this.options.toolGateway ? this.options.toolGateway(request, execute) : execute())

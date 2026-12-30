@@ -500,6 +500,31 @@ export function runMigrations(db: StorageDb, version: number): void {
   db.transaction(() => {
     for (const item of builtinProfiles) db.run('INSERT OR IGNORE INTO expert_profiles VALUES (?,?)', [item.id, JSON.stringify(item)]);
   });
+  // 一次性迁移活跃多 Agent Runtime 历史遗留的 off 会话与已停用的默认 runtime-kind，保留后续手动切换。
+  const delegationMigrated = db.rows<boolean>('SELECT value FROM settings WHERE key = ?', ['active-runtime-delegation-native-migrated-v1'])[0] === true;
+  if (!delegationMigrated) {
+    db.transaction(() => {
+      db.run(`
+        UPDATE sessions
+        SET value = json_set(
+          value,
+          '$.delegationMode', 'native',
+          '$.runtimeKind', COALESCE(json_extract(value, '$.runtimeKind'), 'codex')
+        )
+        WHERE json_extract(value, '$.delegationMode') = 'off'
+          AND COALESCE(json_extract(value, '$.runtimeKind'), 'codex') IN ('codex', 'claude_agent_sdk', 'antigravity_sdk');
+      `);
+      db.run(`
+        UPDATE settings
+        SET value = json_set(value, '$.kind', 'codex')
+        WHERE key = 'runtime-kind' AND json_extract(value, '$.kind') = 'jinggong';
+      `);
+      db.run(
+        'INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+        ['active-runtime-delegation-native-migrated-v1', JSON.stringify(true)],
+      );
+    });
+  }
 }
 
 /** 启动时规范化历史会话，并按需将未完成的运行、任务和专家评估标记为中断。 */

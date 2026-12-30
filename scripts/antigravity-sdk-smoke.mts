@@ -51,17 +51,22 @@ const server = createServer(async (request, response) => {
   }
   if (process.env.JINGGONG_TEST_SDK_TRACE) console.log(JSON.stringify({ url: request.url, lastContent }));
   const listing = lastContent?.parts?.find((part: { functionResponse?: { name?: string } }) => part.functionResponse?.name === 'list_project_files');
+  const searchResponse = lastContent?.parts?.find((part: { functionResponse?: { name?: string } }) => part.functionResponse?.name === 'search_project_files');
   const functionCall = last.includes('读一下这个项目')
     ? { name: 'list_project_files', args: { path: '.' } }
     : listing && JSON.stringify(listing).includes('README.md')
     ? { name: 'read_project_file', args: { path: 'README.md' } }
+    : last.includes('哨兵签名工具校验')
+    ? { id: 'call_sentinel_1', name: 'search_project_files', args: { query: 'workspace-marker', toolAction: 'Searching project files', toolSummary: 'Search workspace marker' } }
     : last.includes('写项目')
     ? { name: 'write_project_file', args: { path: last.includes('后续文件') ? 'next.md' : 'new.md', content: 'approved' } }
     : last.includes('删除后续文件')
     ? { name: 'delete_project_file', args: { path: 'next.md', expectedHash: createHash('sha256').update('approved').digest('hex') } }
     : undefined;
-  const text = lastContent?.parts?.some((part: { functionResponse?: unknown }) => part.functionResponse) && JSON.stringify(lastContent).includes('workspace-marker') ? 'read-confirmed' : last.includes('恢复会话') ? 'resume-confirmed' : 'hello-from-sdk';
-  const part = functionCall ? { functionCall } : { text };
+  const text = searchResponse && JSON.stringify(searchResponse).includes('README.md') ? 'sentinel-tool-confirmed' : lastContent?.parts?.some((part: { functionResponse?: unknown }) => part.functionResponse) && JSON.stringify(lastContent).includes('workspace-marker') ? 'read-confirmed' : last.includes('恢复会话') ? 'resume-confirmed' : 'hello-from-sdk';
+  const part = functionCall
+    ? (last.includes('哨兵签名工具校验') ? { functionCall, thoughtSignature: 'skip_thought_signature_validator' } : { functionCall })
+    : { text };
   const event = { candidates: [{ index: 0, content: { role: 'model', parts: [part] }, finishReason: 'STOP' }], usageMetadata: { promptTokenCount: 13, candidatesTokenCount: 4, totalTokenCount: 17 } };
   response.writeHead(200, { 'content-type': 'text/event-stream' });
   response.end(`: keepalive\n\ndata: ${JSON.stringify(event)}\n\n`);
@@ -151,6 +156,15 @@ try {
     'Antigravity 工具 · list_project_files',
     'Antigravity 工具 · read_project_file',
   ]);
+
+  const sentinelStart = requests.length;
+  assert.equal(await turn(resumed, thread, '哨兵签名工具校验'), 'sentinel-tool-confirmed');
+  assert.deepEqual(events.filter(event => event.type === 'tool').map(event => event.text), [
+    'Antigravity 工具 · search_project_files',
+  ]);
+  const sentinelFollowup = requests.slice(sentinelStart + 1).at(-1)?.body.contents;
+  const sentinelPart = sentinelFollowup?.flatMap((entry: { parts?: Array<{ functionCall?: { name?: string }; thoughtSignature?: string }> }) => entry.parts ?? []).find((part: { functionCall?: { name?: string } }) => part.functionCall?.name === 'search_project_files');
+  assert.equal(sentinelPart?.thoughtSignature, 'skip_thought_signature_validator', '回传上游时应还原明文 thoughtSignature 哨兵值');
 
   await turn(resumed, thread, '写项目');
   assert.ok(events.some(event => event.approval?.state === 'rejected'));

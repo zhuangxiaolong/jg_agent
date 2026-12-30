@@ -469,3 +469,46 @@ test('旧版默认蓝色主题首次读取自动迁移为多色语义，后续�
     assert.equal(store.getPreferences().conversationTextTheme, 'blue');
   } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
+
+test('一次性迁移将活跃多 Agent Runtime 历史 off 会话升级为 native，保留停用 Runtime 和后续手动关闭', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'jinggong-delegation-migration-'));
+  const filename = join(root, 'agent.db');
+  let store = await LocalStore.open(filename);
+  store.saveProject({ id: 'mig-project', name: '迁移项目', path: root, branch: 'main' });
+  store.close();
+  const raw = new DatabaseSync(filename);
+  const seeded = [
+    { id: 'codex-dev-off', project_id: 'mig-project', value: { id: 'codex-dev-off', projectId: 'mig-project', workMode: 'development', title: 'Codex 开发', workspacePath: root, status: 'completed', createdAt: '2026-12-01T00:00:00Z', model: 'gpt-5.5', runtimeKind: 'codex', delegationMode: 'off' } },
+    { id: 'codex-omitted-off', project_id: 'mig-project', value: { id: 'codex-omitted-off', projectId: 'mig-project', workMode: 'development', title: '缺省 Runtime', workspacePath: root, status: 'completed', createdAt: '2026-12-01T00:00:01Z', model: 'gpt-5.5', delegationMode: 'off' } },
+    { id: 'claude-delivery-off', project_id: null, value: { id: 'claude-delivery-off', workMode: 'delivery', title: 'Claude 交付', workspacePath: root, status: 'completed', createdAt: '2026-12-01T00:00:02Z', model: 'claude-sonnet-4-5', runtimeKind: 'claude_agent_sdk', delegationMode: 'off' } },
+    { id: 'agy-sdk-dev-off', project_id: 'mig-project', value: { id: 'agy-sdk-dev-off', projectId: 'mig-project', workMode: 'development', title: 'AGY 开发', workspacePath: root, status: 'completed', createdAt: '2026-12-01T00:00:03Z', model: 'gemini-4-helium', runtimeKind: 'antigravity_sdk', delegationMode: 'off' } },
+    { id: 'agy-sdk-delivery-off', project_id: null, value: { id: 'agy-sdk-delivery-off', workMode: 'delivery', title: 'AGY 交付', workspacePath: root, status: 'completed', createdAt: '2026-12-01T00:00:04Z', model: 'gemini-4-helium', runtimeKind: 'antigravity_sdk', delegationMode: 'off' } },
+    { id: 'codex-governed', project_id: 'mig-project', value: { id: 'codex-governed', projectId: 'mig-project', workMode: 'development', title: '受控会话', workspacePath: root, status: 'completed', createdAt: '2026-12-01T00:00:05Z', model: 'gpt-5.5', runtimeKind: 'codex', delegationMode: 'governed' } },
+    { id: 'agy-cli-off', project_id: null, value: { id: 'agy-cli-off', workMode: 'delivery', title: 'CLI 交付', workspacePath: root, status: 'completed', createdAt: '2026-12-01T00:00:06Z', model: 'gemini-4-helium', runtimeKind: 'antigravity_cli', delegationMode: 'off' } },
+    { id: 'jinggong-off', project_id: 'mig-project', value: { id: 'jinggong-off', projectId: 'mig-project', workMode: 'development', title: '停用 Jinggong', workspacePath: root, status: 'completed', createdAt: '2026-12-01T00:00:07Z', model: 'old', runtimeKind: 'jinggong', delegationMode: 'off' } },
+  ];
+  for (const item of seeded) {
+    raw.prepare('INSERT INTO sessions(id, project_id, created_at, value) VALUES (?, ?, ?, ?)').run(item.id, item.project_id, item.value.createdAt, JSON.stringify(item.value));
+  }
+  raw.prepare('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('runtime-kind', JSON.stringify({ kind: 'jinggong' }));
+  raw.prepare('DELETE FROM settings WHERE key = ?').run('active-runtime-delegation-native-migrated-v1');
+  raw.close();
+  store = await LocalStore.open(filename);
+  try {
+    assert.equal(store.getSession('codex-dev-off')?.delegationMode, 'native');
+    assert.equal(store.getSession('codex-omitted-off')?.delegationMode, 'native');
+    assert.equal(store.getSession('claude-delivery-off')?.delegationMode, 'native');
+    assert.equal(store.getSession('agy-sdk-dev-off')?.delegationMode, 'native');
+    assert.equal(store.getSession('agy-sdk-delivery-off')?.delegationMode, 'native');
+    assert.equal(store.getSession('codex-governed')?.delegationMode, 'governed');
+    assert.equal(store.getSession('agy-cli-off')?.delegationMode, 'off');
+    assert.equal(store.getSession('jinggong-off')?.delegationMode, 'off');
+    assert.equal(store.getRuntimeKind(), 'codex');
+
+    // 迁移仅执行一次：用户后续显式切回 off 在重启后必须保留。
+    store.saveSession({ ...store.getSession('agy-sdk-dev-off')!, delegationMode: 'off' });
+    store.close();
+    store = await LocalStore.open(filename);
+    assert.equal(store.getSession('agy-sdk-dev-off')?.delegationMode, 'off');
+  } finally { store.close(); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});

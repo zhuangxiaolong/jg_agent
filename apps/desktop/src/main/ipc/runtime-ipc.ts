@@ -7,7 +7,7 @@ import { createAgentTask, createTaskContract } from '../../../../../packages/age
 import { createClaudeAgentSdkRuntimeAdapter } from '../../../../../packages/agent-runtime/src';
 import { AntigravityCliRuntimeAdapter } from '../../../../../packages/agent-runtime/src/antigravity-cli-adapter';
 import { RUNTIME_KINDS } from '../../../../../packages/domain/src';
-import { isAntigravityRuntime, resolveModelRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
+import { resolveModelRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
 import { applicableDocuments } from '../../../../../packages/policy/src';
 import { verifyAntigravityCli } from '../antigravity-cli';
 import { idSchema, profileIdSchema } from '../security';
@@ -118,8 +118,6 @@ export function registerRuntimeIpc(ctx: MainIpcContext): void {
     if (sessionDelegationMode(session) !== 'governed') throw new Error('当前会话未启用治理型子 Agent');
     if (!session.projectId) throw new Error('子 Agent 任务必须绑定一个项目，请先将会话关联到项目');
     if (runs.get(session.id)) throw new Error('当前会话主 Agent 正在运行，请等待本轮结束后再创建子 Agent');
-    if (isAntigravityRuntime(session.runtimeKind)) throw new Error('Antigravity 实验 Runtime 暂不支持分析子 Agent');
-    if (session.runtimeKind === 'claude_agent_sdk') throw new Error('Claude Agent SDK Runtime 暂不支持分析子 Agent');
     if (input.workspaceMode === 'worktree') throw new Error('精工Agent项目会话不支持隔离工作区；子 Agent 仅可只读分析当前项目目录');
     const task = createAgentTask({ id: randomUUID(), sessionId: session.id, projectId: session.projectId, name: input.name, role: input.role, description: input.description, input: input.input, dependencyIds: input.dependencyIds, maxAttempts: input.maxAttempts, timeoutMs: input.timeoutMs, model: session.model, runtimeKind: session.runtimeKind ?? 'codex', workspaceMode: input.workspaceMode ?? 'read' });
     const ruleRefs = applicableDocuments(store.listDocuments(), session).filter(document => document.kind === 'requirement').map(document => ({ type: 'document', ref: `${document.id}@${document.digest}` }));

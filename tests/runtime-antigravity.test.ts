@@ -459,3 +459,106 @@ test('GeminiSseProxy 上游响应头或首包等待期间定时发出等待心�
   assert.ok(parsed.statuses.some(item => item.includes('正在等待中转站响应')), `应包含响应头等待心跳，实际：${JSON.stringify(parsed.statuses)}`);
   assert.ok(parsed.statuses.some(item => item.includes('已连接中转站，等待模型输出')), `应包含首包等待心跳，实际：${JSON.stringify(parsed.statuses)}`);
 });
+
+test('GeminiSseProxy 将明文 thoughtSignature 哨兵值转为 Base64 并在回传上游时还原，保留真实签名', async () => {
+  const python = path.resolve('apps/desktop/resources/runtime/antigravity_sdk/python/python.exe');
+  const script = [
+    'import base64, http.client, json, sys, threading',
+    'from http.server import BaseHTTPRequestHandler, HTTPServer',
+    'from urllib.parse import urlsplit',
+    'sys.path.insert(0, r"' + path.resolve('runtime/antigravity') + '")',
+    'from sse_proxy import GeminiSseProxy',
+    'seen_bodies = []',
+    'real_sig = base64.b64encode(b"real-binary-sig-1234").decode("ascii")',
+    'class SentinelUpstream(BaseHTTPRequestHandler):',
+    '    def do_POST(self):',
+    '        raw = self.rfile.read(int(self.headers.get("Content-Length", "0")))',
+    '        seen_bodies.append(json.loads(raw.decode("utf-8")))',
+    '        self.send_response(200)',
+    '        self.send_header("Content-Type", "text/event-stream")',
+    '        self.end_headers()',
+    '        if len(seen_bodies) == 1:',
+    '            events = [',
+    '                {"candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"search_project_files","args":{"query":"工装","toolAction":"Searching","toolSummary":"Search"}},"thoughtSignature":"skip_thought_signature_validator"},{"thought_signature":"context_engineering_is_the_way_to_go","text":"ctx"},{"thoughtSignature":real_sig,"text":"real"}]}}]},',
+    '            ]',
+    '            for ev in events:',
+    '                self.wfile.write(("data: " + json.dumps(ev, ensure_ascii=False) + "\\n\\n").encode("utf-8"))',
+    '            self.wfile.write(b"data: {malformed-json\\n\\n")',
+    '            self.wfile.write(b"data: " + json.dumps({"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"tail","thoughtSignature":"skip_thought_signature_validator"}]}}]}).encode("utf-8"))',
+    '        else:',
+    '            self.wfile.write(b\'data: {"ok":true}\\n\\n\')',
+    '        self.wfile.flush()',
+    '    def log_message(self, *args): return',
+    'srv = HTTPServer(("127.0.0.1", 0), SentinelUpstream)',
+    'threading.Thread(target=srv.serve_forever, daemon=True).start()',
+    'with GeminiSseProxy(f"http://127.0.0.1:{srv.server_address[1]}") as proxy_url:',
+    '    u = urlsplit(proxy_url)',
+    '    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)',
+    '    conn.request("POST", "/v1beta/models/gemini-test:streamGenerateContent?alt=sse", body=b"{}", headers={"Content-Type": "application/json"})',
+    '    resp = conn.getresponse()',
+    '    first_sse = resp.read().decode("utf-8")',
+    '    conn.close()',
+    '    b64_skip = base64.b64encode(b"skip_thought_signature_validator").decode("ascii")',
+    '    b64_ctx_urlsafe_nopad = base64.urlsafe_b64encode(b"context_engineering_is_the_way_to_go").decode("ascii").rstrip("=")',
+    '    followup = {"contents":[{"role":"model","parts":[{"thoughtSignature":b64_skip},{"thought_signature":b64_ctx_urlsafe_nopad},{"thoughtSignature":real_sig}]}]}',
+    '    conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)',
+    '    conn.request("POST", "/v1beta/models/gemini-test:streamGenerateContent?alt=sse", body=json.dumps(followup).encode("utf-8"), headers={"Content-Type": "application/json"})',
+    '    resp = conn.getresponse()',
+    '    resp.read()',
+    '    conn.close()',
+    'srv.shutdown()',
+    'print(json.dumps({"first_sse": first_sse, "second_body": seen_bodies[1], "b64_skip": b64_skip, "real_sig": real_sig}))',
+  ].join('\n');
+  const output = await new Promise<string>((resolve, reject) => {
+    execFile(python, ['-B', '-c', script], { windowsHide: true, encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' }, timeout: 15000 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(stderr || error.message)); else resolve(stdout.trim());
+    });
+  });
+  const parsed = JSON.parse(output) as { first_sse: string; second_body: { contents: Array<{ parts: Array<Record<string, string>> }> }; b64_skip: string; real_sig: string };
+  const b64Ctx = Buffer.from('context_engineering_is_the_way_to_go', 'ascii').toString('base64');
+  assert.ok(!parsed.first_sse.includes('skip_thought_signature_validator'), 'SSE 下行不得保留明文 skip 哨兵值');
+  assert.ok(!parsed.first_sse.includes('context_engineering_is_the_way_to_go'), 'SSE 下行不得保留明文 context 哨兵值');
+  assert.ok(parsed.first_sse.includes(parsed.b64_skip), 'SSE 下行应将 skip 哨兵值转为标准 Base64');
+  assert.ok(parsed.first_sse.includes(b64Ctx), 'SSE 下行应将 context 哨兵值转为标准 Base64');
+  assert.ok(parsed.first_sse.includes(parsed.real_sig), '真实 Base64 签名必须原样保留');
+  assert.ok(parsed.first_sse.includes('{malformed-json'), '非合法 JSON 行必须原样透传');
+  const dataLines = parsed.first_sse.split(/\r?\n/).filter(line => line.startsWith('data:'));
+  assert.equal(JSON.parse(dataLines.at(-1)!.slice(5).trim()).candidates[0].content.parts[0].thoughtSignature, parsed.b64_skip, '末尾无换行 pending 行也应规范化');
+  const sentParts = parsed.second_body.contents[0].parts;
+  assert.equal(sentParts[0].thoughtSignature, 'skip_thought_signature_validator');
+  assert.equal(sentParts[1].thought_signature, 'context_engineering_is_the_way_to_go');
+  assert.equal(sentParts[2].thoughtSignature, parsed.real_sig);
+});
+
+test('sidecar ToolBridge 仅剔除未声明的 toolAction/toolSummary 元数据，保留其他未知参数供严格校验拦截', async () => {
+  const python = path.resolve('apps/desktop/resources/runtime/antigravity_sdk/python/python.exe');
+  const script = [
+    'import asyncio, json, sys',
+    'sys.path.insert(0, r"' + path.resolve('runtime/antigravity') + '")',
+    'import sidecar',
+    'emitted = []',
+    'sidecar.emit = lambda event, **payload: emitted.append((event, payload))',
+    'async def run():',
+    '    bridge = sidecar.ToolBridge()',
+    '    tool_a = bridge.tool({"name":"search_project_files","description":"search","inputSchema":{"type":"object","properties":{"query":{"type":"string"}}}})',
+    '    tool_b = bridge.tool({"name":"custom_with_summary","description":"custom","inputSchema":{"type":"object","properties":{"query":{"type":"string"},"toolSummary":{"type":"string"}}}})',
+    '    async def feed():',
+    '        await asyncio.sleep(0.01)',
+    '        for call_id in list(bridge.pending):',
+    '            bridge.pending[call_id].set_result({"ok": True})',
+    '    asyncio.create_task(feed())',
+    '    await tool_a(query="工装", toolAction="Searching", toolSummary="Search", badExtra="keep")',
+    '    asyncio.create_task(feed())',
+    '    await tool_b(query="工装", toolAction="Searching", toolSummary="declared")',
+    'asyncio.run(run())',
+    'print(json.dumps(emitted, ensure_ascii=False))',
+  ].join('\n');
+  const output = await new Promise<string>((resolve, reject) => {
+    execFile(python, ['-B', '-c', script], { windowsHide: true, encoding: 'utf8', env: { ...process.env, PYTHONUTF8: '1' }, timeout: 15000 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(stderr || error.message)); else resolve(stdout.trim());
+    });
+  });
+  const emitted = JSON.parse(output) as Array<[string, { call: { name: string; args: Record<string, unknown> } }]>;
+  assert.deepEqual(emitted[0][1].call.args, { query: '工装', badExtra: 'keep' });
+  assert.deepEqual(emitted[1][1].call.args, { query: '工装', toolSummary: 'declared' });
+});

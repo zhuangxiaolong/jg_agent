@@ -63,6 +63,64 @@ function savePlan(store: LocalStore, plan: ExpertCollaborationPlan): ExpertColla
   return plan;
 }
 
+/** 将只读专家协作计划原子物化为可执行子任务契约；供人工确认与受控自动执行复用。 */
+export function materializeReadOnlyExpertPlan(options: {
+  store: LocalStore;
+  session: Session;
+  plan: ExpertCollaborationPlan;
+  now?: string;
+}): { plan: ExpertCollaborationPlan; taskIds: string[] } {
+  const { store, session, plan } = options;
+  const timestamp = options.now ?? now();
+  if (!plan.tasks.length) {
+    return { plan: savePlan(store, { ...plan, status: 'completed', confirmedAt: timestamp, updatedAt: timestamp }), taskIds: [] };
+  }
+  if (!plan.tasks.every(task => task.permissionTier === 'read_only' && task.workspaceMode === 'read')) {
+    throw new Error('自动执行的专家协作计划只允许只读分析任务');
+  }
+  const existing = store.listAgentTasks(session.id);
+  if (existing.length + plan.tasks.length > MAX_AGENT_TASKS_PER_SESSION) {
+    throw new Error(`单会话最多 ${MAX_AGENT_TASKS_PER_SESSION} 个子任务`);
+  }
+  const inputRefs = applicableDocuments(store.listDocuments(), session).map(document => ({ type: 'document', ref: `${document.id}@${document.digest}` }));
+  const taskIdMap = new Map(plan.tasks.map(task => [task.taskKey, randomUUID()]));
+  const entries = plan.tasks.map(spec => {
+    const prefix = `专家[${spec.expertName}] `;
+    const name = `${prefix}${spec.objective.slice(0, Math.max(1, 120 - prefix.length))}`;
+    const runtimeKind = spec.execution?.runtimeKind ?? session.runtimeKind ?? 'codex';
+    const task = createAgentTask({
+      id: taskIdMap.get(spec.taskKey)!,
+      sessionId: session.id,
+      projectId: session.projectId,
+      orchestrationId: plan.id,
+      expertId: spec.expertId,
+      expertPlanId: plan.id,
+      name,
+      role: spec.role,
+      description: `${spec.objective}\n约束：${spec.constraints.join('；')}`,
+      input: plan.prompt,
+      dependencyIds: spec.dependencyKeys.map(key => taskIdMap.get(key)!).filter(Boolean),
+      model: spec.execution?.model ?? session.model,
+      runtimeKind,
+      workspaceMode: 'read',
+    });
+    const contract = createTaskContract(task, {
+      createdBy: 'expert-planner',
+      inputRefs,
+      outputExpectations: spec.expectedOutput,
+      acceptanceCriteria: spec.acceptanceCriteria,
+      permissionProfile: `expert:${spec.expertId}`,
+      budgetPolicy: { ...DEFAULT_TASK_BUDGET, maxRetriesPerTask: 1 },
+      ...(spec.execution ? { modelPolicy: { kind: 'specified', model: spec.execution.model, providerRef: spec.execution.providerId } } : {}),
+    });
+    return { task, contract };
+  });
+  const updatedTasks = plan.tasks.map(spec => ({ ...spec, agentTaskId: taskIdMap.get(spec.taskKey)! }));
+  const updated: ExpertCollaborationPlan = { ...plan, tasks: updatedTasks, status: 'executing', confirmedAt: timestamp, updatedAt: timestamp };
+  store.saveAgentTaskContracts(entries.map(entry => ({ ...entry, expectedContractVersion: 0 })), 'expert-planner', updated);
+  return { plan: updated, taskIds: updatedTasks.map(spec => spec.agentTaskId!) };
+}
+
 export function registerExpertCollaborationIpc(options: CollaborationOptions): void {
   const { handle, store, runner, settings } = options;
   function assertTaskMode(task: ExpertTaskSpec, session: Session): void {

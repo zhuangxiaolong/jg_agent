@@ -42,6 +42,7 @@ SUBAGENT_READONLY_TOOLS = {
     "list_authorized_directories",
     "read_authorized_file",
 }
+_HARNESS_METADATA_ARGS = frozenset({"toolAction", "toolSummary"})
 
 
 def build_default_subagents(definitions, project_name=None):
@@ -153,12 +154,21 @@ class ToolBridge:
         self.control_queue = asyncio.Queue()
 
     def tool(self, definition):
+        schema = definition.get("inputSchema")
+        properties = schema.get("properties") if isinstance(schema, dict) else None
+        declared = set(properties.keys()) if isinstance(properties, dict) else set()
+
         async def invoke(**args):
+            # 仅剔除工具 Schema 未声明的 Harness 展示元数据，其余未知参数仍原样透传给严格校验器拦截。
+            cleaned_args = {
+                key: value for key, value in args.items()
+                if key in declared or key not in _HARNESS_METADATA_ARGS
+            }
             identifier = str(uuid.uuid4())
             future = asyncio.get_running_loop().create_future()
             self.pending[identifier] = future
             try:
-                emit("tool", call={"id": identifier, "name": definition["name"], "args": args})
+                emit("tool", call={"id": identifier, "name": definition["name"], "args": cleaned_args})
                 return await future
             finally:
                 self.pending.pop(identifier, None)
