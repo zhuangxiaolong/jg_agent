@@ -100,9 +100,9 @@ export class PerformanceTelemetry {
   private now(): number { return this.options.now?.() ?? performance.now(); }
   private persist(immediate = false, finished?: PerformanceTrace): void {
     if (!this.options.save) return;
-    const save = () => { try { this.options.save?.(structuredClone(this.state), finished && structuredClone(finished)); } catch { /* 遥测存储失败不能导致原始任务失败。 */ } };
+    const save = () => { try { this.options.save?.(this.state, finished && structuredClone(finished)); } catch { /* 遥测存储失败不能导致原始任务失败。 */ } };
     if (immediate) { if (this.persistTimer) clearTimeout(this.persistTimer); this.persistTimer = undefined; save(); return; }
-    if (!this.persistTimer) { this.persistTimer = setTimeout(() => { this.persistTimer = undefined; save(); }, 200); this.persistTimer.unref(); }
+    if (!this.persistTimer) { this.persistTimer = setTimeout(() => { this.persistTimer = undefined; save(); }, 2000); this.persistTimer.unref(); }
   }
   private prune(): void {
     const cutoff = Date.now() - this.state.settings.retainDays * 86400000;

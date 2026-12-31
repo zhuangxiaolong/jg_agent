@@ -1,4 +1,4 @@
-import type { MouseEvent as ReactMouseEvent, UIEvent } from 'react';
+import { memo, type MouseEvent as ReactMouseEvent, type UIEvent } from 'react';
 import type { AgentEvent, ConversationAttachment, DesktopApi, Project, RuntimeKind, Session, SessionStatus, UserProfile } from '../../../../../packages/domain/src';
 import { isAntigravityRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
 import { engineText, toolPlatformText } from '../branding';
@@ -54,7 +54,7 @@ export interface ConversationPaneProps {
   onRespondApproval: (requestId: string, decision: 'allow_once' | 'allow_always' | 'reject_once' | 'full') => void;
 }
 
-export function ConversationPane(props: ConversationPaneProps) {
+export const ConversationPane = memo(function ConversationPane(props: ConversationPaneProps) {
   const {
     api, session, sessionId, project, assistantName, userProfile, sessionRuntimeKind, rows,
     runtimeApprovals, approvalBusy, approvalSubmitted, copiedMessage, running,
@@ -139,4 +139,4 @@ export function ConversationPane(props: ConversationPaneProps) {
     </div>}
     <div className="messages-jump-wrap">{showReturnLatest && <button type="button" className="messages-jump" onClick={onReturnToLatest}><Icon name="arrow" />回到最新消息</button>}</div>
   </div>;
-}
+});

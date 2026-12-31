@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react';
+import { memo, useEffect, useMemo, useState, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react';
 import type { AgentDelegationMode, AgentEvent, Bootstrap, ConversationAttachment, DesktopWorkspace, LayoutPreferences, ProductSystem, ReasoningEffort, RuntimeHealth, RuntimeKind, Session, WorkMode } from '../../../../../packages/domain/src';
 import { getRuntimeCapabilities } from '../../../../../packages/domain/src/runtime-capabilities';
 import { isAntigravityRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
@@ -82,7 +82,7 @@ export interface ComposerBarProps {
   onChangeLayout: (patch: Partial<LayoutPreferences>) => void;
 }
 
-export function ComposerBar(props: ComposerBarProps) {
+export const ComposerBar = memo(function ComposerBar(props: ComposerBarProps) {
   const {
     mode, data, session, sessionId, assistantName, layout, running, busy, showSettings,
     draftStore, setPrompt, setConversationAttachments,
@@ -160,4 +160,4 @@ export function ComposerBar(props: ComposerBarProps) {
       {runtimeRetired ? <button type="button" className="session-runtime-picker" disabled={running || !!busy} onClick={() => onSwitchRuntime('claude_agent_sdk')}><Icon name="terminal" />该运行时已停用 · 切换到 Claude Runtime</button> : <label className="session-runtime-picker"><Icon name="terminal" /><select aria-label="当前会话运行时" title="仅切换当前会话的 Runtime" value={sessionRuntimeKind} disabled={running || !!busy} onChange={event => onSwitchRuntime(event.target.value as RuntimeKind)}><option value="claude_agent_sdk">Claude Runtime</option><option value="codex">Codex Runtime</option>{(data?.settings.antigravity?.antigravity_sdk || sessionRuntimeKind === 'antigravity_sdk') && <option value="antigravity_sdk">Antigravity SDK</option>}</select></label>}
     </div><span className="composer-shortcuts">Enter 发送 · Shift + Enter 换行</span></div>
   </div>;
-}
+});

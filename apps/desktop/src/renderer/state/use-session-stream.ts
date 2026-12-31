@@ -9,6 +9,8 @@ import { message, statusLabels } from '../utils/session-format';
 import { mergeEvents, mergeRendererEvents, rendererEvents, timeline } from '../utils/timeline';
 import { shouldMarkSessionCompletionUnread, updateCachedModeSession } from './work-mode-unread';
 
+const EMPTY_EVENTS: AgentEvent[] = [];
+
 export function useSessionStream(options: {
   api: DesktopApi;
   mode: WorkMode;
@@ -88,6 +90,7 @@ export function useSessionStream(options: {
   const attentionNotifiedSessions = useRef(new Set<string>());
   const uiRenderMarkedSessions = useRef(new Set<string>());
   const pendingUiRenderSessions = useRef(new Set<string>());
+  const backgroundEventsRef = useRef(new Map<string, AgentEvent[]>());
   const runtimeKindsRef = useRef(new Map<string, RuntimeKind>());
   const selectedSessionRef = useRef('');
   const conversationVisibleRef = useRef(conversationVisible);
@@ -162,23 +165,33 @@ export function useSessionStream(options: {
       lastFlushAt = performance.now();
       const batch = pendingEvents;
       pendingEvents = [];
-      const visibleSessions = batch.filter(event => (event.type === 'delta' || event.type === 'message') && event.text.trim()).map(event => event.sessionId);
-      for (const id of visibleSessions) pendingUiRenderSessions.current.add(id);
-      setEvents(current => {
-        const next = { ...current };
-        const grouped = new Map<string, AgentEvent[]>();
-        for (const event of batch) {
-          const runtimeKind = runtimeKindsRef.current.get(event.sessionId);
-          if (event.type === 'tool' && hidesRuntimeToolEvents(runtimeKind)) continue;
-          const list = grouped.get(event.sessionId);
+      const activeId = selectedSessionRef.current;
+      const groupedActive: AgentEvent[] = [];
+      const groupedBackground = new Map<string, AgentEvent[]>();
+      for (const event of batch) {
+        if ((event.type === 'delta' || event.type === 'message') && event.text.trim()) {
+          pendingUiRenderSessions.current.add(event.sessionId);
+        }
+        const runtimeKind = runtimeKindsRef.current.get(event.sessionId);
+        if (event.type === 'tool' && hidesRuntimeToolEvents(runtimeKind)) continue;
+        if (event.sessionId === activeId) {
+          groupedActive.push(event);
+        } else {
+          const list = groupedBackground.get(event.sessionId);
           if (list) list.push(event);
-          else grouped.set(event.sessionId, [event]);
+          else groupedBackground.set(event.sessionId, [event]);
         }
-        for (const [id, sessionBatch] of grouped) {
-          const runtimeKind = runtimeKindsRef.current.get(id);
-          next[id] = mergeEvents(rendererEvents(next[id] || [], runtimeKind), sessionBatch);
-        }
-        return next;
+      }
+      for (const [id, sessionBatch] of groupedBackground) {
+        const cached = backgroundEventsRef.current.get(id) ?? [];
+        backgroundEventsRef.current.set(id, mergeEvents(cached, sessionBatch));
+      }
+      if (!groupedActive.length) return;
+      setEvents(current => {
+        const existing = current[activeId] || [];
+        const nextActive = mergeEvents(existing, groupedActive);
+        if (nextActive === existing) return current;
+        return { ...current, [activeId]: nextActive };
       });
     };
 
@@ -248,7 +261,8 @@ export function useSessionStream(options: {
       }
       pendingEvents.push(event);
       if (event.type === 'status' && event.text in statusLabels) {
-        setStatuses(current => ({ ...current, [event.sessionId]: event.text as SessionStatus }));
+        const nextStatus = event.text as SessionStatus;
+        setStatuses(current => current[event.sessionId] === nextStatus ? current : { ...current, [event.sessionId]: nextStatus });
       }
       if (event.type === 'status' && ['running', 'waiting-approval'].includes(event.text)) {
         if (event.sessionId === selectedSessionRef.current) setWorkingExpanded(false);
@@ -352,8 +366,22 @@ export function useSessionStream(options: {
     if (!session || session.id !== sessionId) return;
     let alive = true;
     setError('');
+    const cachedBackground = backgroundEventsRef.current.get(sessionId);
+    if (cachedBackground?.length) {
+      backgroundEventsRef.current.delete(sessionId);
+      setEvents(current => ({
+        ...current,
+        [sessionId]: mergeRendererEvents(current[sessionId] || [], cachedBackground, sessionRuntimeKind),
+      }));
+    }
     api.getEvents(sessionId).then(next => {
-      if (alive) setEvents(current => ({ ...current, [sessionId]: mergeRendererEvents(next, current[sessionId] || [], sessionRuntimeKind) }));
+      if (!alive) return;
+      const pendingBackground = backgroundEventsRef.current.get(sessionId);
+      if (pendingBackground?.length) backgroundEventsRef.current.delete(sessionId);
+      setEvents(current => {
+        const local = pendingBackground?.length ? mergeEvents(current[sessionId] || [], pendingBackground) : (current[sessionId] || []);
+        return { ...current, [sessionId]: mergeRendererEvents(next, local, sessionRuntimeKind) };
+      });
     }).catch(reason => {
       if (!alive) return;
       const text = message(reason);
@@ -367,7 +395,7 @@ export function useSessionStream(options: {
   const status = sessionId ? statuses[sessionId] || session?.status || 'idle' : 'idle';
   // status 是持久化展示状态，异常退出后可能仍为 running；输入锁定只看当前进程实际活动任务。
   const running = isSessionRunActive(sessionId, runningSessionIds, sendingSessions);
-  const sessionEvents = events[sessionId] || [];
+  const sessionEvents = events[sessionId] ?? EMPTY_EVENTS;
 
   const latestTurnExpert = useMemo(() => {
     for (let index = sessionEvents.length - 1; index >= 0; index -= 1) {

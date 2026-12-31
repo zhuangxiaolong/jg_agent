@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentEvent, AgentTask, DesktopApi, RuntimeKind, Session, SessionStatus, TaskPlan, TaskPlanStep } from '../../../../packages/domain/src';
 import type { ContextSourceType, PerformanceReport, PerformanceSettings, PerformanceStage } from '../../../../packages/performance/src/types';
 import type { TestPlan } from '../../../../packages/performance/src/test-policy';
@@ -57,7 +57,7 @@ function MonitorOrb({ state }: { state: ExecutionMonitorViewModel['state'] }) {
   </div>;
 }
 
-export function PerformancePanel({
+export const PerformancePanel = memo(function PerformancePanel({
   api,
   session,
   running = false,
@@ -80,9 +80,11 @@ export function PerformancePanel({
   const [backgroundExpanded, setBackgroundExpanded] = useState(false);
   const [expandedToolId, setExpandedToolId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const lastFingerprints = useRef({ report: '', index: '', plans: '' });
 
   useEffect(() => {
     let active = true;
+    lastFingerprints.current = { report: '', index: '', plans: '' };
     setReport(undefined); setIndex(undefined); setPlan(undefined); setPlans([]); setExpandedToolId(null);
     if (!session || !api.performance) return;
     const service = api.performance, id = session.id;
@@ -93,15 +95,39 @@ export function PerformancePanel({
           service.indexStatus(id),
           api.taskGovernance?.listPlans ? api.taskGovernance.listPlans(id).catch(() => []) : Promise.resolve([]),
         ]);
-        if (active) {
+        if (!active) return;
+        const reportFp = JSON.stringify([
+          next?.sampleCount,
+          next?.baselineStatus,
+          next?.latest?.id,
+          next?.latest?.status,
+          next?.latest?.toolEvents,
+          next?.latest?.retryCount,
+          next?.latest?.spans.length,
+          next?.latest?.endedAt,
+          next?.latest?.firstVisibleResponseMs,
+          next?.latest?.firstUiRenderMs,
+          next?.settings.version,
+          next?.latest?.status === 'running' ? Math.floor((next.latest.totalDurationMs ?? 0) / 1000) : next?.latest?.totalDurationMs,
+        ]);
+        if (reportFp !== lastFingerprints.current.report) {
+          lastFingerprints.current.report = reportFp;
           setReport(next);
+        }
+        const indexFp = JSON.stringify(state);
+        if (indexFp !== lastFingerprints.current.index) {
+          lastFingerprints.current.index = indexFp;
           setIndex(state);
+        }
+        const plansFp = JSON.stringify(nextPlans.map(entry => [entry.plan.id, entry.plan.revision, entry.plan.status, entry.plan.confirmedAt, entry.steps.length, entry.steps.map(s => `${s.id}:${s.status}`).join(',')]));
+        if (plansFp !== lastFingerprints.current.plans) {
+          lastFingerprints.current.plans = plansFp;
           setPlans(nextPlans);
         }
       } catch (reason) { if (active) setError(reason instanceof Error ? reason.message : String(reason)); }
     };
     void refresh();
-    const timer = window.setInterval(() => { void refresh(); }, running ? 1000 : 2500);
+    const timer = window.setInterval(() => { void refresh(); }, running ? 2500 : 6000);
     return () => { active = false; window.clearInterval(timer); };
   }, [api, session?.id, running]);
 
@@ -295,4 +321,4 @@ export function PerformancePanel({
       </div>
     </details>
   </section>;
-}
+});
