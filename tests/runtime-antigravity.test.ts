@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -315,7 +316,7 @@ test('共享 Runtime 复用设置不会默认开启 Antigravity 预热', () => {
 test('integrity_verify 进程内元数据指纹缓存：二次命中，文件变更后重算全量 SHA-256', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'jinggong-integrity-cache-'));
   try {
-    const contents: Record<string, string> = { 'python/python.exe': 'python-binary', 'sidecar.py': 'print("sidecar")', 'python/Lib/site-packages/sdk.py': 'value = 1' };
+    const contents: Record<string, string> = { 'jg-antigravity-sidecar.exe': 'rust-sidecar-binary', 'localharness.exe': 'harness-binary' };
     const writeManifest = async () => {
       const files = Object.entries(contents).map(([relative, content]) => ({ path: relative, sha256: createHash('sha256').update(content).digest('hex') }));
       await writeFile(path.join(root, 'manifest.json'), JSON.stringify({ runtimeId: 'antigravity_sdk', runtimeVersion: '0.1.24', files }));
@@ -327,36 +328,36 @@ test('integrity_verify 进程内元数据指纹缓存：二次命中，文件变
     await writeManifest();
     const cache = new RuntimeIntegrityCache();
     let fullRuns = 0;
-    const full = () => { fullRuns += 1; return verifyRuntimeManifestAsync(root, 'antigravity_sdk', 'python/python.exe'); };
-    const first = await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full);
+    const full = () => { fullRuns += 1; return verifyRuntimeManifestAsync(root, 'antigravity_sdk', 'jg-antigravity-sidecar.exe'); };
+    const first = await cache.verify(root, 'antigravity_sdk', 'jg-antigravity-sidecar.exe', full);
     assert.equal(first.cached, false);
     assert.equal(first.manifest.runtimeVersion, '0.1.24');
     const started = performance.now();
-    const second = await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full);
+    const second = await cache.verify(root, 'antigravity_sdk', 'jg-antigravity-sidecar.exe', full);
     const hitMs = performance.now() - started;
     assert.equal(second.cached, true, '元数据未变时第二次应命中缓存');
     assert.equal(fullRuns, 1, '命中缓存时不得重算全量 SHA-256');
     assert.ok(hitMs < 200, `缓存命中应为毫秒级，实际 ${hitMs.toFixed(1)}ms`);
 
     // 关键文件被篡改（大小变化）：重算全量 SHA-256 并拒绝，失败结果不进缓存。
-    await writeFile(path.join(root, 'sidecar.py'), 'print("tampered sidecar")');
-    await assert.rejects(cache.verify(root, 'antigravity_sdk', 'python/python.exe', full), /完整性校验失败/);
+    await writeFile(path.join(root, 'localharness.exe'), 'tampered-harness-binary');
+    await assert.rejects(cache.verify(root, 'antigravity_sdk', 'jg-antigravity-sidecar.exe', full), /完整性校验失败/);
     assert.equal(fullRuns, 2);
-    await assert.rejects(cache.verify(root, 'antigravity_sdk', 'python/python.exe', full), /完整性校验失败/);
+    await assert.rejects(cache.verify(root, 'antigravity_sdk', 'jg-antigravity-sidecar.exe', full), /完整性校验失败/);
     assert.equal(fullRuns, 3, '校验失败不得缓存');
 
     // 合法升级：内容与清单同步更新后重算一次，然后再次命中。
-    contents['sidecar.py'] = 'print("upgraded sidecar")';
-    await writeFile(path.join(root, 'sidecar.py'), contents['sidecar.py']);
+    contents['localharness.exe'] = 'upgraded-harness-binary';
+    await writeFile(path.join(root, 'localharness.exe'), contents['localharness.exe']);
     await writeManifest();
-    assert.equal((await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full)).cached, false);
-    assert.equal((await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full)).cached, true);
+    assert.equal((await cache.verify(root, 'antigravity_sdk', 'jg-antigravity-sidecar.exe', full)).cached, false);
+    assert.equal((await cache.verify(root, 'antigravity_sdk', 'jg-antigravity-sidecar.exe', full)).cached, true);
     assert.equal(fullRuns, 4);
 
     // 同大小但修改时间变化（如被覆盖安装）也触发重算。
     const future = new Date(Date.now() + 60_000);
-    await utimes(path.join(root, 'python', 'python.exe'), future, future);
-    assert.equal((await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full)).cached, false);
+    await utimes(path.join(root, 'jg-antigravity-sidecar.exe'), future, future);
+    assert.equal((await cache.verify(root, 'antigravity_sdk', 'jg-antigravity-sidecar.exe', full)).cached, false);
     assert.equal(fullRuns, 5);
     cache.invalidate('antigravity_sdk');
     assert.equal((await cache.verify(root, 'antigravity_sdk', 'python/python.exe', full)).cached, false);
@@ -406,8 +407,9 @@ test('AntigravityRuntimeAdapter 能力版本升级至 4 以避免旧会话复用
   assert.equal(ANTIGRAVITY_CAPABILITIES_VERSION, 4);
 });
 
-test('GeminiSseProxy 上游连接被拒绝时返回结构化 502 响应并透出脱敏重试状态', async () => {
+test('GeminiSseProxy 上游连接被拒绝时返回结构化 502 响应并透出脱敏重试状态', async t => {
   const python = path.resolve('apps/desktop/resources/runtime/antigravity_sdk/python/python.exe');
+  if (!existsSync(python)) return t.skip('已切换为 Rust Sidecar，不再内置 Python 运行时');
   const script = [
     'import http.client, json, socket, sys',
     'from urllib.parse import urlsplit',
@@ -438,8 +440,9 @@ test('GeminiSseProxy 上游连接被拒绝时返回结构化 502 响应并透出
   assert.match(parsed.statuses[0], /连接被拒绝.*重试/);
 });
 
-test('GeminiSseProxy 上游响应头或首包等待期间定时发出等待心跳', async () => {
+test('GeminiSseProxy 上游响应头或首包等待期间定时发出等待心跳', async t => {
   const python = path.resolve('apps/desktop/resources/runtime/antigravity_sdk/python/python.exe');
+  if (!existsSync(python)) return t.skip('已切换为 Rust Sidecar，不再内置 Python 运行时');
   const script = [
     'import http.client, json, sys, threading, time',
     'from http.server import BaseHTTPRequestHandler, HTTPServer',
@@ -484,8 +487,9 @@ test('GeminiSseProxy 上游响应头或首包等待期间定时发出等待心�
   assert.ok(parsed.statuses.some(item => item.includes('已连接中转站，等待模型输出')), `应包含首包等待心跳，实际：${JSON.stringify(parsed.statuses)}`);
 });
 
-test('GeminiSseProxy 将明文 thoughtSignature 哨兵值转为 Base64 并在回传上游时还原，保留真实签名', async () => {
+test('GeminiSseProxy 将明文 thoughtSignature 哨兵值转为 Base64 并在回传上游时还原，保留真实签名', async t => {
   const python = path.resolve('apps/desktop/resources/runtime/antigravity_sdk/python/python.exe');
+  if (!existsSync(python)) return t.skip('已切换为 Rust Sidecar，不再内置 Python 运行时');
   const script = [
     'import base64, http.client, json, sys, threading',
     'from http.server import BaseHTTPRequestHandler, HTTPServer',
@@ -554,8 +558,9 @@ test('GeminiSseProxy 将明文 thoughtSignature 哨兵值转为 Base64 并在回
   assert.equal(sentParts[2].thoughtSignature, parsed.real_sig);
 });
 
-test('sidecar ToolBridge 仅剔除未声明的 toolAction/toolSummary 元数据，保留其他未知参数供严格校验拦截', async () => {
+test('sidecar ToolBridge 仅剔除未声明的 toolAction/toolSummary 元数据，保留其他未知参数供严格校验拦截', async t => {
   const python = path.resolve('apps/desktop/resources/runtime/antigravity_sdk/python/python.exe');
+  if (!existsSync(python)) return t.skip('已切换为 Rust Sidecar，不再内置 Python 运行时');
   const script = [
     'import asyncio, json, sys',
     'sys.path.insert(0, r"' + path.resolve('runtime/antigravity') + '")',

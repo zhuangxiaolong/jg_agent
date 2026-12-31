@@ -24,7 +24,7 @@ const requiredFiles: Partial<Record<RuntimeKind, string[]>> = {
     'bin/claude.exe',
   ],
   antigravity_sdk: [
-    'python/python.exe', 'sidecar.py',
+    'jg-antigravity-sidecar.exe', 'localharness.exe',
   ],
 };
 
@@ -224,7 +224,7 @@ export type RuntimeManifestSummary = ReturnType<typeof verifyRuntimeManifest>;
 /** 安装目录中各 Runtime 的根目录与入口；后台预检 Worker 与主进程缓存共用同一口径。 */
 export function runtimeComponentPaths(resourcesRoot: string, kind: RuntimeKind): { root: string; executable: string; entrypoint: string } {
   const root = path.join(resourcesRoot, 'runtime', kind);
-  const entrypoint = kind === 'antigravity_sdk' ? 'python/python.exe' : kind === 'claude_agent_sdk' ? 'bin/claude.exe' : 'bin/codex.exe';
+  const entrypoint = kind === 'antigravity_sdk' ? 'jg-antigravity-sidecar.exe' : kind === 'claude_agent_sdk' ? 'bin/claude.exe' : 'bin/codex.exe';
   return { root, executable: path.join(root, ...entrypoint.split('/')), entrypoint };
 }
 

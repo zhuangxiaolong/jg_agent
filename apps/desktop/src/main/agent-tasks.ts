@@ -542,7 +542,7 @@ export class AgentTaskRunner {
     }
     if (this.options.runtimeFactory) return this.options.runtimeFactory(kind, runtimeOptions);
     if (kind === 'antigravity_sdk') return new AntigravityRuntimeAdapter({
-      ...runtimeOptions, executable: path.join(sdkRoot, 'python', 'python.exe'), sidecar: path.join(sdkRoot, 'sidecar.py'),
+      ...runtimeOptions, executable: path.join(sdkRoot, 'jg-antigravity-sidecar.exe'), sidecar: path.join(sdkRoot, 'jg-antigravity-sidecar.exe'),
       baseUrl: provider.baseUrl.replace(/\/v1(?:beta)?\/?$/i, '').replace(/\/$/, ''),
       delegationMode: 'off',
       isFullAccess: () => true,

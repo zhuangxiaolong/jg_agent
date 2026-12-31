@@ -15,7 +15,7 @@ export function GitPanel({ sessionId, project, workspacePath, baseBranch, runnin
   const [notice, setNotice] = useState('');
   const current = useRef(sessionId);
   current.current = sessionId;
-  const disabled = !!pending || running;
+  const disabled = !!pending;
   const isWorktree = Boolean((workspacePath && workspacePath.toLowerCase() !== project.path.toLowerCase()) || state?.branch?.startsWith('agent/'));
   const targetBranch = state?.branch && state.branch !== '(detached)' ? state.branch : '';
   const selectedTarget = remote && targetBranch ? `${remote}/${targetBranch}` : remote || '所选远程';

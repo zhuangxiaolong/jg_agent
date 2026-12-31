@@ -92,7 +92,7 @@ async function check(request: Extract<RuntimePrewarmRequest, { kind: unknown }>)
     const home = path.join(request.dataRoot, 'runtime', 'homes', request.kind, 'prewarm');
     if (request.kind === 'antigravity_sdk') {
       const { root, executable } = component(request);
-      adapter = new AntigravityRuntimeAdapter({ executable, sidecar: path.join(root, 'sidecar.py'), home, baseUrl: '', model: '' });
+      adapter = new AntigravityRuntimeAdapter({ executable, sidecar: executable, home, baseUrl: '', model: '' });
     } else if (request.kind === 'claude_agent_sdk') {
       adapter = createClaudeAgentSdkRuntimeAdapter({ model: 'health', executablePath: component(request).executable });
     } else {

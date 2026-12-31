@@ -197,7 +197,8 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     await mkdir(privateWorkspace, { recursive: true });
     if (this.closed) throw new Error('Antigravity Runtime 已关闭');
     this.options.onLifecycle?.('app_server_spawn_start');
-    const args = ['-B', this.options.sidecar];
+    const isNativeSidecar = !this.options.sidecar || this.options.sidecar === this.options.executable || this.options.sidecar.toLowerCase().endsWith('.exe');
+    const args = isNativeSidecar ? [] : ['-B', this.options.sidecar];
     const child = spawn(this.options.executable, args, { cwd: privateWorkspace, env: antigravityEnvironment(this.options.home), windowsHide: true, detached: process.platform !== 'win32', stdio: 'pipe' });
     this.options.onLifecycle?.('app_server_spawned');
     let resolveExited!: () => void;
@@ -311,13 +312,15 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     try {
       await mkdir(this.options.home, { recursive: true });
       const output = await new Promise<string>((resolve, reject) => {
-        const args = ['-B', this.options.sidecar, '--probe'];
+        const isNativeSidecar = !this.options.sidecar || this.options.sidecar === this.options.executable || this.options.sidecar.toLowerCase().endsWith('.exe');
+        const args = isNativeSidecar ? ['--probe'] : ['-B', this.options.sidecar, '--probe'];
         execFile(this.options.executable, args, { cwd: this.options.home, env: antigravityEnvironment(this.options.home), windowsHide: true, encoding: 'utf8', timeout: 15000, maxBuffer: 8192 }, (error, stdout) => {
           if (error) reject(error); else resolve(stdout.trim());
         });
       });
       if (output !== this.version) throw new Error('本地组件版本不匹配');
-      return { ...health, available: true, compatible: true, detail: '内置 Python SDK 可启动 · Gemini API 中转站' };
+      const isNativeSidecar = !this.options.sidecar || this.options.sidecar === this.options.executable || this.options.sidecar.toLowerCase().endsWith('.exe');
+      return { ...health, available: true, compatible: true, detail: isNativeSidecar ? '内置 Rust Sidecar 可启动 · Gemini API 中转站' : '内置 Python SDK 可启动 · Gemini API 中转站' };
     } catch {
       return { ...health, available: false, compatible: false, detail: '内置 Antigravity SDK 缺失、损坏或版本不匹配' };
     }

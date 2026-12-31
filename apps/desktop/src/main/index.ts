@@ -522,8 +522,8 @@ if (primaryInstance) app.whenReady().then(async () => {
   codexAppServerPrewarm = new CodexAppServerPrewarm();
   await codexAppServerPrewarm.updatePolicy({ enabled: performanceSettings.runtimeReuseEnabled, idleTtlMs: performanceSettings.runtimeReuseIdleTtlMs, maxIdleInstances: performanceSettings.runtimeReuseMaxIdleInstances });
   antigravityPrewarm = new AntigravityPrewarmPool({
-    executable: path.join(antigravitySdkRoot, 'python', 'python.exe'),
-    sidecar: path.join(antigravitySdkRoot, 'sidecar.py'),
+    executable: path.join(antigravitySdkRoot, 'jg-antigravity-sidecar.exe'),
+    sidecar: path.join(antigravitySdkRoot, 'jg-antigravity-sidecar.exe'),
     home: path.join(dataRoot, 'runtime', 'homes', 'antigravity_sdk'),
     isEnabled: () => store.getAntigravitySettings().antigravity_sdk,
     getBaseUrl: () => settings.profiles().find(profile => profile.models.some(model => /gemini|antigravity/i.test(model)))?.baseUrl ?? '',
