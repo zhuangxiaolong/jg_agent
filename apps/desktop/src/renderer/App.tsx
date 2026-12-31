@@ -30,6 +30,7 @@ import { TaskWorkbench } from './TaskWorkbench';
 import { Icon, Mark } from './ui';
 import { useSessionAgentTasks } from './use-session-agent-tasks';
 import { useTransientError } from './use-transient-error';
+import { isDefaultAppFilePath } from './utils/message-file-links';
 import { defaultUserProfile, message } from './utils/session-format';
 import './context-inspector.css';
 import './interactive-blocks.css';
@@ -306,7 +307,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   }, [sessionProject]);
   const openMessageFile = useCallback((filePath: string) => {
     const relative = mode === 'development' ? messageProjectPath(filePath) : undefined;
-    if (!relative) { setError(''); void api.openMessageFile(sessionId, filePath, 'open').catch(reason => setError(message(reason))); return; }
+    if (!relative || isDefaultAppFilePath(filePath)) { setError(''); void api.openMessageFile(sessionId, filePath, 'open').catch(reason => setError(message(reason))); return; }
     setFilePreviewPath(relative); setInspector('files');
   }, [api, messageProjectPath, mode, sessionId, setError]);
   const showMessageFileContextMenu = useCallback((filePath: string, x: number, y: number) => {
@@ -334,10 +335,6 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   }
   function openConversationAttachment(attachment: ConversationAttachment, targetSessionId = sessionId) {
     setError('');
-    if (isMarkdownAttachmentName(attachment.name)) {
-      void openConversationAttachmentPreview(targetSessionId, attachment);
-      return;
-    }
     void api.openConversationAttachment(targetSessionId, attachment.id).catch(reason => setError(message(reason)));
   }
   function openExternalConversationAttachment(attachment: ConversationAttachment, targetSessionId = sessionId) {
