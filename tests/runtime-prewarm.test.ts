@@ -114,12 +114,15 @@ test('启动先返回预热快照，用户忙时推迟，停用的默认 Runtime
     await delay(75);
     assert.deepEqual(await item.events(), [], '工作繁忙时不启动后台组件检查');
     item.setBusy(false);
-    await until(() => item.published.length === 3);
+    assert.equal(item.service.snapshot('antigravity_sdk', { autoQueue: false }).warmingUp, false);
+    await until(() => item.published.length === 2);
     const events = await item.events();
-    assert.deepEqual(events.filter(event => event.state === 'begin').map(event => event.kind), ['codex', 'claude_agent_sdk', 'antigravity_sdk']);
+    assert.deepEqual(events.filter(event => event.state === 'begin').map(event => event.kind), ['codex', 'claude_agent_sdk']);
     assert.ok(events.filter(event => event.state === 'begin').every(event => event.active === 1), '后台预热只能单并发');
     assert.equal(item.service.snapshot('codex').available, false);
     assert.equal(item.service.snapshot('claude_agent_sdk').compatible, true);
+    assert.equal(item.service.snapshot('antigravity_sdk').warmingUp, true);
+    await until(() => item.published.length === 3);
     assert.equal(item.service.snapshot('antigravity_sdk').compatible, true);
   } finally { await item.close(); }
 });

@@ -7,15 +7,15 @@ export interface AntigravityPrewarmPolicy { enabled: boolean; idleTtlMs: number;
 export interface AntigravityPrewarmSpan { stage: 'runtime.spawn' | 'runtime.initialize'; durationMs: number; }
 export interface AntigravityPrewarmResult { adapter: AntigravityRuntimeAdapter; spans: AntigravityPrewarmSpan[]; }
 
-/** 速度优先的 Antigravity 预热默认值：共享性能设置只能调高，不能把它压低。 */
-export const ANTIGRAVITY_PREWARM_DEFAULTS: Readonly<AntigravityPrewarmPolicy> = Object.freeze({ enabled: true, idleTtlMs: 15 * 60 * 1000, maxIdleInstances: 5 });
+/** Antigravity 预热默认值：默认关闭以彻底消除空闲 python.exe / localharness.exe 占用，会话实际发送时按需加载。 */
+export const ANTIGRAVITY_PREWARM_DEFAULTS: Readonly<AntigravityPrewarmPolicy> = Object.freeze({ enabled: false, idleTtlMs: 5 * 60 * 1000, maxIdleInstances: 1 });
 
-/** 共享的 Runtime 复用设置（Codex 默认 5 分钟 / 3 个）不覆盖 Antigravity 的速度优先默认值，只沿用开关并取较大值。 */
+/** 共享的 Codex Runtime 复用设置不会默认开启 Antigravity 预热，避免无 Antigravity 会话时常驻 Python 与 localharness。 */
 export function resolveAntigravityPrewarmPolicy(shared: { runtimeReuseEnabled: boolean; runtimeReuseIdleTtlMs: number; runtimeReuseMaxIdleInstances: number }): AntigravityPrewarmPolicy {
   return {
-    enabled: shared.runtimeReuseEnabled,
+    enabled: false,
     idleTtlMs: Math.min(60 * 60 * 1000, Math.max(ANTIGRAVITY_PREWARM_DEFAULTS.idleTtlMs, shared.runtimeReuseIdleTtlMs)),
-    maxIdleInstances: Math.min(10, Math.max(ANTIGRAVITY_PREWARM_DEFAULTS.maxIdleInstances, shared.runtimeReuseMaxIdleInstances)),
+    maxIdleInstances: Math.min(10, Math.max(ANTIGRAVITY_PREWARM_DEFAULTS.maxIdleInstances, Math.min(shared.runtimeReuseMaxIdleInstances, 1))),
   };
 }
 

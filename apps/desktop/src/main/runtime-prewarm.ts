@@ -45,10 +45,13 @@ export class RuntimePrewarmService {
     return { resourcesRoot: this.options.resourcesRoot, dataRoot: this.options.dataRoot, kind };
   }
 
-  snapshot(kind: RuntimeKind): RuntimeHealth {
+  snapshot(kind: RuntimeKind, options?: { autoQueue?: boolean }): RuntimeHealth {
     const key = JSON.stringify(this.configuration(kind));
     const saved = this.health.get(kind);
     if (saved?.key === key) return saved.value;
+    if (options?.autoQueue === false) {
+      return { kind, available: false, compatible: false, version: '', warmingUp: false, detail: '按需加载：使用该 Runtime 会话时再检查并启动' };
+    }
     if (this.started && !this.stopped && !this.queue.includes(kind) && !this.checks.has(key)) {
       this.queue.push(kind); this.arm(this.options.intervalMs ?? 300);
     }
@@ -58,7 +61,9 @@ export class RuntimePrewarmService {
   start(preferred: RuntimeKind): void {
     if (this.started || this.stopped) return;
     this.started = true;
-    this.queue.push(...(kinds.includes(preferred) ? [preferred, ...kinds.filter(kind => kind !== preferred)] : kinds));
+    // 默认不后台预检 antigravity_sdk，避免启动阶段拉起 python.exe 与 localharness.exe；仅在用户选为首选时预检。
+    const startupKinds = kinds.filter(kind => kind !== 'antigravity_sdk' || preferred === 'antigravity_sdk');
+    this.queue.push(...(startupKinds.includes(preferred) ? [preferred, ...startupKinds.filter(kind => kind !== preferred)] : startupKinds));
     this.arm(this.options.initialDelayMs ?? 1500);
   }
 

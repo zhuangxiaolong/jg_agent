@@ -315,7 +315,7 @@ export class SessionTurnService {
     const session = store.getSession(sessionId);
     if (!session) return;
     if (session.runtimeKind === 'antigravity_sdk') {
-      if (store.getAntigravitySettings().antigravity_sdk) await this.deps.getAntigravityPrewarm?.()?.warm();
+      // 默认不在切换/聚焦会话时预热 Antigravity，避免空闲占用 python.exe 与 localharness.exe；实际发送时按需加载。
       return;
     }
     const codexAppServerPrewarm = this.deps.getCodexAppServerPrewarm();

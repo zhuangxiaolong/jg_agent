@@ -231,11 +231,15 @@ function fakePool(options: { hold?: boolean } = {}) {
 }
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-test('AntigravityPrewarmPool 默认速度优先策略：多实例预热、取用后后台补热，停用策略时立即回收', async () => {
+test('AntigravityPrewarmPool 默认关闭不预热；显式开启后多实例预热、取用后后台补热，停用策略时立即回收', async () => {
   const { pool, adapters, stateOf } = fakePool();
-  assert.deepEqual(pool.getPolicy(), { enabled: true, idleTtlMs: 15 * 60 * 1000, maxIdleInstances: 5 });
+  assert.deepEqual(pool.getPolicy(), { enabled: false, idleTtlMs: 5 * 60 * 1000, maxIdleInstances: 1 });
   await pool.warm();
-  assert.equal(adapters.length, 5, '默认应预热 5 个待命实例');
+  assert.equal(adapters.length, 0, '默认关闭时不应启动任何待命实例');
+  assert.equal(pool.size, 0);
+  await pool.updatePolicy({ enabled: true, idleTtlMs: 15 * 60 * 1000, maxIdleInstances: 5 });
+  await pool.warm();
+  assert.equal(adapters.length, 5, '显式开启后应预热 5 个待命实例');
   assert.equal(pool.size, 5);
   const first = await pool.take();
   const second = await pool.take();
@@ -301,11 +305,10 @@ test('AntigravityPrewarmPool 按空闲保留策略回收全部待命实例', asy
   await pool.close();
 });
 
-test('共享 Runtime 复用设置不会压低 Antigravity 速度优先默认值', () => {
-  assert.deepEqual(ANTIGRAVITY_PREWARM_DEFAULTS, { enabled: true, idleTtlMs: 15 * 60 * 1000, maxIdleInstances: 5 });
-  // 共享设置默认值（Codex 口径 5 分钟 / 3 个）不再覆盖 Antigravity 默认值。
-  assert.deepEqual(resolveAntigravityPrewarmPolicy({ runtimeReuseEnabled: true, runtimeReuseIdleTtlMs: 5 * 60 * 1000, runtimeReuseMaxIdleInstances: 3 }), { enabled: true, idleTtlMs: 15 * 60 * 1000, maxIdleInstances: 5 });
-  assert.deepEqual(resolveAntigravityPrewarmPolicy({ runtimeReuseEnabled: true, runtimeReuseIdleTtlMs: 30 * 60 * 1000, runtimeReuseMaxIdleInstances: 8 }), { enabled: true, idleTtlMs: 30 * 60 * 1000, maxIdleInstances: 8 });
+test('共享 Runtime 复用设置不会默认开启 Antigravity 预热', () => {
+  assert.deepEqual(ANTIGRAVITY_PREWARM_DEFAULTS, { enabled: false, idleTtlMs: 5 * 60 * 1000, maxIdleInstances: 1 });
+  assert.deepEqual(resolveAntigravityPrewarmPolicy({ runtimeReuseEnabled: true, runtimeReuseIdleTtlMs: 5 * 60 * 1000, runtimeReuseMaxIdleInstances: 3 }), { enabled: false, idleTtlMs: 5 * 60 * 1000, maxIdleInstances: 1 });
+  assert.deepEqual(resolveAntigravityPrewarmPolicy({ runtimeReuseEnabled: true, runtimeReuseIdleTtlMs: 30 * 60 * 1000, runtimeReuseMaxIdleInstances: 8 }), { enabled: false, idleTtlMs: 30 * 60 * 1000, maxIdleInstances: 1 });
   assert.equal(resolveAntigravityPrewarmPolicy({ runtimeReuseEnabled: false, runtimeReuseIdleTtlMs: 60000, runtimeReuseMaxIdleInstances: 1 }).enabled, false);
 });
 
