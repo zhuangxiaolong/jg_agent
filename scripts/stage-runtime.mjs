@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { cp, mkdir, readFile, writeFile, readdir } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -35,6 +35,14 @@ if (process.platform === 'win32') {
 }
 
 
+// 清理已退役或旧版重复的 Runtime 残留目录，避免被 electron-builder 误打进安装包。
+for (const legacyDir of ['jinggong', 'codex-resources', 'codex-path']) {
+  const legacyPath = path.join(runtimeRoot, legacyDir);
+  if (existsSync(legacyPath)) {
+    await rm(legacyPath, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    console.log(`已清理残留运行时目录：${legacyDir}`);
+  }
+}
 // Copy into existing destinations without clearing user or previously staged resources.
 await mkdir(codexTarget, { recursive: true });
 await cp(codexSource, codexTarget, { recursive: true });
