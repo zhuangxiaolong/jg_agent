@@ -1,6 +1,6 @@
 {
   "name": "jinggong-agent",
-  "version": "0.9.9-20261231.211817",
+  "version": "0.9.9-20261231.212406",
   "private": true,
   "description": "精工Agent Windows 桌面客户端",
   "author": "精工研发",
@@ -58,7 +58,8 @@
     },
     "files": [
       "dist/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/@anthropic-ai/claude-agent-sdk-win32-x64/**/*"
     ],
     "extraResources": [
       {
