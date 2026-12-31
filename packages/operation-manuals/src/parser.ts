@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { readDocumentTextFile } from '../../knowledge/src';
+import { parseManualBlocksWithRust, resolveFastToolsBinary } from '../../rust-accel/src';
 import type { ManualLocator, ParsedManualBlock, ParsedManualDocument } from './index';
 
 const PARSER_VERSION = 'manual-parser-1';
@@ -111,18 +112,44 @@ export async function parseManualFile(filename: string): Promise<ParsedManualDoc
   if (!['.pdf', '.docx', '.xlsx', '.pptx', '.md', '.txt', '.html', '.htm'].includes(extension)) throw new Error('当前仅支持 PDF、DOCX、XLSX、PPTX、MD、TXT、HTML 文件。旧版 DOC、XLS、PPT 请另存为新格式。');
   const snapshot = await readDocumentTextFile(filename, { maxCharacters: MAX_MANUAL_CHARACTERS, maxFileBytes: MAX_MANUAL_BYTES });
   if (!snapshot.content.trim()) throw new Error(extension === '.pdf' ? 'PDF 未提取到可检索文字，可能是扫描件，请先进行本地 OCR。' : '文档未提取到可检索文字。');
-  const sections = sourceSections(snapshot.content, extension);
-  const blocks = buildBlocks(sections);
+  let blocks: ParsedManualBlock[];
+  let pageCount: number | undefined;
+  let sheetCount: number | undefined;
+  let slideCount: number | undefined;
+  if (snapshot.content.length >= 2048 && resolveFastToolsBinary()) {
+    try {
+      const parsed = await parseManualBlocksWithRust({ content: snapshot.content, extension });
+      blocks = parsed.blocks;
+      pageCount = parsed.pageCount;
+      sheetCount = parsed.sheetCount;
+      slideCount = parsed.slideCount;
+    } catch {
+      const sections = sourceSections(snapshot.content, extension);
+      blocks = buildBlocks(sections);
+    }
+  } else {
+    const sections = sourceSections(snapshot.content, extension);
+    blocks = buildBlocks(sections);
+  }
   if (!blocks.length) throw new Error('文档未包含可检索内容。');
-  const pages = blocks.filter(block => block.locator.kind === 'pdf').map(block => block.locator.kind === 'pdf' ? block.locator.page : 0);
-  const sheets = new Set(blocks.flatMap(block => block.locator.kind === 'xlsx' ? [block.locator.sheet] : []));
-  const slides = blocks.filter(block => block.locator.kind === 'pptx').map(block => block.locator.kind === 'pptx' ? block.locator.slide : 0);
+  if (pageCount === undefined) {
+    const pages = blocks.filter(block => block.locator.kind === 'pdf').map(block => block.locator.kind === 'pdf' ? block.locator.page : 0);
+    if (pages.length) pageCount = Math.max(...pages);
+  }
+  if (sheetCount === undefined) {
+    const sheets = new Set(blocks.flatMap(block => block.locator.kind === 'xlsx' ? [block.locator.sheet] : []));
+    if (sheets.size) sheetCount = sheets.size;
+  }
+  if (slideCount === undefined) {
+    const slides = blocks.filter(block => block.locator.kind === 'pptx').map(block => block.locator.kind === 'pptx' ? block.locator.slide : 0);
+    if (slides.length) slideCount = Math.max(...slides);
+  }
   return {
     parserVersion: PARSER_VERSION,
     blocks,
-    ...(pages.length ? { pageCount: Math.max(...pages) } : {}),
-    ...(sheets.size ? { sheetCount: sheets.size } : {}),
-    ...(slides.length ? { slideCount: Math.max(...slides) } : {}),
+    ...(pageCount !== undefined ? { pageCount } : {}),
+    ...(sheetCount !== undefined ? { sheetCount } : {}),
+    ...(slideCount !== undefined ? { slideCount } : {}),
     extractedChars: snapshot.content.length,
     warnings: snapshot.embeddedImageCount
       ? [`检测到 ${snapshot.embeddedImageCount} 张嵌入图片，当前未进行 OCR，图片中的文字不会建立索引。`]

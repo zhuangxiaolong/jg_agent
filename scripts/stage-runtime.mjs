@@ -76,11 +76,32 @@ await writeFile(path.join(claudeTarget, 'manifest.json'), JSON.stringify({
   files: claudeFiles,
 }, null, 2));
 
+const fastToolsSource = path.resolve('native/jg-fast-tools/target/release/jg-fast-tools.exe');
+const fastToolsTargetDir = path.resolve(runtimeRoot, 'jg-fast-tools');
+const fastToolsTarget = path.join(fastToolsTargetDir, 'jg-fast-tools.exe');
+let fastToolsMeta;
+if (existsSync(fastToolsSource)) {
+  await mkdir(fastToolsTargetDir, { recursive: true });
+  const fastToolsBuf = await readFile(fastToolsSource);
+  validateWindowsX64Executable(fastToolsBuf);
+  await writeFile(fastToolsTarget, fastToolsBuf);
+  fastToolsMeta = {
+    path: 'jg-fast-tools/jg-fast-tools.exe',
+    version: '0.1.0',
+    size: fastToolsBuf.length,
+    sha256: createHash('sha256').update(fastToolsBuf).digest('hex'),
+  };
+}
+
 const antigravity_sdk = await stageAntigravity(runtimeRoot);
-const runtimeManifest = { schemaVersion: 1, runtimes: {
-  antigravity_sdk,
-  codex: { path: 'codex', manifest: 'codex/manifest.json', runtimeVersion: pkg.version },
-  claude_agent_sdk: { path: 'claude_agent_sdk', manifest: 'claude_agent_sdk/manifest.json', runtimeVersion: claudeSdkPackage.claudeCodeVersion, sdkVersion: claudeSdkPackage.version },
-} };
+const runtimeManifest = {
+  schemaVersion: 1,
+  runtimes: {
+    antigravity_sdk,
+    codex: { path: 'codex', manifest: 'codex/manifest.json', runtimeVersion: pkg.version },
+    claude_agent_sdk: { path: 'claude_agent_sdk', manifest: 'claude_agent_sdk/manifest.json', runtimeVersion: claudeSdkPackage.claudeCodeVersion, sdkVersion: claudeSdkPackage.version },
+  },
+  ...(fastToolsMeta ? { helpers: { jgFastTools: fastToolsMeta } } : {}),
+};
 await writeFile(path.resolve('apps/desktop/resources/runtime/runtime-manifest.json'), JSON.stringify(runtimeManifest, null, 2));
 console.log(`已准备两类 Runtime 资源：Codex ${pkg.version}，Claude Agent SDK ${claudeSdkPackage.version} / Binary ${claudeSdkPackage.claudeCodeVersion}`);

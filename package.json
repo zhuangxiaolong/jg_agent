@@ -1,6 +1,6 @@
 {
   "name": "jinggong-agent",
-  "version": "0.9.9-20261231.105137",
+  "version": "0.9.9-20261231.111413",
   "private": true,
   "description": "精工Agent Windows 桌面客户端",
   "author": "精工研发",
@@ -21,6 +21,7 @@
     "test:desktop": "node scripts/desktop-smoke.mjs",
     "runtime:probe": "node scripts/probes/runtime-probe.mjs",
     "runtime:build:jinggong": "node scripts/build-jinggong-runtime.mjs",
+    "rust:build:tools": "node scripts/build-fast-tools.mjs",
     "pack": "node scripts/stamp-build-version.mjs && npm run build && node scripts/stage-runtime.mjs && electron-builder --win --x64 --dir",
     "dist": "node scripts/stamp-build-version.mjs && npm run build && node scripts/stage-runtime.mjs && electron-builder --win nsis --x64 && node scripts/release-manifest.mjs",
     "release:win": "node scripts/stamp-build-version.mjs && npm run build && node scripts/stage-runtime.mjs && node scripts/release-win.mjs && node scripts/release-manifest.mjs"

@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { resolveFastToolsBinary, scanRepositoryWithRust } from '../../rust-accel/src';
 
 const EXCLUDED_DIRECTORIES = new Set([
   '.git', '.codex', 'node_modules', 'vendor', 'bin', 'obj', 'dist', 'build',
@@ -108,6 +109,13 @@ export async function enumerateRepositoryFiles(
   const root = await checkedRoot(rootPath);
   const maxFiles = options.maxFiles ?? 3000;
   const maxFileBytes = options.maxFileBytes ?? 512 * 1024;
+  if (resolveFastToolsBinary()) {
+    try {
+      return await scanRepositoryWithRust({ rootPath: root, maxFiles, maxFileBytes });
+    } catch {
+      // Rust sidecar 不可用或异常时自动回退到 TypeScript 安全遍历。
+    }
+  }
   const rawList = (await listGitFiles(root)) ?? await (async () => { const acc: string[] = []; await walkFiles(root, root, acc, maxFiles * 2); return acc; })();
   const files: ScannedFileMeta[] = [];
   const skipped: Array<{ path: string; reason: string }> = [];
