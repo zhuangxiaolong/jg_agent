@@ -85,11 +85,25 @@ if (existsSync(fastToolsSource)) {
   const fastToolsBuf = await readFile(fastToolsSource);
   validateWindowsX64Executable(fastToolsBuf);
   await writeFile(fastToolsTarget, fastToolsBuf);
+  const napiSource = path.resolve('native/jg-fast-napi/target/release/jg_fast_napi.dll');
+  const napiTarget = path.join(fastToolsTargetDir, 'jg_fast_napi.node');
+  let napiMeta;
+  if (existsSync(napiSource)) {
+    const napiBuf = await readFile(napiSource);
+    await writeFile(napiTarget, napiBuf);
+    napiMeta = {
+      path: 'jg-fast-tools/jg_fast_napi.node',
+      version: '0.1.0',
+      size: napiBuf.length,
+      sha256: createHash('sha256').update(napiBuf).digest('hex'),
+    };
+  }
   fastToolsMeta = {
     path: 'jg-fast-tools/jg-fast-tools.exe',
-    version: '0.1.0',
+    version: '0.3.0',
     size: fastToolsBuf.length,
     sha256: createHash('sha256').update(fastToolsBuf).digest('hex'),
+    ...(napiMeta ? { napi: napiMeta } : {}),
   };
 }
 

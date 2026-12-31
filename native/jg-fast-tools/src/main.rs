@@ -1,12 +1,14 @@
 mod p1_scanner;
 mod p2_tokenizer;
 mod p3_docs;
+mod v2_ops;
+mod v3_ops;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
 
-const VERSION: &str = "0.1.0";
+const VERSION: &str = "0.3.0";
 
 #[derive(Debug, Deserialize)]
 struct RpcRequest {
@@ -100,6 +102,60 @@ fn dispatch(op: &str, payload: Value) -> Result<Value, String> {
             let res = p3_docs::search_dictionary(req);
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
+        "search-text" => {
+            let req: v2_ops::SearchTextRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid search-text payload: {}", e))?;
+            let res = v2_ops::search_text(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "index-repo" => {
+            let req: v2_ops::IndexRepoRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid index-repo payload: {}", e))?;
+            let res = v2_ops::index_repository(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "parse-manual-file" => {
+            let req: v2_ops::ParseManualFileRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid parse-manual-file payload: {}", e))?;
+            let res = v2_ops::parse_manual_file(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "search-dict-file" => {
+            let req: v2_ops::SearchDictFileRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid search-dict-file payload: {}", e))?;
+            let res = v2_ops::search_dict_file(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "diff-manifest" => {
+            let req: v2_ops::DiffManifestRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid diff-manifest payload: {}", e))?;
+            let res = v2_ops::diff_manifest(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "search-log-mmap" => {
+            let req: v3_ops::SearchLogMmapRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid search-log-mmap payload: {}", e))?;
+            let res = v3_ops::search_log_mmap(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "parse-office-stream" => {
+            let req: v3_ops::ParseOfficeRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid parse-office-stream payload: {}", e))?;
+            let res = v3_ops::parse_office_stream(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "index-build" => {
+            let req: v3_ops::IndexBuildRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid index-build payload: {}", e))?;
+            let res = v3_ops::build_inverted_index(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "index-query" => {
+            let req: v3_ops::IndexQueryRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid index-query payload: {}", e))?;
+            let res = v3_ops::query_inverted_index(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
         other => Err(format!("unknown operation: {}", other)),
     }
 }
@@ -155,7 +211,7 @@ fn main() {
     }
     if cmd == "--help" || cmd == "-h" {
         println!("jg-fast-tools {} — 精工Agent Rust Sidecar (P1/P2/P3)", VERSION);
-        println!("Commands: serve | ping | scan | parse-csharp | check-credentials | tokenize-fts | extract-symbols | context-terms | build-fts-query | parse-manual | search-dictionary");
+        println!("Commands: serve | ping | scan | parse-csharp | check-credentials | tokenize-fts | extract-symbols | context-terms | build-fts-query | parse-manual | search-dictionary | search-text | index-repo | parse-manual-file | search-dict-file | diff-manifest | search-log-mmap | parse-office-stream | index-build | index-query");
         return;
     }
     if cmd == "serve" {

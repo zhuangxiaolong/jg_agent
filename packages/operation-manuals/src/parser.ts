@@ -1,6 +1,7 @@
 import path from 'node:path';
+import { stat } from 'node:fs/promises';
 import { readDocumentTextFile } from '../../knowledge/src';
-import { parseManualBlocksWithRust, resolveFastToolsBinary } from '../../rust-accel/src';
+import { parseManualBlocksWithRust, parseManualFileWithRust, resolveFastToolsBinary } from '../../rust-accel/src';
 import type { ManualLocator, ParsedManualBlock, ParsedManualDocument } from './index';
 
 const PARSER_VERSION = 'manual-parser-1';
@@ -110,6 +111,27 @@ function buildBlocks(sections: SourceSection[]): ParsedManualBlock[] {
 export async function parseManualFile(filename: string): Promise<ParsedManualDocument> {
   const extension = path.extname(filename).toLowerCase();
   if (!['.pdf', '.docx', '.xlsx', '.pptx', '.md', '.txt', '.html', '.htm'].includes(extension)) throw new Error('当前仅支持 PDF、DOCX、XLSX、PPTX、MD、TXT、HTML 文件。旧版 DOC、XLS、PPT 请另存为新格式。');
+  if (['.md', '.txt', '.html', '.htm'].includes(extension) && resolveFastToolsBinary()) {
+    try {
+      const info = await stat(filename);
+      if (info.size >= 256 * 1024 && info.size <= MAX_MANUAL_BYTES) {
+        const direct = await parseManualFileWithRust({ filePath: filename, extension });
+        if (direct.extractedChars > 0 && direct.blocks.length > 0) {
+          return {
+            parserVersion: PARSER_VERSION,
+            blocks: direct.blocks,
+            ...(direct.pageCount !== undefined ? { pageCount: direct.pageCount } : {}),
+            ...(direct.sheetCount !== undefined ? { sheetCount: direct.sheetCount } : {}),
+            ...(direct.slideCount !== undefined ? { slideCount: direct.slideCount } : {}),
+            extractedChars: direct.extractedChars,
+            warnings: [],
+          };
+        }
+      }
+    } catch {
+      // 自动回退到 TypeScript 解析流程。
+    }
+  }
   const snapshot = await readDocumentTextFile(filename, { maxCharacters: MAX_MANUAL_CHARACTERS, maxFileBytes: MAX_MANUAL_BYTES });
   if (!snapshot.content.trim()) throw new Error(extension === '.pdf' ? 'PDF 未提取到可检索文字，可能是扫描件，请先进行本地 OCR。' : '文档未提取到可检索文字。');
   let blocks: ParsedManualBlock[];

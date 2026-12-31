@@ -294,3 +294,248 @@ export function searchDictionaryWithRust(input: {
 }): Promise<RustDictionarySearchResponse> {
   return callFastToolsAsync<RustDictionarySearchResponse>('search-dictionary', input, 20_000);
 }
+
+// ---------- v2 磁盘直读 / 多线程流水线 wrappers (1-4) ----------
+
+export interface RustTextMatchHit {
+  file: string;
+  line: number;
+  column: number;
+  snippet: string;
+}
+
+export interface RustSearchTextResponse {
+  root: string;
+  scannedFiles: number;
+  totalHits: number;
+  truncated: boolean;
+  hits: RustTextMatchHit[];
+}
+
+export function searchTextWithRust(input: {
+  rootPath: string;
+  pattern: string;
+  isRegex?: boolean;
+  caseSensitive?: boolean;
+  extensions?: string[];
+  maxResults?: number;
+  maxFiles?: number;
+  maxFileBytes?: number;
+  maxSnippetChars?: number;
+}): Promise<RustSearchTextResponse> {
+  return callFastToolsAsync<RustSearchTextResponse>('search-text', input, 30_000);
+}
+
+export interface RustIndexedFileResult {
+  relativePath: string;
+  size: number;
+  mtimeMs: number;
+  contentHash: string;
+  symbols: Array<{
+    id: string;
+    sourceId: string;
+    projectId: string;
+    filePath: string;
+    language: string;
+    kind: string;
+    name: string;
+    line: number;
+    signature?: string;
+    contentHash: string;
+    commitHash?: string;
+  }>;
+  relations: Array<{
+    id: string;
+    fromId: string;
+    toId: string;
+    relation: string;
+    trust: string;
+    evidence: string;
+    createdAt: string;
+  }>;
+}
+
+export interface RustIndexRepoResponse {
+  root: string;
+  totalFiles: number;
+  changedFiles: number;
+  unchangedFiles: number;
+  deletedPaths: string[];
+  files: RustIndexedFileResult[];
+}
+
+export function indexRepositoryWithRust(input: {
+  rootPath: string;
+  projectId: string;
+  sourceId: string;
+  commitHash?: string;
+  maxFiles?: number;
+  maxFileBytes?: number;
+  knownHashes?: Record<string, string>;
+  now?: string;
+}): Promise<RustIndexRepoResponse> {
+  return callFastToolsAsync<RustIndexRepoResponse>('index-repo', input, 60_000);
+}
+
+export interface RustParseManualFileResponse extends RustManualParseResponse {
+  extractedChars: number;
+}
+
+export function parseManualFileWithRust(input: {
+  filePath: string;
+  extension?: string;
+}): Promise<RustParseManualFileResponse> {
+  return callFastToolsAsync<RustParseManualFileResponse>('parse-manual-file', input, 30_000);
+}
+
+export interface RustSearchDictFileResponse {
+  filePath: string;
+  digest: string;
+  cacheHit: boolean;
+  totalMatches: number;
+  matches: Array<{ line: number; offset: number; excerpt: string }>;
+  nextOffset: number | null;
+}
+
+export function searchDictFileWithRust(input: {
+  filePath: string;
+  query: string;
+  offset?: number;
+  limit?: number;
+}): Promise<RustSearchDictFileResponse> {
+  return callFastToolsAsync<RustSearchDictFileResponse>('search-dict-file', input, 20_000);
+}
+
+export interface RustManifestDiffEntry {
+  path: string;
+  hash: string;
+  size: number;
+}
+
+export interface RustDiffManifestResponse {
+  root: string;
+  totalFiles: number;
+  unchangedCount: number;
+  added: RustManifestDiffEntry[];
+  modified: RustManifestDiffEntry[];
+  deleted: string[];
+}
+
+export function diffManifestWithRust(input: {
+  rootPath: string;
+  baseline?: Record<string, string>;
+  maxFiles?: number;
+  maxFileBytes?: number;
+}): Promise<RustDiffManifestResponse> {
+  return callFastToolsAsync<RustDiffManifestResponse>('diff-manifest', input, 60_000);
+}
+
+// ---------- v3 原生 N-API 插件（零拷贝、零 JSON 序列化）----------
+
+export interface JgFastNapiAddon {
+  version(): string;
+  tokenizeForFts(text: string, maxTokens?: number): string;
+  extractExactSymbols(text: string, maxSymbols?: number): string;
+  buildFtsQuery(query: string, maxTerms?: number): string;
+  contextTerms(text: string): string[];
+}
+
+let cachedNapiAddon: JgFastNapiAddon | null | undefined;
+
+export function tryLoadNapiAddon(): JgFastNapiAddon | undefined {
+  if (isRustAccelDisabled()) return undefined;
+  if (cachedNapiAddon !== undefined) return cachedNapiAddon ?? undefined;
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
+  const cwd = process.cwd();
+  const candidates = [
+    ...(process.env.JG_FAST_NAPI_PATH ? [process.env.JG_FAST_NAPI_PATH] : []),
+    ...(resourcesPath ? [path.join(resourcesPath, 'runtime', 'jg-fast-tools', 'jg_fast_napi.node')] : []),
+    path.join(cwd, 'apps', 'desktop', 'resources', 'runtime', 'jg-fast-tools', 'jg_fast_napi.node'),
+    path.join(cwd, 'native', 'jg-fast-napi', 'target', 'release', 'jg_fast_napi.dll'),
+  ];
+  for (const candidate of candidates) {
+    if (!candidate || !existsSync(candidate)) continue;
+    try {
+      const req = typeof require === 'function' ? require : undefined;
+      if (req) {
+        const mod = req(candidate) as JgFastNapiAddon;
+        if (mod && typeof mod.tokenizeForFts === 'function') {
+          cachedNapiAddon = mod;
+          return mod;
+        }
+      }
+    } catch {
+      // ignore and try next candidate
+    }
+  }
+  cachedNapiAddon = null;
+  return undefined;
+}
+
+// ---------- v3 流式 Office / mmap 日志 / 持久化倒排索引 wrappers ----------
+
+export interface RustSearchLogMmapResponse {
+  filePath: string;
+  fileSize: number;
+  totalLines: number;
+  totalHits: number;
+  truncated: boolean;
+  hits: Array<{ line: number; byteOffset: number; snippet: string }>;
+}
+
+export function searchLogMmapWithRust(input: {
+  filePath: string;
+  pattern: string;
+  isRegex?: boolean;
+  caseSensitive?: boolean;
+  maxResults?: number;
+  maxSnippetChars?: number;
+}): Promise<RustSearchLogMmapResponse> {
+  return callFastToolsAsync<RustSearchLogMmapResponse>('search-log-mmap', input, 60_000);
+}
+
+export interface RustParseOfficeResponse {
+  filePath: string;
+  kind: string;
+  sections: number;
+  extractedChars: number;
+  truncated: boolean;
+  text: string;
+}
+
+export function parseOfficeStreamWithRust(input: {
+  filePath: string;
+  maxChars?: number;
+}): Promise<RustParseOfficeResponse> {
+  return callFastToolsAsync<RustParseOfficeResponse>('parse-office-stream', input, 60_000);
+}
+
+export interface RustIndexBuildResponse {
+  indexPath: string;
+  docCount: number;
+  termCount: number;
+  indexBytes: number;
+}
+
+export function buildInvertedIndexWithRust(input: {
+  rootPath: string;
+  indexPath: string;
+  maxFiles?: number;
+  maxFileBytes?: number;
+}): Promise<RustIndexBuildResponse> {
+  return callFastToolsAsync<RustIndexBuildResponse>('index-build', input, 60_000);
+}
+
+export interface RustIndexQueryResponse {
+  query: string;
+  totalHits: number;
+  hits: Array<{ path: string; score: number }>;
+}
+
+export function queryInvertedIndexWithRust(input: {
+  indexPath: string;
+  query: string;
+  limit?: number;
+}): Promise<RustIndexQueryResponse> {
+  return callFastToolsAsync<RustIndexQueryResponse>('index-query', input, 20_000);
+}

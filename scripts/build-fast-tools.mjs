@@ -32,7 +32,28 @@ if (!existsSync(targetBinary)) {
   throw new Error(`未找到构建产物：${targetBinary}`);
 }
 
+const napiManifestPath = path.resolve('native/jg-fast-napi/Cargo.toml');
+const napiTargetDll = path.resolve('native/jg-fast-napi/target/release/jg_fast_napi.dll');
+const napiDest = path.join(runtimeDestDir, 'jg_fast_napi.node');
+
 await mkdir(runtimeDestDir, { recursive: true });
 await copyFile(targetBinary, runtimeDest);
 const info = await stat(runtimeDest);
 console.log(`已构建并部署 jg-fast-tools.exe (${(info.size / 1024).toFixed(1)} KiB) -> ${runtimeDest}`);
+
+if (existsSync(napiManifestPath)) {
+  const napiRes = spawnSync(cargoExe, ['build', '--release', '--offline', '--manifest-path', napiManifestPath], {
+    env,
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+  if (napiRes.status !== 0) {
+    throw new Error(`jg-fast-napi 构建失败（退出码 ${napiRes.status ?? 'unknown'}）`);
+  }
+  if (!existsSync(napiTargetDll)) {
+    throw new Error(`未找到 N-API 构建产物：${napiTargetDll}`);
+  }
+  await copyFile(napiTargetDll, napiDest);
+  const napiInfo = await stat(napiDest);
+  console.log(`已构建并部署 jg_fast_napi.node (${(napiInfo.size / 1024).toFixed(1)} KiB) -> ${napiDest}`);
+}

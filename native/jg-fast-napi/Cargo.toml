@@ -1,0 +1,19 @@
+[package]
+name = "jg-fast-napi"
+version = "0.1.0"
+edition = "2021"
+description = "精工Agent 零拷贝 N-API 原生模块（共享内存、零 JSON 序列化，ABI 稳定）"
+
+[lib]
+name = "jg_fast_napi"
+crate-type = ["cdylib"]
+
+[dependencies]
+regex = "1.12.3"
+unicode-normalization = "0.1.25"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
