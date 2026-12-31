@@ -813,7 +813,7 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
         assertActive();
         const result = await browser(input);
         assertActive();
-        const screenshot = result.imageUrl?.match(/^data:(image\/png);base64,([A-Za-z0-9+/=]+)$/);
+        const screenshot = result.imageUrl?.match(/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=]+)$/);
         return { content: [
           { type: 'text' as const, text: result.text },
           ...(screenshot ? [{ type: 'image' as const, mimeType: screenshot[1], data: screenshot[2] }] : []),

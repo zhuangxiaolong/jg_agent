@@ -534,7 +534,8 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
                     }, abort.signal);
                     if (!allowed || abort.signal.aborted) throw new Error('本次浏览器操作未获批准');
                   }
-                  return { text: (await this.options.browser(args)).text };
+                  const result = await this.options.browser(args);
+                  return result.imageUrl ? { text: result.text, imageUrl: result.imageUrl } : { text: result.text };
                 }
                 if (call.name === COMMAND_TOOL.name && process.platform === 'win32') {
                   const command = commandSchema.parse(args);

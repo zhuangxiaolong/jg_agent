@@ -36,6 +36,27 @@ test('内置浏览器 HTTP 状态检查接受 Bearer 请求头并限制重写连
   assert.throws(() => browserActionSchema.parse({ action: 'http_status', url: 'http://localhost', headers: ['Authorization'] }));
 });
 
+test('内置浏览器 Schema 支持 batch、wait、快照模式、等待策略与 JPEG 截图参数', () => {
+  const batch = browserActionSchema.parse({
+    action: 'batch',
+    snapshotMode: 'compact',
+    batch: [
+      { action: 'open', url: 'http://localhost:3000', waitUntil: 'domcontentloaded', timeoutMs: 5000 },
+      { action: 'fill', selector: '#name', value: 'demo' },
+      { action: 'click', selector: '#submit' },
+      { action: 'wait', selector: '.done', text: '保存成功', timeoutMs: 3000 },
+    ],
+  });
+  assert.equal(batch.batch?.length, 4);
+  assert.equal(batch.snapshotMode, 'compact');
+  const shot = browserActionSchema.parse({ action: 'screenshot', imageFormat: 'jpeg', imageQuality: 70 });
+  assert.equal(shot.imageFormat, 'jpeg');
+  assert.equal(shot.imageQuality, 70);
+  assert.equal(browserActionSchema.parse({ action: 'drag', x: 0, y: 0, toX: 100, toY: 100, steps: 2 }).steps, 2);
+  assert.throws(() => browserActionSchema.parse({ action: 'batch', batch: [] }));
+  assert.throws(() => browserActionSchema.parse({ action: 'screenshot', imageFormat: 'bmp' }));
+});
+
 test('未注册的 Antigravity 不会调用 Codex，实验能力单独声明', async () => {
   let codexRequested = false;
   const manager = createRuntimeManager({ codex: () => { codexRequested = true; throw new Error('不应调用'); } });

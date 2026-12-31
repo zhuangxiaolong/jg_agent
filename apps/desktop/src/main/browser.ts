@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { BrowserPanelState, BrowserViewport } from '../../../../packages/domain/src';
-import { browserActionSchema as actionSchema } from '../../../../packages/agent-runtime/src/browser-tool';
+import { browserActionSchema as actionSchema, type BrowserActionInput, type BrowserBatchStep } from '../../../../packages/agent-runtime/src/browser-tool';
 import { browserViewportBounds, browserViewportSchema } from './browser-viewport';
 
 function pageUrl(value: string): string { const url = new URL(value); if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('浏览器地址须为 HTTP 或 HTTPS'); return url.toString(); }
@@ -31,17 +31,84 @@ async function pressKey(contents: WebContents, requested: string) {
   await connection.sendCommand('Input.dispatchKeyEvent', { ...options, type: 'keyUp' });
 }
 
-async function pointerGesture(contents: WebContents, action: ReturnType<typeof actionSchema.parse>) {
+function elapsedMs(started: number): number {
+  return Math.round((performance.now() - started) * 10) / 10;
+}
+
+function waitForNavigationReady(contents: WebContents, timeoutMs = 8000): Promise<void> {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      contents.removeListener('dom-ready', finish);
+      contents.removeListener('did-stop-loading', finish);
+      contents.removeListener('did-fail-load', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    contents.once('dom-ready', finish);
+    contents.once('did-stop-loading', finish);
+    contents.once('did-fail-load', finish);
+  });
+}
+
+async function loadPageUrl(contents: WebContents, url: string, waitUntil: 'domcontentloaded' | 'load' = 'load', timeoutMs = 15000): Promise<void> {
+  if (waitUntil !== 'domcontentloaded') {
+    await contents.loadURL(url);
+    return;
+  }
+  const ready = waitForNavigationReady(contents, timeoutMs);
+  const loading = contents.loadURL(url);
+  // 防止 dom-ready 提前返回后 loadURL 被拒绝成为未处理的 Promise 异常。
+  loading.catch(() => {});
+  await ready;
+}
+
+async function waitForCondition(frame: WebFrameMain, step: { selector?: string; text?: string; url?: string; timeoutMs?: number }): Promise<void> {
+  const timeoutMs = step.timeoutMs ?? 5000;
+  if (!step.selector && !step.text && !step.url) {
+    await new Promise(resolve => setTimeout(resolve, Math.min(timeoutMs, 1000)));
+    return;
+  }
+  const matched = await frame.executeJavaScript(`(async () => {
+    const target = ${JSON.stringify({ selector: step.selector ?? '', text: step.text ?? '', url: step.url ?? '', timeoutMs })};
+    const deadline = Date.now() + target.timeoutMs;
+    const isReady = () => {
+      if (target.url && !location.href.includes(target.url)) return false;
+      if (target.selector) {
+        const el = document.querySelector(target.selector);
+        if (!el || !(el instanceof HTMLElement)) return false;
+        if (el.offsetParent === null && el.getClientRects().length === 0) return false;
+      }
+      if (target.text && !(document.body?.innerText || '').includes(target.text)) return false;
+      return true;
+    };
+    while (Date.now() <= deadline) {
+      if (isReady()) return true;
+      await new Promise(r => setTimeout(r, 100));
+    }
+    return false;
+  })()`, true) as boolean;
+  if (!matched) {
+    const desc = [step.selector && `selector=${step.selector}`, step.text && `text=${step.text}`, step.url && `url=${step.url}`].filter(Boolean).join(', ');
+    throw new Error(`等待页面条件超时（${timeoutMs}ms）：${desc}`);
+  }
+}
+
+async function pointerGesture(contents: WebContents, action: BrowserActionInput | BrowserBatchStep) {
   const { x, y, toX, toY } = action;
   const drag = action.action === 'drag';
+  const steps = Math.max(1, Math.min(32, action.steps ?? 3));
   if (x === undefined || y === undefined || (drag && (toX === undefined || toY === undefined))) throw new Error('请提供浏览器视口坐标');
   const end = drag ? { x: toX!, y: toY! } : { x, y };
   const connection = browserDebugger(contents);
   await connection.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
   await connection.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
   try {
-    if (drag) for (let step = 1; step <= 8; step++) {
-      await connection.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + (end.x - x) * step / 8, y: y + (end.y - y) * step / 8, button: 'left', buttons: 1 });
+    if (drag) for (let step = 1; step <= steps; step++) {
+      await connection.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + (end.x - x) * step / steps, y: y + (end.y - y) * step / steps, button: 'left', buttons: 1 });
     }
   } finally {
     await connection.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', ...end, button: 'left', buttons: 0, clickCount: 1 });
@@ -135,13 +202,14 @@ export class BrowserManager {
   }
   async open(sessionId: string, url?: string): Promise<void> { await this.action(sessionId, { action: 'open', ...(url ? { url } : {}) }); }
   async action(sessionId: string, input: unknown, showPanelOnOpen = true): Promise<{ text: string; imageUrl?: string }> {
+    const startedAt = performance.now();
     const action = actionSchema.parse(input);
     if (action.action === 'http_status') {
       if (!action.url) throw new Error('请提供待验证的 HTTP(S) 地址');
       const url = pageUrl(action.url);
       const headers = action.headers ?? {};
       if (Object.keys(headers).some(name => /^(host|connection|content-length|cookie|origin|referer)$/i.test(name))) throw new Error('HTTP 请求头包含不允许的字段');
-      const response = await fetch(url, { method: 'GET', headers, redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(10000) });
+      const response = await fetch(url, { method: 'GET', headers, redirect: 'manual', credentials: 'omit', signal: AbortSignal.timeout(action.timeoutMs ?? 10000) });
       const reader = response.body?.getReader();
       const chunks: Uint8Array[] = [];
       let byteLength = 0;
@@ -155,62 +223,159 @@ export class BrowserManager {
       }
       if (reader && byteLength >= 24000) await reader.cancel();
       const body = Buffer.concat(chunks).toString('utf8');
-      return { text: JSON.stringify({ method: 'GET', url, status: response.status, body }) };
+      return { text: JSON.stringify({ method: 'GET', url, status: response.status, body, timings: { totalMs: elapsedMs(startedAt) } }) };
     }
     const state = this.state(sessionId);
     if (action.tabId) { if (!state.tabs.some(tab => tab.id === action.tabId)) throw new Error('浏览器标签不存在'); state.active = action.tabId; this.layout(); this.publish(state); }
-    const tab = state.tabs.find(tab => tab.id === state.active)!;
-    const contents = tab.contents;
-    if (action.action === 'open') {
-      if (action.showPanel ?? showPanelOnOpen) { state.visible = true; this.layout(); this.publish(state); }
-      if (action.url) await contents.loadURL(pageUrl(action.url));
-    }
-    else if (action.action === 'back' && contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack();
-    else if (action.action === 'forward' && contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward();
-    else if (action.action === 'reload') contents.reload();
-    else if (action.action === 'screenshot') {
+    let tab = state.tabs.find(tab => tab.id === state.active)!;
+    let contents = tab.contents;
+    const snapshotMode = action.snapshotMode ?? (action.returnSnapshot === false ? 'none' : 'full');
+
+    if (action.action === 'screenshot') {
       const screenshot = await contents.capturePage(undefined, { stayHidden: true });
       if (screenshot.isEmpty()) throw new Error('浏览器截图为空，请等待页面完成渲染后重试');
-      return { text: JSON.stringify(this.status(state)), imageUrl: screenshot.toDataURL() };
+      const format = action.imageFormat ?? 'jpeg';
+      const quality = action.imageQuality ?? 75;
+      const imageUrl = format === 'png'
+        ? screenshot.toDataURL()
+        : `data:image/jpeg;base64,${screenshot.toJPEG(quality).toString('base64')}`;
+      return { text: JSON.stringify({ ...this.status(state), imageFormat: format, timings: { totalMs: elapsedMs(startedAt) } }), imageUrl };
     }
-    else if (action.action === 'click_at' || action.action === 'drag') await pointerGesture(contents, action);
-    else if (action.action !== 'snapshot' && action.action !== 'tab') {
-      const frames = contents.mainFrame.framesInSubtree;
-      const frame = action.frame ? frames.find(item => `${item.processId}:${item.routingId}` === action.frame) : contents.mainFrame;
-      if (!frame) throw new Error('页面框架已变化，请重新读取页面');
-      if (action.action === 'evaluate') { if (!action.script?.trim()) throw new Error('请提供页面脚本'); const value = await frame.executeJavaScript(action.script, true); return { text: JSON.stringify({ result: value, ...this.status(state) }).slice(0, 50000) }; }
-      const result = await frame.executeJavaScript(`(async () => {
-        const args = ${JSON.stringify(action)};
-        const element = args.ref ? document.querySelector('[data-jinggong-ref="' + CSS.escape(args.ref) + '"]') : args.selector ? document.querySelector(args.selector) : document.activeElement;
-        if (!element || !(element instanceof HTMLElement)) throw Error('未找到页面元素，请重新读取页面');
-        element.scrollIntoView({ block: 'center' }); element.focus();
-        if (args.action === 'click') element.click();
-        if (args.action === 'fill') {
-          if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) { const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, args.value || ''); }
-          else if (element.isContentEditable) element.textContent = args.value || '';
-          else throw Error('该元素不支持填写');
-          element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true }));
+
+    const actionStartedAt = performance.now();
+    if (action.action === 'batch') {
+      if (!action.batch?.length) throw new Error('请提供 batch 操作步骤');
+      let completedSteps = 0;
+      let lastEvaluate: unknown;
+      for (const step of action.batch) {
+        if (step.tabId) {
+          if (!state.tabs.some(item => item.id === step.tabId)) throw new Error('浏览器标签不存在');
+          state.active = step.tabId;
+          this.layout();
+          this.publish(state);
+          tab = state.tabs.find(item => item.id === state.active)!;
+          contents = tab.contents;
         }
-        if (args.action === 'select') { if (!(element instanceof HTMLSelectElement)) throw Error('该元素不是下拉框'); element.value = args.value || ''; element.dispatchEvent(new Event('change', { bubbles: true })); }
-        return { done: true };
-      })()`, true) as { done?: boolean };
-      if (!result?.done) throw new Error('浏览器操作未完成');
-      if (action.action === 'press') await pressKey(contents, action.key || 'Enter');
+        try {
+          const stepResult = await this.executeStep(state, contents, step, showPanelOnOpen);
+          if (stepResult !== undefined) lastEvaluate = stepResult;
+          completedSteps++;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error(`batch 第 ${completedSteps + 1} 步（${step.action}）失败：${message}`);
+        }
+      }
+      const actionMs = elapsedMs(actionStartedAt);
+      if (snapshotMode === 'none') {
+        return { text: JSON.stringify({ ...this.status(state), completedSteps, ...(lastEvaluate !== undefined ? { result: lastEvaluate } : {}), timings: { actionMs, snapshotMs: 0, totalMs: elapsedMs(startedAt) } }).slice(0, 60000) };
+      }
+      const snapshotStartedAt = performance.now();
+      const frames = await this.snapshotFrames(contents, snapshotMode);
+      const snapshotMs = elapsedMs(snapshotStartedAt);
+      return { text: JSON.stringify({ ...this.status(state), completedSteps, ...(lastEvaluate !== undefined ? { result: lastEvaluate } : {}), frames, timings: { actionMs, snapshotMs, totalMs: elapsedMs(startedAt) } }).slice(0, 60000) };
     }
-    const snapshots = [];
-    for (const frame of contents.mainFrame.framesInSubtree.slice(0, 16)) {
-      try { snapshots.push(await this.snapshot(frame)); } catch { /* 页面跳转时已销毁的框架在下一次快照重新获取。 */ }
+
+    const evalResult = await this.executeStep(state, contents, action, showPanelOnOpen);
+    const actionMs = elapsedMs(actionStartedAt);
+    if (action.action === 'evaluate') {
+      return { text: JSON.stringify({ result: evalResult, ...this.status(state), timings: { actionMs, snapshotMs: 0, totalMs: elapsedMs(startedAt) } }).slice(0, 50000) };
     }
-    return { text: JSON.stringify({ ...this.status(state), frames: snapshots }).slice(0, 60000) };
+    if (snapshotMode === 'none' && action.action !== 'snapshot') {
+      return { text: JSON.stringify({ ...this.status(state), timings: { actionMs, snapshotMs: 0, totalMs: elapsedMs(startedAt) } }) };
+    }
+    const snapshotStartedAt = performance.now();
+    const snapshots = await this.snapshotFrames(contents, snapshotMode === 'none' ? 'full' : snapshotMode);
+    const snapshotMs = elapsedMs(snapshotStartedAt);
+    return { text: JSON.stringify({ ...this.status(state), frames: snapshots, timings: { actionMs, snapshotMs, totalMs: elapsedMs(startedAt) } }).slice(0, 60000) };
   }
-  private async snapshot(frame: WebFrameMain) {
+  private async executeStep(state: BrowserState, contents: WebContents, action: BrowserActionInput | BrowserBatchStep, showPanelOnOpen: boolean): Promise<unknown> {
+    if (action.action === 'open') {
+      if (action.showPanel ?? showPanelOnOpen) { state.visible = true; this.layout(); this.publish(state); }
+      if (action.url) await loadPageUrl(contents, pageUrl(action.url), action.waitUntil ?? 'load', action.timeoutMs ?? 15000);
+      return undefined;
+    }
+    if (action.action === 'back') {
+      if (contents.navigationHistory.canGoBack()) {
+        const ready = waitForNavigationReady(contents, action.timeoutMs ?? 8000);
+        contents.navigationHistory.goBack();
+        await ready;
+      }
+      return undefined;
+    }
+    if (action.action === 'forward') {
+      if (contents.navigationHistory.canGoForward()) {
+        const ready = waitForNavigationReady(contents, action.timeoutMs ?? 8000);
+        contents.navigationHistory.goForward();
+        await ready;
+      }
+      return undefined;
+    }
+    if (action.action === 'reload') {
+      const ready = waitForNavigationReady(contents, action.timeoutMs ?? 8000);
+      contents.reload();
+      await ready;
+      return undefined;
+    }
+    if (action.action === 'click_at' || action.action === 'drag') {
+      await pointerGesture(contents, action);
+      return undefined;
+    }
+    if (action.action === 'snapshot' || action.action === 'tab') return undefined;
+    const frames = contents.mainFrame.framesInSubtree;
+    const frame = action.frame ? frames.find(item => `${item.processId}:${item.routingId}` === action.frame) : contents.mainFrame;
+    if (!frame) throw new Error('页面框架已变化，请重新读取页面');
+    if (action.action === 'wait') {
+      await waitForCondition(frame, action);
+      return undefined;
+    }
+    if (action.action === 'evaluate') {
+      if (!action.script?.trim()) throw new Error('请提供页面脚本');
+      return frame.executeJavaScript(action.script, true);
+    }
+    const result = await frame.executeJavaScript(`(async () => {
+      const args = ${JSON.stringify(action)};
+      const element = args.ref ? document.querySelector('[data-jinggong-ref="' + CSS.escape(args.ref) + '"]') : args.selector ? document.querySelector(args.selector) : document.activeElement;
+      if (!element || !(element instanceof HTMLElement)) throw Error('未找到页面元素，请重新读取页面');
+      const rect = element.getBoundingClientRect();
+      if (rect.top < 0 || rect.bottom > window.innerHeight || rect.left < 0 || rect.right > window.innerWidth) {
+        element.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      }
+      element.focus({ preventScroll: true });
+      if (args.action === 'click') element.click();
+      if (args.action === 'fill') {
+        if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) { const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, args.value || ''); }
+        else if (element.isContentEditable) element.textContent = args.value || '';
+        else throw Error('该元素不支持填写');
+        element.dispatchEvent(new Event('input', { bubbles: true })); element.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      if (args.action === 'select') { if (!(element instanceof HTMLSelectElement)) throw Error('该元素不是下拉框'); element.value = args.value || ''; element.dispatchEvent(new Event('change', { bubbles: true })); }
+      return { done: true };
+    })()`, true) as { done?: boolean };
+    if (!result?.done) throw new Error('浏览器操作未完成');
+    if (action.action === 'press') await pressKey(contents, action.key || 'Enter');
+    return undefined;
+  }
+  private async snapshotFrames(contents: WebContents, mode: 'compact' | 'full') {
+    const frames = contents.mainFrame.framesInSubtree.slice(0, 16);
+    const settled = await Promise.allSettled(frames.map(frame => this.snapshot(frame, mode)));
+    return settled.filter((item): item is PromiseFulfilledResult<{ frame: string; [key: string]: unknown }> => item.status === 'fulfilled').map(item => item.value);
+  }
+  private async snapshot(frame: WebFrameMain, mode: 'compact' | 'full') {
+    const maxElements = mode === 'compact' ? 120 : 300;
+    const maxText = mode === 'compact' ? 3000 : 16000;
+    const maxOptions = mode === 'compact' ? 30 : 100;
     const result = await frame.executeJavaScript(`(() => {
       let index = 0;
-      const elements = [...document.querySelectorAll('a,button,input,textarea,select,[role="button"],[contenteditable="true"]')].filter(e => e.getClientRects().length).slice(0, 300).map(e => {
-        const ref = 'e' + (++index); e.setAttribute('data-jinggong-ref', ref);
-        return { ref, tag: e.tagName.toLowerCase(), type: e.type || '', text: (e.getAttribute('aria-label') || e.innerText || e.getAttribute('placeholder') || '').slice(0, 200), value: e.type === 'password' ? '[密码输入框]' : (e.value || '').slice(0, 200), options: e instanceof HTMLSelectElement ? [...e.options].slice(0,100).map(o => ({ value: o.value, text: o.text })) : undefined };
-      });
-      return { title: document.title, url: location.href, text: (document.body?.innerText || '').slice(0, 16000), elements };
+      const elements = [];
+      const nodes = document.querySelectorAll('a,button,input,textarea,select,[role="button"],[contenteditable="true"]');
+      for (const e of nodes) {
+        if (elements.length >= ${maxElements}) break;
+        if (e.offsetParent === null && e.getClientRects().length === 0) continue;
+        const ref = 'e' + (++index);
+        if (e.getAttribute('data-jinggong-ref') !== ref) e.setAttribute('data-jinggong-ref', ref);
+        elements.push({ ref, tag: e.tagName.toLowerCase(), type: e.type || '', text: (e.getAttribute('aria-label') || e.innerText || e.getAttribute('placeholder') || '').slice(0, 200), value: e.type === 'password' ? '[密码输入框]' : (e.value || '').slice(0, 200), options: e instanceof HTMLSelectElement ? [...e.options].slice(0, ${maxOptions}).map(o => ({ value: o.value, text: o.text })) : undefined });
+      }
+      return { title: document.title, url: location.href, text: (document.body?.innerText || '').slice(0, ${maxText}), elements };
     })()`) as Record<string, unknown>;
     return { frame: `${frame.processId}:${frame.routingId}`, ...result };
   }
