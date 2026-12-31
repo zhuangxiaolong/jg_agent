@@ -1,15 +1,12 @@
 .dock-layout {
   --sidebar-width: 220px;
   --inspector-width: clamp(330px, 32vw, 470px);
-  --activity-height: clamp(128px, 22vh, 208px);
 }
 .dock-layout [hidden] { display: none !important; }
 .dock-layout .sidebar,
-.dock-layout .inspector,
-.dock-layout .activity-panel { position: relative; }
+.dock-layout .inspector { position: relative; }
 .dock-layout .sidebar { width: var(--sidebar-width); }
 .dock-layout .inspector { width: var(--inspector-width); }
-.dock-layout .activity-panel { flex-basis: var(--activity-height); }
 
 /* 面板尺寸调节手柄由 App 在面板边缘插入；使用 pointer 事件时可兼容鼠标、触摸板和触控屏。 */
 .panel-resize-handle {
@@ -41,13 +38,6 @@
   width: 8px;
   cursor: col-resize;
 }
-.activity-resize-handle {
-  top: -6px;
-  right: 0;
-  left: 0;
-  height: 12px;
-  cursor: row-resize;
-}
 .panel-resize-handle::after {
   content: '';
   position: absolute;
@@ -57,7 +47,6 @@
 }
 .sidebar-resize-handle::after { top: 50%; left: 5px; width: 3px; height: 48px; transform: translateY(-50%); background: var(--muted); }
 .inspector-resize-handle::after { top: 50%; left: 2px; width: 3px; height: 48px; transform: translateY(-50%); background: var(--muted); }
-.activity-resize-handle::after,
 .composer-resize-handle::after { top: 5px; left: 50%; width: 52px; height: 3px; transform: translateX(-50%); background: var(--muted); }
 .dock-layout .composer-container { position: relative; padding: 12px 10px 8px; }
 .composer-resize-handle { top: 0; left: 18px; right: 18px; height: 12px; cursor: row-resize; }
@@ -83,23 +72,6 @@ body[data-resizing="row"], body[data-resizing="row"] * { cursor: row-resize !imp
 .dock-layout .inspector-tabs>button.active:after { background: var(--accent); }
 .inspector-panel { display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
 .inspector-panel>.jira-page { min-height: 0; }
-.activity-panel { display: flex; flex-direction: column; flex: 0 0 var(--activity-height); min-height: 0; border-top: 1px solid var(--line); background: var(--surface-0); }
-.activity-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; height: 30px; padding: 0 12px; border-bottom: 1px solid var(--line); }
-.activity-panel-header>div { display: flex; gap: 20px; align-items: center; height: 100%; }
-.activity-panel-header button { display: inline-flex; align-items: center; gap: 7px; height: 100%; position: relative; font-size: 10px; color: var(--muted); padding: 0 1px; }
-.activity-panel-header button.active { color: var(--text); }
-.activity-panel-header button.active:after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--accent); }
-.activity-panel-header .icon { width: 13px; height: 13px; }
-.activity-panel-header>span { color: var(--muted); font-size: 9px; white-space: nowrap; }
-.activity-events { overflow: auto; flex: 1; min-height: 0; padding: 4px 12px 6px; }
-.activity-event { display: flex; gap: 12px; align-items: flex-start; padding: 5px 0; border-bottom: 1px solid var(--line); font-size: 10px; line-height: 1.7; color: var(--text-secondary); }
-.activity-event time { color: var(--muted); font-size: 9px; font-variant-numeric: tabular-nums; flex-shrink: 0; margin-top: 1px; }
-.activity-event>span { flex-shrink: 0; min-width: 23px; color: var(--muted); }
-.activity-event pre { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; margin: 0; font-size: 10px; line-height: 1.7; }
-.activity-error pre, .activity-error>span { color: var(--danger); }
-.activity-empty { display: flex; align-items: flex-start; gap: 9px; padding: 15px 0; color: var(--muted); font-size: 10px; line-height: 1.8; }
-.activity-empty .icon { height: 15px; width: 15px; margin-top: 1px; }
-
 /* 压缩界面留白，把固定工具栏占用的空间还给会话内容。 */
 .dock-layout .brand { height: 62px; }
 .dock-layout .top-nav { gap: 2px; padding-bottom: 8px; }

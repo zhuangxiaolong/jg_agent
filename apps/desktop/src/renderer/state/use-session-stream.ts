@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AgentEvent, Bootstrap, CompletionSound, DesktopApi, RuntimeHealth, RuntimeKind, Session, SessionStatus, WorkMode } from '../../../../../packages/domain/src';
-import { compactAgentEvent, hidesRuntimeToolEvents, sessionDisplayName } from '../branding';
+import { hidesRuntimeToolEvents, sessionDisplayName } from '../branding';
 import { playCompletionSound } from '../completion-sound';
 import { latestRunningIndicator, runningIndicatorDetails } from '../running-indicator';
 import { isSessionRunActive, reconcileModeRunningSessions } from '../session-run-state';
@@ -18,7 +18,6 @@ export function useSessionStream(options: {
   sessionId: string;
   conversationVisible?: boolean;
   sessionRuntimeKind: RuntimeKind;
-  activityTab: 'output' | 'tools';
   modeSnapshots: React.MutableRefObject<Partial<Record<WorkMode, Bootstrap>>>;
   alternateModePrefetched: React.MutableRefObject<boolean>;
   runtimeHealthUpdates: React.MutableRefObject<{ version: number; values: Map<RuntimeKind, { version: number; health: RuntimeHealth }> }>;
@@ -37,7 +36,7 @@ export function useSessionStream(options: {
   onSessionReset: () => void;
 }) {
   const {
-    api, mode, data, setData, session, sessionId, conversationVisible = true, sessionRuntimeKind, activityTab,
+    api, mode, data, setData, session, sessionId, conversationVisible = true, sessionRuntimeKind,
     modeSnapshots, alternateModePrefetched, runtimeHealthUpdates, visibleSessionIds,
     loadModeSnapshot, applyModeSnapshot, mergeRuntimeSnapshot, runtimeChecked,
     markUnreadSession, clearUnreadSession, setUpdateAvailableVersion, setUpdateDownloadedVersion, setError, setNotice,
@@ -384,27 +383,12 @@ export function useSessionStream(options: {
   const workingDetails = useMemo(() => runningIndicatorDetails(sessionEvents, 5, sessionRuntimeKind), [sessionEvents, sessionRuntimeKind]);
   const latestWorkingInfo = useMemo(() => latestRunningIndicator(sessionEvents, sessionRuntimeKind), [sessionEvents, sessionRuntimeKind]);
 
-  const activityEvents = useMemo(() => {
-    const compacted: AgentEvent[] = [];
-    for (const event of sessionEvents) {
-      const compactText = compactAgentEvent(event, sessionRuntimeKind);
-      if (compactText === null) continue;
-      if (event.type === 'status' && ['running', 'completed'].includes(event.text)) continue;
-      if (activityTab === 'tools' ? event.type !== 'tool' : !['tool', 'status', 'error'].includes(event.type)) continue;
-      const display = { ...event, text: compactText };
-      const previous = compacted[compacted.length - 1];
-      if (display.type === 'tool' && previous?.type === 'tool' && previous.text === display.text) continue;
-      compacted.push(display);
-    }
-    return compacted;
-  }, [sessionEvents, activityTab, sessionRuntimeKind]);
-
   return {
     events, setEvents, statuses, setStatuses, sendingSessions, setSendingSessions,
     pendingSendCounts, runningSessions, runningSessionIds, markSessionRunning, clearSessionRunning, reconcileRunningSessions,
     sendingSessionIdsRef, runtimeKindsRef,
     selectedSessionRef, sessionNames, workingExpanded, setWorkingExpanded,
     status, running, sessionEvents, latestTurnExpert, runtimeApprovals, rows,
-    workingDetails, latestWorkingInfo, activityEvents,
+    workingDetails, latestWorkingInfo,
   };
 }

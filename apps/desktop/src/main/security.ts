@@ -137,3 +137,12 @@ export function redact(text: string, secret?: string): string {
   if (secret) value = value.split(secret).join('[已脱敏]');
   return value.replace(/Bearer\s+\S+/gi, 'Bearer [已脱敏]').replace(/\bsk-[\w-]{8,}/g, '[已脱敏]');
 }
+export function parseExternalHttpUrl(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}

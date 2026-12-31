@@ -352,13 +352,11 @@ html[data-style="jinggong"] .dock-layout .composer-toolbar .send-button {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), 0 0 16px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
-html[data-style="jinggong"] .dock-layout .inspector-tabs,
-html[data-style="jinggong"] .dock-layout .activity-panel-header {
+html[data-style="jinggong"] .dock-layout .inspector-tabs {
   background-image: linear-gradient(90deg, color-mix(in srgb, var(--accent) 5%, transparent), transparent 72%);
 }
 
-html[data-style="jinggong"] .dock-layout .inspector-tabs > button.active::after,
-html[data-style="jinggong"] .dock-layout .activity-panel-header button.active::after {
+html[data-style="jinggong"] .dock-layout .inspector-tabs > button.active::after {
   box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 58%, transparent);
 }
 

@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type UIEvent } from 'react';
-import type { Bootstrap, BrowserPanelState, ConversationAttachment, LayoutPreferences, SessionStatus, WorkMode } from '../../../../packages/domain/src';
+import type { Bootstrap, BrowserPanelState, ConversationAttachment, LayoutPreferences, WorkMode } from '../../../../packages/domain/src';
 import { requiresRequirementAdmission } from '../../../../packages/domain/src/jira-requirements';
 import { isRetiredRuntime } from '../../../../packages/domain/src/runtime-compatibility';
 import { agentTasksToReveal } from './agent-task-state';
 import { resolveExecutionMonitorRunKey, shouldAutoRevealExecutionMonitor } from './execution-monitor-model';
-import { engineText, sessionDisplayName, toolPlatformText } from './branding';
+import { sessionDisplayName } from './branding';
 import { BrowserPanel } from './BrowserPanel';
 import { ComposerBar } from './components/ComposerBar';
 import { ConversationPane } from './components/ConversationPane';
@@ -30,7 +30,7 @@ import { TaskWorkbench } from './TaskWorkbench';
 import { Icon, Mark } from './ui';
 import { useSessionAgentTasks } from './use-session-agent-tasks';
 import { useTransientError } from './use-transient-error';
-import { defaultUserProfile, message, statusLabels, time } from './utils/session-format';
+import { defaultUserProfile, message } from './utils/session-format';
 import './context-inspector.css';
 import './interactive-blocks.css';
 import './rich-media.css';
@@ -60,7 +60,6 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
   const [showReturnLatest, setShowReturnLatest] = useState(false);
   const [inspector, setInspector] = useState<InspectorTab>(mode === 'delivery' ? 'performance' : 'jira');
-  const [activityTab, setActivityTab] = useState<'output' | 'tools'>('output');
   const [deliveryProjectDialogOpen, setDeliveryProjectDialogOpen] = useState(false);
   const [deliveryProjectName, setDeliveryProjectName] = useState('');
   const [filePreviewPath, setFilePreviewPath] = useState('');
@@ -78,7 +77,6 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const followLatest = useRef(true);
   const revealedAgentTasks = useRef(new Set<string>());
   const lastAutoRevealedRunKey = useRef<string | undefined>(undefined);
-  const activityEndRef = useRef<HTMLDivElement>(null);
   const setDataRef = useRef<React.Dispatch<React.SetStateAction<Bootstrap | null>> | null>(null);
   const refreshDiffRef = useRef<(id?: string, background?: boolean) => Promise<void>>(async () => {});
   const gitResetRef = useRef<() => void>(() => {});
@@ -128,7 +126,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   }, [boot.readSession, conversationVisible, sessionId, unread]);
 
   const stream = useSessionStream({
-    api, mode, data, setData: boot.setData, session, sessionId, conversationVisible, sessionRuntimeKind, activityTab,
+    api, mode, data, setData: boot.setData, session, sessionId, conversationVisible, sessionRuntimeKind,
     modeSnapshots: boot.modeSnapshots, alternateModePrefetched: boot.alternateModePrefetched,
     runtimeHealthUpdates: boot.runtimeHealthUpdates, visibleSessionIds: boot.visibleSessionIds,
     loadModeSnapshot: boot.loadModeSnapshot, applyModeSnapshot: boot.applyModeSnapshot,
@@ -137,7 +135,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     setUpdateDownloadedVersion: boot.setUpdateDownloadedVersion, setError, setNotice,
     refreshDiffRef, onSessionReset,
   });
-  const { status, running, rows, activityEvents } = stream;
+  const { status, running, rows } = stream;
 
   const gitDiff = useGitDiff({
     api, sessions: data?.sessions, session, sessionId, selectedSessionRef: stream.selectedSessionRef,
@@ -230,7 +228,6 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     const timer = window.setTimeout(() => setCopiedMessage(undefined), 1800);
     return () => window.clearTimeout(timer);
   }, [copiedMessage]);
-  useEffect(() => { if (layout.bottomVisible) activityEndRef.current?.scrollIntoView({ block: 'end' }); }, [activityEvents.length, layout.bottomVisible]);
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
       if (!event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.key.toLowerCase() !== 'n') return;
@@ -386,7 +383,6 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
   const layoutStyle = {
     '--sidebar-width': `${layout.leftWidth ?? 220}px`,
     '--inspector-width': `${layout.rightWidth ?? 420}px`,
-    '--activity-height': `${layout.bottomHeight ?? 180}px`,
     '--composer-height': `${layout.composerHeight ?? 110}px`,
     '--standalone-height': `${layout.standaloneSessionsHeight ?? 30}%`,
   } as CSSProperties;
@@ -396,13 +392,13 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     return <DiagnosticsPage api={api.diagnostics} mode={mode} modeUnread={modeUnread} onModeChange={next => { if (next !== mode) { setDiagnosticsOpen(false); void boot.switchWorkMode(next); } }} transitioning={boot.modeTransitioning} onClose={() => { setUsageOpen(false); setDiagnosticsOpen(false); }} />;
   }
 
-  return <div className={`app-shell dock-layout ${layout.leftVisible ? '' : 'left-panel-hidden'} ${layout.rightVisible ? '' : 'right-panel-hidden'} ${layout.bottomVisible ? '' : 'bottom-panel-hidden'} ${boot.modeTransitioning ? 'mode-transitioning' : ''}`} style={layoutStyle}>
+  return <div className={`app-shell dock-layout ${layout.leftVisible ? '' : 'left-panel-hidden'} ${layout.rightVisible ? '' : 'right-panel-hidden'} ${boot.modeTransitioning ? 'mode-transitioning' : ''}`} style={layoutStyle}>
     <SidebarNav api={api} mode={mode} data={data} layout={layout} showSettings={showSettings} projectId={projectId} sessionId={sessionId} session={session} showSchedules={showSchedules} diagnosticsOpen={showDiagnostics} usageOpen={showUsage} busy={busy} running={running} statuses={stream.statuses} unread={unread} modeUnread={modeUnread} runningSessions={stream.runningSessionIds} sendingSessions={stream.sendingSessions} newSessionButtonRef={newSessionButtonRef} newSessionMenuRef={newSessionMenuRef} newSessionMenu={newSessionMenu} setNewSessionMenu={setNewSessionMenu} onSwitchWorkMode={next => void boot.switchWorkMode(next)} onOpenCreateSession={actions.openCreateSession} onOpenIndependentSession={actions.openIndependentSession} onOpenWorkbench={() => { setSessionSettingsOpen(false); setSchedulesOpen(false); setUsageOpen(false); setSessionId(''); }} onOpenSchedules={() => { setSessionSettingsOpen(false); setUsageOpen(false); if (!(session && isScheduledDeliverySession(session))) setSchedulesTab('tasks'); setSessionId(''); setSchedulesOpen(true); }} onOpenDiagnostics={() => setDiagnosticsOpen(true)} onOpenUsage={() => { setSessionSettingsOpen(false); setSchedulesOpen(false); setSessionId(''); setUsageOpen(true); }} onAddProject={() => void addProject()} onOpenDeliveryProjectDialog={() => { setDeliveryProjectName(''); setDeliveryProjectDialogOpen(true); }} onToggleProject={id => void boot.toggleProject(id)} onToggleDeliveryProject={id => void boot.toggleDeliveryProject(id)} onSelectProject={setProjectId} onSelectSession={(item, targetProjectId) => { setUsageOpen(false); boot.readSession(item.id); setProjectId(targetProjectId); setSessionId(item.id); }} onRefresh={refresh} onProjectDeleted={(deletedId, next) => { if (projectId === deletedId) { const replacement = next.projects[0]; setProjectId(replacement?.id || ''); setSessionId(next.sessions.find(c => c.projectId === replacement?.id)?.id || ''); } }} onDeliveryProjectDeleted={(deletedId, next) => { if (projectId === deletedId) { setProjectId(next.deliveryProjects?.[0]?.id || ''); setSessionId(''); } }} onSessionDeleted={(deletedId, scopeProjectId, next, isDelivery) => { if (sessionId === deletedId) { const candidates = next.sessions.filter(c => !isScheduledDeliverySession(c)); setSessionId(scopeProjectId ? candidates.find(c => (isDelivery ? c.deliveryProjectId : c.projectId) === scopeProjectId)?.id || '' : candidates[0]?.id || ''); } }} onOpenSettings={() => openSettings()} onCreateWorkspaceSession={workspace => { void api.createSession({ workMode: 'development', workspaceId: workspace.id }).then(async created => { await refresh(); setProjectId(''); setSessionId(created.id); }).catch(reason => setError(message(reason))); }} onError={setError} onNotice={setNotice} onBeginResize={beginResize} onAdjustResize={adjustResize} onChangeLayout={changeLayout} />
 
     <div className="workspace" inert={showSettings} aria-hidden={showSettings || undefined}>
       <header className="workspace-header">
         <div className="breadcrumbs"><strong>{session ? mode === 'delivery' ? isScheduledDeliverySession(session) ? (deliveryProject ? `${deliveryProject.name} · 定时任务运行记录` : '定时任务运行记录') : deliveryProject?.name || '未归属交付项目' : project?.name || '独立会话' : showUsage ? '用量看板' : showSchedules ? '定时任务' : mode === 'delivery' ? '交付任务工作台' : '研发任务工作台'}</strong>{session && <><Icon name="chevron" /><span className="breadcrumb-session">{sessionTitle}</span></>}</div>
-        <div className="header-actions"><button className={`icon-button ${browserOpen ? 'panel-visible' : ''}`} title="打开会话浏览器" aria-label="打开会话浏览器" aria-controls="browser-panel" aria-expanded={browserOpen} disabled={!session} onClick={() => { if (session) void api.openBrowser(session.id).catch(reason => setError(message(reason))); }}><Icon name="box" /></button><div className="panel-toggles" role="group" aria-label="面板显示"><button className={`icon-button ${layout.leftVisible ? 'panel-visible' : ''}`} aria-label={layout.leftVisible ? '隐藏项目侧栏' : '显示项目侧栏'} title={layout.leftVisible ? '隐藏项目侧栏' : '显示项目侧栏'} aria-controls="project-sidebar" aria-expanded={layout.leftVisible} disabled={!data} onClick={() => changeLayout({ leftVisible: !layoutRef.current.leftVisible })}><Icon name="panel-left" /></button>{(mode === 'development' || mode === 'delivery') && <button className={`icon-button ${layout.rightVisible || browserOpen ? 'panel-visible' : ''}`} aria-label={browserOpen ? '隐藏浏览器面板' : layout.rightVisible ? '隐藏右侧面板' : '显示右侧面板'} title={browserOpen ? '隐藏浏览器面板' : layout.rightVisible ? '隐藏右侧面板' : '显示右侧面板'} aria-controls={browserOpen ? 'browser-panel' : 'right-panel'} aria-expanded={layout.rightVisible || browserOpen} disabled={!data} onClick={() => { if (browserOpen) void closeBrowser(); else changeLayout({ rightVisible: !layoutRef.current.rightVisible }); }}><Icon name="panel-right" /></button>}<button className={`icon-button ${layout.bottomVisible ? 'panel-visible' : ''}`} aria-label={layout.bottomVisible ? '隐藏底部面板' : '显示底部面板'} title={layout.bottomVisible ? '隐藏底部面板' : '显示底部面板'} aria-controls="bottom-panel" aria-expanded={layout.bottomVisible} disabled={!data} onClick={() => changeLayout({ bottomVisible: !layoutRef.current.bottomVisible })}><Icon name="panel-bottom" /></button></div>
+        <div className="header-actions"><button className={`icon-button ${browserOpen ? 'panel-visible' : ''}`} title="打开会话浏览器" aria-label="打开会话浏览器" aria-controls="browser-panel" aria-expanded={browserOpen} disabled={!session} onClick={() => { if (session) void api.openBrowser(session.id).catch(reason => setError(message(reason))); }}><Icon name="box" /></button><div className="panel-toggles" role="group" aria-label="面板显示"><button className={`icon-button ${layout.leftVisible ? 'panel-visible' : ''}`} aria-label={layout.leftVisible ? '隐藏项目侧栏' : '显示项目侧栏'} title={layout.leftVisible ? '隐藏项目侧栏' : '显示项目侧栏'} aria-controls="project-sidebar" aria-expanded={layout.leftVisible} disabled={!data} onClick={() => changeLayout({ leftVisible: !layoutRef.current.leftVisible })}><Icon name="panel-left" /></button>{(mode === 'development' || mode === 'delivery') && <button className={`icon-button ${layout.rightVisible || browserOpen ? 'panel-visible' : ''}`} aria-label={browserOpen ? '隐藏浏览器面板' : layout.rightVisible ? '隐藏右侧面板' : '显示右侧面板'} title={browserOpen ? '隐藏浏览器面板' : layout.rightVisible ? '隐藏右侧面板' : '显示右侧面板'} aria-controls={browserOpen ? 'browser-panel' : 'right-panel'} aria-expanded={layout.rightVisible || browserOpen} disabled={!data} onClick={() => { if (browserOpen) void closeBrowser(); else changeLayout({ rightVisible: !layoutRef.current.rightVisible }); }}><Icon name="panel-right" /></button>}</div>
           <Mark small />
         </div>
       </header>
@@ -450,11 +446,6 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
         {browserOpen && browserState && <BrowserPanel key={sessionId} api={api} state={browserState} suspended={showSettings || sessionSettingsOpen || !!gitDiff.fileContextMenu || !!messageFileContextMenu || !!contextMessage} onClose={() => { void closeBrowser(); }} onError={reason => setError(message(reason))} />}
         <RightInspectorDock api={api} mode={mode} data={data} layout={layout} browserOpen={browserOpen} showSettings={showSettings} currentInspector={currentInspector} setInspector={setInspector} hasAgentTasks={hasAgentTasks} project={project} sessionProject={sessionProject} session={session} sessionId={sessionId} sessionRuntimeKind={sessionRuntimeKind} configuredProvider={actions.configuredProvider} configuredBackend={configuredBackend} jiraAssociationId={jiraAssociationId} setJiraLocalProjectId={setJiraLocalProjectId} onCreateJiraSession={actions.sessionFromJira} busy={busy} running={running} status={status} sessionEvents={stream.sessionEvents} latestWorkingInfo={stream.latestWorkingInfo} runningSessionIds={stream.runningSessionIds} projectBindingChanged={actions.projectBindingChanged} agentTasks={agentTasks} diffs={gitDiff.diffs} activeDiff={gitDiff.activeDiff} diffBusy={gitDiff.diffBusy} diffError={gitDiff.diffError} diffExpanded={gitDiff.diffExpanded} setDiffExpanded={gitDiff.setDiffExpanded} setSelectedFile={gitDiff.setSelectedFile} gitDiffHeight={gitDiff.gitDiffHeight} setGitDiffHeight={gitDiff.setGitDiffHeight} fileContextMenu={gitDiff.fileContextMenu} setFileContextMenu={gitDiff.setFileContextMenu} fileAction={gitDiff.fileAction} filePreviewPath={filePreviewPath} onRefresh={refresh} onRefreshDiff={gitDiff.refreshDiff} onRunFileAction={gitDiff.runFileAction} onExecuteGovernanceStep={actions.executeGovernanceStep} onResumeGovernedTask={actions.resumeGovernedTask} onOpenSettings={openSettings} onBeginResize={beginResize} onAdjustResize={adjustResize} onChangeLayout={changeLayout} setError={setError} setNotice={setNotice} />
       </div>
-      <section id="bottom-panel" className="activity-panel" aria-label="运行输出和工具活动" hidden={!layout.bottomVisible}>
-        <button type="button" className="panel-resize-handle activity-resize-handle" role="separator" aria-label="调整会话输出栏高度" aria-orientation="horizontal" aria-valuemin={100} aria-valuemax={480} aria-valuenow={layout.bottomHeight ?? 180} title="拖动调整会话输出栏高度" onPointerDown={event => beginResize('bottom', event)} onKeyDown={event => adjustResize('bottom', event)} onDoubleClick={() => changeLayout({ bottomHeight: 180 })} />
-        <div className="activity-panel-header"><div role="group" aria-label="运行活动分类"><button id="activity-output-tab" className={activityTab === 'output' ? 'active' : ''} aria-pressed={activityTab === 'output'} aria-controls="activity-events" onClick={() => setActivityTab('output')}><Icon name="terminal" />运行输出</button><button id="activity-tools-tab" className={activityTab === 'tools' ? 'active' : ''} aria-pressed={activityTab === 'tools'} aria-controls="activity-events" onClick={() => setActivityTab('tools')}>工具活动</button></div><span>{session ? `${activityEvents.length} 条事件` : '尚未选择会话'}</span></div>
-        <div id="activity-events" className="activity-events" role="region" aria-labelledby={activityTab === 'output' ? 'activity-output-tab' : 'activity-tools-tab'} tabIndex={0}>{layout.bottomVisible ? (activityEvents.length ? activityEvents.map(event => <div key={event.id} className={`activity-event activity-${event.type}`}><time dateTime={event.createdAt}>{time(event.createdAt)}</time><span>{event.type === 'tool' ? '工具' : event.type === 'error' ? '错误' : '状态'}</span><pre>{event.type === 'tool' ? toolPlatformText(event.text) : event.type === 'status' && event.text in statusLabels ? statusLabels[event.text as SessionStatus] : engineText(event.text)}</pre></div>) : <div className="activity-empty"><Icon name="terminal" /><span>{session ? activityTab === 'tools' ? '当前会话尚无工具活动，执行后的真实工具事件会显示在这里。' : '当前会话尚无运行输出，状态、错误与工具事件会显示在这里。' : '选择会话后查看真实运行输出与工具活动。'}</span></div>) : null}<div ref={activityEndRef} /></div>
-      </section>
     </div>
     {showSettings && data?.settings && <SettingsPanel mode={mode} settings={data.settings} sessions={data.sessions} projects={data.projects} currentProjectId={projectId} onImportCompleted={importedShare} onRuntimeChecked={boot.runtimeChecked} initialTab={settingsTab} onClose={() => setShowSettings(false)} onChanged={boot.settingsChanged} />}
     {deliveryProjectDialogOpen && <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) setDeliveryProjectDialogOpen(false); }}><form className="settings-modal delivery-project-modal" onSubmit={event => void addDeliveryProject(event)}><div className="modal-heading"><span className="modal-icon"><Icon name="folder" /></span><div><h2>新建交付项目</h2><p>填写项目名称以开始归档交付会话</p></div><button type="button" className="icon-button" aria-label="关闭" disabled={!!busy} onClick={() => setDeliveryProjectDialogOpen(false)}><Icon name="close" /></button></div><label htmlFor="delivery-project-name">项目名称</label><input id="delivery-project-name" name="name" autoFocus maxLength={120} placeholder="例如：佛山工厂 MES 上线" value={deliveryProjectName} onChange={event => setDeliveryProjectName(event.target.value)} disabled={!!busy} />{error && <div className="form-error" role="alert"><Icon name="alert" />{error}</div>}<div className="modal-actions"><button type="button" className="secondary-button" disabled={!!busy} onClick={() => setDeliveryProjectDialogOpen(false)}>取消</button><button type="submit" className="primary-button" disabled={!deliveryProjectName.trim() || !!busy}>{busy === 'project' ? '正在创建…' : '创建项目'}</button></div></form></div>}

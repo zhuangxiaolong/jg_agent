@@ -49,7 +49,7 @@ import { PluginManagerService } from './plugin-manager';
 import type { RuntimeEventBatcher } from './runtime-event-batcher';
 import { RuntimePrewarmService } from './runtime-prewarm';
 import { readLocalImageAsDataUrl, WebCardImageService, type ImageResizer } from './rich-media';
-import { idSchema, jiraIssueKeySchema, jiraProjectScopeSchema, redact } from './security';
+import { idSchema, jiraIssueKeySchema, jiraProjectScopeSchema, parseExternalHttpUrl, redact } from './security';
 import { SessionFollowups } from './session-followups';
 import { SessionGitService } from './session-git';
 import { rememberCompletedSession } from './session-memory';
@@ -555,8 +555,16 @@ if (primaryInstance) app.whenReady().then(async () => {
   });
   if (packagedWindows) window.setAppDetails({ appId: windowsAppId, appIconPath: windowIcon, relaunchCommand: `"${process.execPath}"`, relaunchDisplayName: '精工Agent' });
   if (!startupHidden) window.show();
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.webContents.setWindowOpenHandler(({ url }) => {
+    const safeUrl = parseExternalHttpUrl(url);
+    if (safeUrl) void shell.openExternal(safeUrl).catch(() => {});
+    return { action: 'deny' };
+  });
+  window.webContents.on('will-navigate', (event, url) => {
+    event.preventDefault();
+    const safeUrl = parseExternalHttpUrl(url);
+    if (safeUrl) void shell.openExternal(safeUrl).catch(() => {});
+  });
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   browsers = new BrowserManager(window, dataRoot);
   computer = new ComputerManager();
