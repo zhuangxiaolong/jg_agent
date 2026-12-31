@@ -54,6 +54,20 @@ test('排队补充任务从开始执行事件计时，不包含排队等待', ()
   assert.deepEqual([...durations], [['m2', 19_000]]);
 });
 
+test('应用重启中断提示后，下一轮重新从新的用户消息计时', () => {
+  const durations = assistantMessageDurations([
+    event('u1', 'user', '继续工作', '2026-12-31T01:08:44.000Z'),
+    event('s1', 'status', 'running', '2026-12-31T01:08:45.000Z'),
+    event('m1', 'message', '上一轮部分输出', '2026-12-31T01:08:55.000Z'),
+    event('r1', 'status', '上次运行因应用退出或中断而停止，尚未完成。', '2026-12-31T01:40:00.000Z'),
+    event('u2', 'user', '继续工作', '2026-12-31T01:40:55.000Z'),
+    event('s2', 'status', 'running', '2026-12-31T01:40:56.000Z'),
+    event('e2', 'error', 'Upstream service temporarily unavailable', '2026-12-31T01:45:04.000Z'),
+    event('f2', 'status', 'failed', '2026-12-31T01:45:04.000Z'),
+  ]);
+  assert.deepEqual([...durations], [['e2', 249_000]]);
+});
+
 test('仍在运行的会话不提前显示回复用时', () => {
   const durations = assistantMessageDurations([
     event('u1', 'user', '任务', '2026-11-17T05:40:00.000Z'),

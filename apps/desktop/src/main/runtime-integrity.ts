@@ -41,6 +41,20 @@ function listPackageFiles(root: string, directory = root, relative = ''): string
   return files;
 }
 
+function assertManifestFileSetMatches(kind: RuntimeKind, absoluteRoot: string, actualFiles: string[], listedFiles: string[]): void {
+  if (actualFiles.length === listedFiles.length && actualFiles.every((file, index) => file === listedFiles[index])) return;
+  const actualSet = new Set(actualFiles);
+  const listedSet = new Set(listedFiles);
+  const extra = actualFiles.filter(file => !listedSet.has(file));
+  const missing = listedFiles.filter(file => !actualSet.has(file));
+  const formatSample = (items: string[]): string => items.length <= 5 ? items.join('、') : `${items.slice(0, 5).join('、')} 等 ${items.length} 个`;
+  const details: string[] = [];
+  if (extra.length) details.push(`多出：${formatSample(extra)}`);
+  if (missing.length) details.push(`缺少：${formatSample(missing)}`);
+  const suffix = details.length ? `（${kind}，清单 ${listedFiles.length} 项 / 实际 ${actualFiles.length} 项；${details.join('；')}；目录：${absoluteRoot}）` : '';
+  throw new Error(`运行时清单与安装目录资源不一致${suffix}`);
+}
+
 /** 验证安装目录中的清单本身、所有文件哈希和完整资源集合。 */
 export function verifyRuntimeManifest(root: string, kind: RuntimeKind, entrypoint: string): { runtimeVersion: string; upstreamCommit?: string; buildNumber?: string; capabilitiesVersion?: number; sandbox?: 'verified' | 'unverified' } {
   const absoluteRoot = path.resolve(root);
@@ -64,7 +78,7 @@ export function verifyRuntimeManifest(root: string, kind: RuntimeKind, entrypoin
   if (!expected.has(entrypoint)) throw new Error('运行时入口未列入完整性清单');
   const actualFiles = listPackageFiles(absoluteRoot).sort();
   const listedFiles = [...expected.keys()].sort();
-  if (actualFiles.length !== listedFiles.length || actualFiles.some((file, index) => file !== listedFiles[index])) throw new Error('运行时清单与安装目录资源不一致');
+  assertManifestFileSetMatches(kind, absoluteRoot, actualFiles, listedFiles);
   for (const [relative, expectedHash] of expected) {
     const target = path.resolve(absoluteRoot, ...relative.split('/'));
     if (!target.toLowerCase().startsWith(`${absoluteRoot}${path.sep}`.toLowerCase())) throw new Error(`运行时清单路径非法：${relative}`);
@@ -176,7 +190,7 @@ export async function verifyRuntimeManifestAsync(root: string, kind: RuntimeKind
   const directories = new Map<string, Stats>();
   const actualFiles = (await listPackageFilesAsync(absoluteRoot, directories)).sort();
   const listedFiles = [...expected.keys()].sort();
-  if (actualFiles.length !== listedFiles.length || actualFiles.some((file, index) => file !== listedFiles[index])) throw new Error('运行时清单与安装目录资源不一致');
+  assertManifestFileSetMatches(kind, absoluteRoot, actualFiles, listedFiles);
   const buffer = Buffer.alloc(1024 * 1024);
   for (const [relative, expectedHash] of expected) {
     const target = path.resolve(absoluteRoot, ...relative.split('/'));

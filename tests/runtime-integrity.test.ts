@@ -63,7 +63,7 @@ test('拒绝空清单、路径穿越、未列出的文件和缺少运行时辅�
     assert.throws(() => verifyRuntimeManifest(root, 'jinggong', 'bin/jinggong-runtime.exe'), /无效路径/);
     await writeFile(manifestPath, JSON.stringify(original));
     await writeFile(path.join(root, 'unlisted.txt'), 'not in manifest');
-    assert.throws(() => verifyRuntimeManifest(root, 'jinggong', 'bin/jinggong-runtime.exe'), /资源不一致/);
+    assert.throws(() => verifyRuntimeManifest(root, 'jinggong', 'bin/jinggong-runtime.exe'), /运行时清单与安装目录资源不一致（jinggong，清单 10 项 \/ 实际 11 项；多出：unlisted\.txt；目录：/);
     await rm(path.join(root, 'codex-resources/codex-command-runner.exe'));
     await writeFile(manifestPath, JSON.stringify({ ...original, files: original.files.filter(file => file.path !== 'codex-resources/codex-command-runner.exe') }));
     assert.throws(() => verifyRuntimeManifest(root, 'jinggong', 'bin/jinggong-runtime.exe'), /缺少必需资源/);
@@ -91,7 +91,7 @@ test('Claude Runtime 必须校验原生二进制哈希和资源清单', async ()
     assert.throws(() => verifyRuntimeManifest(root, 'claude_agent_sdk', relative), /完整性校验失败/);
     await writeFile(executable, content);
     await writeFile(path.join(root, 'extra.dll'), 'unlisted');
-    assert.throws(() => verifyRuntimeManifest(root, 'claude_agent_sdk', relative), /资源不一致/);
+    assert.throws(() => verifyRuntimeManifest(root, 'claude_agent_sdk', relative), /运行时清单与安装目录资源不一致（claude_agent_sdk，清单 1 项 \/ 实际 2 项；多出：extra\.dll；目录：/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -146,7 +146,7 @@ test('异步完整性验证拒绝错误身份、空清单、非法路径、重�
     await writeFile(manifestPath, JSON.stringify(manifest));
     await assert.rejects(verifyRuntimeManifestAsync(root, 'jinggong', 'missing.exe'), /入口未列入/);
     await writeFile(path.join(root, 'unlisted.txt'), 'not in manifest');
-    await assert.rejects(verifyRuntimeManifestAsync(root, 'jinggong', 'bin/jinggong-runtime.exe'), /资源不一致/);
+    await assert.rejects(verifyRuntimeManifestAsync(root, 'jinggong', 'bin/jinggong-runtime.exe'), /运行时清单与安装目录资源不一致（jinggong，清单 10 项 \/ 实际 11 项；多出：unlisted\.txt；目录：/);
     await rm(path.join(root, 'unlisted.txt'));
     await writeFile(path.join(root, 'bin/jinggong-runtime.exe'), 'tampered');
     await assert.rejects(verifyRuntimeManifestAsync(root, 'jinggong', 'bin/jinggong-runtime.exe'), /完整性校验失败/);
