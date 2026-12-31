@@ -43,6 +43,7 @@ export interface ConversationPaneProps {
   onSelectSuggestion: (text: string) => void;
   onInteractiveSubmit?: InteractiveBlockSubmit;
   onCopyMessageMarkdown: (text: string, id: string) => void;
+  onCopyUserMessage: (text: string, id: string) => void;
   onShowReplyContextMenu: (event: ReactMouseEvent<HTMLElement>, messageId: string) => void;
   onOpenMessageFile: (filePath: string) => void;
   onShowMessageFileContextMenu: (filePath: string, x: number, y: number) => void;
@@ -59,7 +60,7 @@ export const ConversationPane = memo(function ConversationPane(props: Conversati
     api, session, sessionId, project, assistantName, userProfile, sessionRuntimeKind, rows,
     runtimeApprovals, approvalBusy, approvalSubmitted, copiedMessage, running,
     workingExpanded, setWorkingExpanded, latestWorkingInfo, workingDetails, showReturnLatest,
-    messagesRef, onScroll, onReturnToLatest, onSelectSuggestion, onInteractiveSubmit, onCopyMessageMarkdown,
+    messagesRef, onScroll, onReturnToLatest, onSelectSuggestion, onInteractiveSubmit, onCopyMessageMarkdown, onCopyUserMessage,
     onShowReplyContextMenu, onOpenMessageFile, onShowMessageFileContextMenu,
     onOpenConversationAttachment, onOpenExternalConversationAttachment,
     onCopyConversationAttachment, onSaveConversationAttachment,
@@ -89,16 +90,19 @@ export const ConversationPane = memo(function ConversationPane(props: Conversati
     {rows.map(row => {
       if (row.type === 'status') return <div className="event-status" key={row.id}><span /><span>{row.text in statusLabels ? statusLabels[row.text as SessionStatus] : engineText(row.text)}</span></div>;
       if (row.type === 'tool-group') return <details className="tool-event tool-event-group" key={row.id}><summary><Icon name="terminal" /><span>工具事件（{row.toolEvents?.length ?? 1} 项）</span><time>{time(row.createdAt)}</time><span className="tool-event-expand">点击展开</span></summary><div className="tool-event-list">{row.toolEvents?.map((tool, index) => <pre key={`${tool.id}-${index}`}>{toolPlatformText(tool.text)}</pre>)}</div></details>;
-      const canCopy = (row.type === 'message' || row.type === 'delta') && !!row.text.trim();
+      const isUser = row.type === 'user';
+      const canCopy = (row.type === 'message' || row.type === 'delta' || isUser) && !!(isUser ? displayUserMessageText(row.text) : row.text.trim());
       const copied = copiedMessage?.id === row.id;
-      return <article className={`message ${row.type === 'user' ? 'user' : row.type === 'error' ? 'error' : 'agent'}`} key={row.id} onContextMenu={canCopy ? event => onShowReplyContextMenu(event, row.id) : undefined}>
-        <div className={`message-avatar ${row.type === 'user' ? 'user-avatar' : ''}`}>{row.type === 'user' ? userAvatar(userProfile) : row.type === 'error' ? <Icon name="alert" /> : row.expert ? <ExpertAvatar id={row.expert.id} /> : <Mark small />}</div>
+      const copyAriaLabel = isUser ? (copied ? '已复制消息（含格式）' : '复制消息（含格式）') : (copied ? '已复制 Markdown 回复' : '复制 Markdown 回复');
+      const copyTitle = isUser ? (copied ? '已复制（含格式）' : '复制消息（含格式）') : (copied ? '已复制 Markdown' : '复制 Markdown');
+      return <article className={`message ${isUser ? 'user' : row.type === 'error' ? 'error' : 'agent'}`} data-message-id={row.id} key={row.id} onContextMenu={canCopy ? event => onShowReplyContextMenu(event, row.id) : undefined}>
+        <div className={`message-avatar ${isUser ? 'user-avatar' : ''}`}>{isUser ? userAvatar(userProfile) : row.type === 'error' ? <Icon name="alert" /> : row.expert ? <ExpertAvatar id={row.expert.id} /> : <Mark small />}</div>
         <div className="message-content">
           <div className="message-meta">
-            <strong>{row.type === 'user' ? userProfile.name : row.expert?.name ?? assistantName}</strong>
-            {row.type !== 'user' && row.durationMs !== undefined && <span className="message-duration" title={`本轮处理用时 ${formatDuration(row.durationMs)}`}>用时 {formatDuration(row.durationMs)}<Icon name="chevron" /></span>}
+            <strong>{isUser ? userProfile.name : row.expert?.name ?? assistantName}</strong>
+            {!isUser && row.durationMs !== undefined && <span className="message-duration" title={`本轮处理用时 ${formatDuration(row.durationMs)}`}>用时 {formatDuration(row.durationMs)}<Icon name="chevron" /></span>}
             <time>{time(row.createdAt)}</time>
-            {canCopy && <button type="button" className="icon-button message-copy-button" aria-label={copied ? '已复制 Markdown 回复' : '复制 Markdown 回复'} title={copied ? '已复制 Markdown' : '复制 Markdown'} onClick={() => onCopyMessageMarkdown(row.text, row.id)}><Icon name={copied ? 'check' : 'copy'} /></button>}
+            {canCopy && <button type="button" className="icon-button message-copy-button" aria-label={copyAriaLabel} title={copyTitle} onClick={() => isUser ? onCopyUserMessage(row.text, row.id) : onCopyMessageMarkdown(row.text, row.id)}><Icon name={copied ? 'check' : 'copy'} /></button>}
           </div>
           <div className="message-text">{row.type === 'user' ? session?.jiraIssue ? <MarkdownContent text={displayUserMessageText(row.text)} jiraIssue={session.jiraIssue} sessionId={sessionId} onFilePath={onOpenMessageFile} onFileContextMenu={onShowMessageFileContextMenu} /> : displayUserMessageText(row.text) : <MarkdownContent text={row.type === 'error' ? engineText(row.text) : row.text} sessionId={sessionId} onFilePath={onOpenMessageFile} onFileContextMenu={onShowMessageFileContextMenu} interactive={!running && row.type !== 'error' && row.id === latestInteractiveRowId} onInteractiveSubmit={onInteractiveSubmit} />}</div>
           {row.citations && (row.citations.refs.length > 0 || row.citations.report.unknownRefs.length > 0) && <details className="message-citations">

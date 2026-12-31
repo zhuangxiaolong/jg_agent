@@ -47,3 +47,32 @@ export function reasoningLabel(value?: ReasoningEffort): string {
 export function displayUserMessageText(text: string): string {
   return text.replace(/\r?\n\r?\n【本轮上传附件(?:；[^】]*)?】[\s\S]*$/, '').trim();
 }
+
+function escapeClipboardHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/** 将用户消息纯文本转为保留换行与缩进的 HTML，供粘贴到富文本编辑器时保留格式。 */
+export function userMessageToClipboardHtml(text: string): string {
+  const escaped = escapeClipboardHtml(text)
+    .replace(/\t/g, '&nbsp;&nbsp;&nbsp;&nbsp;')
+    .replace(/ {2,}/g, spaces => '&nbsp;'.repeat(spaces.length))
+    .replace(/\r?\n/g, '<br>');
+  return `<div style="white-space:pre-wrap;">${escaped}</div>`;
+}
+
+/** 读取已渲染的用户消息 HTML（若为 Markdown 渲染则剥离内部操作按钮），否则按纯文本转保留格式 HTML。 */
+export function buildUserMessageClipboardPayload(rawText: string, messageEl?: Element | null): { text: string; html: string } {
+  const text = displayUserMessageText(rawText);
+  const markdownEl = messageEl?.querySelector('.markdown-content');
+  if (markdownEl) {
+    const clone = markdownEl.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll('button').forEach(btn => btn.remove());
+    return { text, html: clone.innerHTML };
+  }
+  return { text, html: userMessageToClipboardHtml(text) };
+}
