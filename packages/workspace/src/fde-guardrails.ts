@@ -7,7 +7,7 @@ export interface FdeFileRisk {
 }
 
 export interface FdeEvidenceItem {
-  key: 'compile' | 'api' | 'database' | 'field';
+  key: 'compile' | 'api' | 'database';
   label: string;
   status: 'passed' | 'pending_token' | 'pending' | 'failed';
   detail: string;
@@ -80,8 +80,6 @@ export function buildFdeEvidenceChecklist(input: {
   apiDetail?: string;
   dbStatus?: 'passed' | 'pending' | 'failed';
   dbDetail?: string;
-  fieldStatus?: 'passed' | 'pending' | 'failed';
-  fieldDetail?: string;
 }): FdeEvidenceItem[] {
   return [
     {
@@ -101,12 +99,6 @@ export function buildFdeEvidenceChecklist(input: {
       label: '③ 数据库落账核对',
       status: input.dbStatus ?? 'pending',
       detail: input.dbDetail ?? '待在目标库以只读查询核对写入与状态字段',
-    },
-    {
-      key: 'field',
-      label: '④ 客户现场业务闭环',
-      status: input.fieldStatus ?? 'pending',
-      detail: input.fieldDetail ?? '待客户现场操作确认与改后截图留痕',
     },
   ];
 }
@@ -134,7 +126,7 @@ export function buildFdeChangeBriefMarkdown(input: {
       ? input.guardrail.files.map(f => `- ${f.level === 'red' ? '🔴' : f.level === 'yellow' ? '🟡' : '🟢'} \`${f.path}\` — ${f.reason}`)
       : ['- 暂无已修改文件']),
     '',
-    '## 四级交付证据门槛',
+    '## 三级交付证据门槛',
     ...input.evidence.map(item => `- **${item.label}**：${statusText(item.status)} — ${item.detail}`),
     '',
     '## 回滚与评审提示',

@@ -38,8 +38,6 @@ export function FdeEvidenceStrip({
     apiDetail: details.api,
     dbStatus: statuses.database === 'pending_token' ? 'pending' : statuses.database,
     dbDetail: details.database,
-    fieldStatus: statuses.field === 'pending_token' ? 'pending' : statuses.field,
-    fieldDetail: details.field,
   }), [statuses, details]);
 
   useEffect(() => {
@@ -79,8 +77,6 @@ export function FdeEvidenceStrip({
         apiDetail: details.api,
         dbStatus: nextStatuses.database === 'pending_token' ? 'pending' : nextStatuses.database,
         dbDetail: details.database,
-        fieldStatus: nextStatuses.field === 'pending_token' ? 'pending' : nextStatuses.field,
-        fieldDetail: details.field,
       });
       void api.fde.saveEvidence(sessionId, { evidence: nextEvidence }).catch(() => {});
     }
@@ -89,17 +85,17 @@ export function FdeEvidenceStrip({
   async function copyBrief() {
     const md = buildFdeChangeBriefMarkdown({ title, repoLabel, branch, guardrail, evidence });
     await api.copyText(md);
-    onNotice('已复制人话变更说明书与四级证据清单（Markdown）。');
+    onNotice('已复制人话变更说明书与三级证据清单（Markdown）。');
   }
 
-  return <section aria-label="FDE 四级证据门槛与风险分级" style={{ border: `1px solid ${badgeColor}55`, borderRadius: 8, padding: '8px 10px', margin: '6px 8px', background: 'rgba(255,255,255,0.02)', fontSize: 11 }}>
+  return <section aria-label="FDE 三级证据门槛与风险分级" style={{ border: `1px solid ${badgeColor}55`, borderRadius: 8, padding: '8px 10px', margin: '6px 8px', background: 'rgba(255,255,255,0.02)', fontSize: 11 }}>
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 6 }}>
       <span style={{ color: badgeColor, fontWeight: 600 }} title={guardrail.headline}>{badgeText}{diffs.length ? ` · ${diffs.length} 文件` : ''}</span>
-      <button type="button" className="text-button" style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 3 }} onClick={() => void copyBrief()} title="复制人话变更说明书、对接说明与四级证据清单">
+      <button type="button" className="text-button" style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 3 }} onClick={() => void copyBrief()} title="复制人话变更说明书、对接说明与三级证据清单">
         <Icon name="copy" />变更说明书
       </button>
     </div>
-    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 4 }}>
       {evidence.map(item => {
         const meta = STATUS_META[item.status];
         return <button key={item.key} type="button" onClick={() => cycle(item.key, item.status)} title={`${item.detail}（点击切换状态）`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, padding: '3px 6px', borderRadius: 5, border: '1px solid rgba(148,163,184,0.22)', background: 'rgba(15,23,42,0.35)', color: 'inherit', fontSize: 10.5, cursor: 'pointer', textAlign: 'left' }}>

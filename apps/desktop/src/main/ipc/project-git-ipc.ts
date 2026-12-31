@@ -489,7 +489,7 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     if (opened) throw new Error(`无法打开文件：${opened}`);
   });
 
-  // FDE 四级证据持久化与项目环境保险箱 / 数据库分级策略 / 强制真实测试报告
+  // FDE 三级证据持久化与项目环境保险箱 / 数据库分级策略 / 强制真实测试报告
   handle('fde:evidence-get', (sessionIdValue: unknown) => {
     const session = sessionById(sessionIdValue);
     return store.getFdeEvidence(session.id) ?? null;
@@ -498,7 +498,7 @@ export function registerProjectGitIpc(ctx: MainIpcContext): void {
     const session = sessionById(sessionIdValue);
     const payload = z.object({
       evidence: z.array(z.object({
-        key: z.enum(['compile', 'api', 'database', 'field']),
+        key: z.enum(['compile', 'api', 'database']),
         label: z.string().min(1).max(80),
         status: z.enum(['passed', 'pending_token', 'pending', 'failed']),
         detail: z.string().max(1000),

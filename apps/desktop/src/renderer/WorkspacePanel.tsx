@@ -647,7 +647,7 @@ export function WorkspaceSidebarSection({
   </section>;
 }
 
-/** FDE 护栏、四级证据门槛与多仓库分仓变更面板。 */
+/** FDE 护栏、三级证据门槛与多仓库分仓变更面板。 */
 export function WorkspaceFdePanel({
   api,
   workspace,
@@ -702,7 +702,7 @@ export function WorkspaceFdePanel({
       evidence,
     });
     await api.copyText(md);
-    onNotice('已复制人话变更说明书与四级证据清单（Markdown）。');
+    onNotice('已复制人话变更说明书与三级证据清单（Markdown）。');
   }
 
   async function copyBizMap() {
@@ -758,7 +758,7 @@ export function WorkspaceFdePanel({
     <div className="settings-modal" style={{ width: 'min(820px, 92vw)', maxHeight: '86vh', overflow: 'auto', padding: 18 }}>
       <div className="modal-heading">
         <span className="modal-icon"><Icon name="layers" /></span>
-        <div><h2>{workspace.name} · FDE 分仓工作台</h2><p>{workspace.system || '通用'} · 后端与前端分开查看、红黄绿灯护栏、四级证据门槛</p></div>
+        <div><h2>{workspace.name} · FDE 分仓工作台</h2><p>{workspace.system || '通用'} · 后端与前端分开查看、红黄绿灯护栏、三级证据门槛</p></div>
         <button type="button" className="icon-button" aria-label="关闭" onClick={onClose}><Icon name="close" /></button>
       </div>
 
