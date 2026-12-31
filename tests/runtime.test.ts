@@ -19,11 +19,11 @@ test('JSONL 协议处理跨行分帧和超长行', () => {
   assert.deepEqual(decoder.push(`${unboundedLine}\n`), [unboundedLine]);
 });
 
-test('Runtime 保持长 SSE 空闲保护，并将中转站 API 重试限定为十次', () => {
+test('Runtime 保持长 SSE 空闲保护，并将中转站请求与流中断重试限定为合理上限', () => {
   assert.equal(CODEX_RUNTIME_VERSION, '0.180.0');
   assert.equal(CODEX_STREAM_IDLE_TIMEOUT_MS, 24 * 60 * 60 * 1000);
-  assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.request_max_retries'], 10);
-  assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.stream_max_retries'], 10);
+  assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.request_max_retries'], 4);
+  assert.equal(CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.stream_max_retries'], 3);
   assert.equal(CODEX_MODEL_RETRY_OVERRIDES['features.unbounded_connection_retries'], false);
   assert.ok(CODEX_STREAM_IDLE_TIMEOUT_MS > 30_000);
   assert.match(explainRuntimeError('stream disconnected before completion: idle timeout waiting for SSE'), /设备网络可用时也可能是模型流中断/);
@@ -49,16 +49,20 @@ test('同一轮重复收到 Runtime 错误和失败终态时仅显示一条错�
   await runtime.close();
 });
 
-test('Runtime 重试通知保持任务运行，只有最终失败才报告错误', async () => {
+test('Runtime 重试通知保持任务运行，连续中断给出告警，只有最终失败才报告错误', async () => {
   const runtime = new CodexRuntime({ executable: '', home: '', baseUrl: 'https://model.example.invalid/v1', model: 'fixture-model' });
   const state = runtime as any;
   const events: Array<{ type: string; text: string }> = [];
   runtime.onEvent(event => events.push({ type: event.type, text: event.text }));
   state.sessions.add('thread');
   state.setActive('thread', 'turn');
-  state.receive({ method: 'error', params: { threadId: 'thread', turnId: 'turn', willRetry: true, error: { message: 'Reconnecting... 1/10' } } });
+  state.receive({ method: 'error', params: { threadId: 'thread', turnId: 'turn', willRetry: true, error: { message: 'Reconnecting... 1/3' } } });
   assert.equal(events.filter(event => event.type === 'error').length, 0);
-  assert.match(events[0].text, /正在自动重试/);
+  assert.match(events[0].text, /正在自动重试（1\/3）/);
+  state.receive({ method: 'error', params: { threadId: 'thread', turnId: 'turn', willRetry: true, error: { message: 'Reconnecting... 2/3' } } });
+  assert.match(events[1].text, /正在自动重试（2\/3）/);
+  assert.match(events[1].text, /已连续中断 2 次/);
+  assert.match(events[1].text, /新开会话或降低推理强度/);
   state.receive({ method: 'turn/completed', params: { threadId: 'thread', turn: { id: 'turn', status: 'failed', error: { message: '503' } } } });
   assert.equal(events.filter(event => event.type === 'error').length, 1);
   await runtime.close();

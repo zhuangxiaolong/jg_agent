@@ -24,10 +24,10 @@ export const RUNTIME_CAPABILITIES_VERSION = 10;
 // Codex 内部的模型 SSE 可能在命令执行、数据库操作或网络抖动期间长时间没有增量。
 // 这里不设置短任务时限；24 小时只作为协议层的最长空闲保护，避免断线后无限挂起。
 export const CODEX_STREAM_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
-// 中转站请求错误与流中断分别最多重试十次。
+// 中转站请求错误最多重试四次，流中断最多重试三次，避免上游网关持续断流时长时间空等。
 export const CODEX_MODEL_RETRY_OVERRIDES = {
-  'model_providers.jinggong.request_max_retries': 10,
-  'model_providers.jinggong.stream_max_retries': 10,
+  'model_providers.jinggong.request_max_retries': 4,
+  'model_providers.jinggong.stream_max_retries': 3,
   'features.unbounded_connection_retries': false,
 } as const;
 export interface RuntimeEvent {
@@ -220,6 +220,7 @@ export class CodexRuntime {
   private readonly pending = new Map<string | number, Pending>();
   private readonly active = new Map<string, string>();
   private readonly turnErrors = new Map<string, { turnId: string; messages: Set<string> }>();
+  private readonly retryCounts = new Map<string, number>();
   private readonly turnUsage = new Map<string, RuntimeUsage>();
   private readonly turnAbortControllers = new Map<string, AbortController>();
   private readonly terminalTurns = new Set<string>();
@@ -564,6 +565,7 @@ export class CodexRuntime {
     this.authorizedDirectoryBrokers.clear();
     this.streamedItems.clear();
     this.turnErrors.clear();
+    this.retryCounts.clear();
     this.terminalTurns.clear();
     this.handledRuntimeRequests.clear();
     this.initialized = false;
@@ -624,6 +626,7 @@ export class CodexRuntime {
       return;
     }
     if (message.method === 'item/agentMessage/delta' && typeof params.delta === 'string') {
+      if (threadId) this.retryCounts.delete(threadId);
       if (typeof params.itemId === 'string') this.streamedItems.add(params.itemId);
       this.emit({ threadId, type: 'delta', text: params.delta });
     } else if (message.method === 'turn/plan/updated') {
@@ -640,6 +643,7 @@ export class CodexRuntime {
     else if (message.method === 'turn/started' && threadId && params.turn?.id) {
       if (this.terminalTurns.has(params.turn.id)) return;
       this.turnErrors.set(threadId, { turnId: params.turn.id, messages: new Set() });
+      this.retryCounts.delete(threadId);
       this.setActive(threadId, params.turn.id);
       this.emit({ threadId, type: 'status', text: 'running' });
     } else if (message.method === 'thread/tokenUsage/updated' && threadId) {
@@ -655,6 +659,7 @@ export class CodexRuntime {
         if (this.terminalTurns.size > 256) this.terminalTurns.delete(this.terminalTurns.values().next().value!);
       }
       if (params.turn?.status === 'failed') this.reportTurnError(threadId, String(params.turn?.id ?? ''), params.turn.error?.message ?? '模型调用失败');
+      this.retryCounts.delete(threadId);
       this.clearActive(threadId);
       const status = params.turn?.status;
       const usage = this.turnUsage.get(params.turn?.id);
@@ -663,13 +668,22 @@ export class CodexRuntime {
     } else if (message.method === 'error') {
       const text = params.error?.message ?? 'Runtime 执行异常';
       if (params.willRetry === true) {
-        this.emit({ threadId, type: 'tool', text: `模型连接暂时中断，正在自动重试：${text}` });
+        const key = threadId ?? '__global__';
+        const match = /(\d+)\s*\/\s*(\d+)/.exec(text);
+        const count = match ? Number(match[1]) : (this.retryCounts.get(key) ?? 0) + 1;
+        const max = match ? Number(match[2]) : CODEX_MODEL_RETRY_OVERRIDES['model_providers.jinggong.stream_max_retries'];
+        this.retryCounts.set(key, count);
+        const warning = count >= 2
+          ? `；上游响应流已连续中断 ${count} 次，若持续等待建议停止后新开会话或降低推理强度`
+          : '';
+        this.emit({ threadId, type: 'tool', text: `模型连接暂时中断，正在自动重试（${count}/${max}）：${text}${warning}` });
       } else if (threadId) {
         const turnId = typeof params.turnId === 'string' ? params.turnId : this.active.get(threadId) ?? this.turnErrors.get(threadId)?.turnId ?? '';
         this.reportTurnError(threadId, turnId, text);
       } else this.emit({ type: 'error', text });
     }
     else if (message.method === 'item/started' || message.method === 'item/completed') {
+      if (threadId) this.retryCounts.delete(threadId);
       const item = params.item;
       if (message.method === 'item/completed' && item?.type === 'agentMessage' && typeof item.text === 'string') {
         if (!this.streamedItems.has(item.id)) this.emit({ threadId, type: 'message', text: item.text });

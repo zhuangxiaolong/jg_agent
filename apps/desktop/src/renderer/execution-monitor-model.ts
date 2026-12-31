@@ -29,6 +29,13 @@ export interface MonitorBackgroundItem {
   status: string;
 }
 
+export interface MonitorRetryNotice {
+  count: number;
+  max?: number;
+  text: string;
+  severity: 'info' | 'warn';
+}
+
 export interface ExecutionMonitorViewModel {
   state: 'running' | 'waiting-approval' | 'completed' | 'failed' | 'interrupted' | 'idle';
   hasActivity: boolean;
@@ -44,6 +51,7 @@ export interface ExecutionMonitorViewModel {
   elapsedMs?: number;
   elapsedLive: boolean;
   backgroundTasks: MonitorBackgroundItem[];
+  retryNotice?: MonitorRetryNotice;
 }
 
 export interface ExecutionMonitorInput {
@@ -376,6 +384,39 @@ function resolveElapsedMs(
   return { elapsedMs: undefined, elapsedLive: false };
 }
 
+function resolveRetryNotice(turnEvents: readonly AgentEvent[], running: boolean): MonitorRetryNotice | undefined {
+  if (!running) return undefined;
+  let lastRetryIndex = -1;
+  let lastRetryEvent: AgentEvent | undefined;
+  for (let index = turnEvents.length - 1; index >= 0; index -= 1) {
+    const event = turnEvents[index];
+    if ((event.type === 'delta' || event.type === 'message') && event.text.trim().length > 0) {
+      break;
+    }
+    if (event.type === 'tool' && /模型连接暂时中断|正在自动重试|Reconnecting\.\.\./i.test(event.text)) {
+      lastRetryIndex = index;
+      lastRetryEvent = event;
+      break;
+    }
+  }
+  if (!lastRetryEvent || lastRetryIndex < 0) return undefined;
+  // 若重试事件之后已经有正常工具调用发生，说明已恢复推进，不再挂起重试告警。
+  for (let index = lastRetryIndex + 1; index < turnEvents.length; index += 1) {
+    const event = turnEvents[index];
+    if (event.type === 'tool' && !/模型连接暂时中断|正在自动重试|Reconnecting\.\.\./i.test(event.text)) {
+      return undefined;
+    }
+  }
+  const match = /[（(](\d+)\s*\/\s*(\d+)[）)]|(\d+)\s*\/\s*(\d+)/.exec(lastRetryEvent.text);
+  const count = match ? Number(match[1] ?? match[3]) : 1;
+  const max = match ? Number(match[2] ?? match[4]) : undefined;
+  const severity: MonitorRetryNotice['severity'] = count >= 2 ? 'warn' : 'info';
+  const text = count >= 2
+    ? `上游响应流连续中断 ${count} 次${max ? `（${count}/${max}）` : ''}，若持续等待建议停止后新开会话或降低推理强度`
+    : `上游连接暂时中断，正在自动重试${max ? `（${count}/${max}）` : ''}`;
+  return { count, ...(max ? { max } : {}), text, severity };
+}
+
 export function buildExecutionMonitorModel(input: ExecutionMonitorInput): ExecutionMonitorViewModel {
   const nowMs = input.nowMs ?? Date.now();
   const turnEvents = currentTurnEvents(input.sessionEvents);
@@ -430,14 +471,23 @@ export function buildExecutionMonitorModel(input: ExecutionMonitorInput): Execut
   let currentTitle = '等待任务执行';
   let currentSubtitle = '发送任务后将自动展开并实时监控步骤与工具耗时';
 
+  const retryNotice = resolveRetryNotice(turnEvents, input.running);
+
   if (state === 'waiting-approval') {
     currentTitle = '等待您的确认或授权';
     currentSubtitle = cleanWorking || '请在对话区确认当前操作后继续执行';
   } else if (state === 'running') {
-    currentTitle = runningTool?.name || runningStep?.title || cleanWorking || '正在处理当前任务';
-    currentSubtitle = cleanWorking && cleanWorking !== currentTitle
-      ? cleanWorking
-      : runningTool?.detail || runningStep?.detail || '实时采集执行阶段与工具调用耗时…';
+    if (retryNotice) {
+      currentTitle = retryNotice.max
+        ? `上游连接中断，自动重试中（${retryNotice.count}/${retryNotice.max}）`
+        : `上游连接中断，自动重试中（第 ${retryNotice.count} 次）`;
+      currentSubtitle = retryNotice.text;
+    } else {
+      currentTitle = runningTool?.name || runningStep?.title || cleanWorking || '正在处理当前任务';
+      currentSubtitle = cleanWorking && cleanWorking !== currentTitle
+        ? cleanWorking
+        : runningTool?.detail || runningStep?.detail || '实时采集执行阶段与工具调用耗时…';
+    }
   } else if (state === 'completed') {
     currentTitle = '本轮执行已完成';
     currentSubtitle = toolCallCount > 0
@@ -469,5 +519,6 @@ export function buildExecutionMonitorModel(input: ExecutionMonitorInput): Execut
     elapsedMs,
     elapsedLive,
     backgroundTasks,
+    ...(retryNotice ? { retryNotice } : {}),
   };
 }

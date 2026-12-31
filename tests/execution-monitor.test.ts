@@ -161,3 +161,35 @@ test('无 TaskPlan 时基于真实事件构建阶段进度并在完成后定格�
   assert.equal(model.elapsedLive, false);
   assert.equal(model.toolCalls[0].name, 'branding.ts');
 });
+
+test('上游流中断重试时会把重试状态提升到执行监控卡片，输出恢复后自动清除', () => {
+  const retryingModel = buildExecutionMonitorModel({
+    session: sampleSession,
+    running: true,
+    status: 'running',
+    runtimeKind: 'codex',
+    sessionEvents: [
+      { id: 'u1', sessionId: 'session-1', type: 'user', text: '深入调研中转站', createdAt: '2026-12-31T01:08:44.000Z' },
+      { id: 't1', sessionId: 'session-1', type: 'tool', text: '模型连接暂时中断，正在自动重试（1/3）：Reconnecting... 1/3', createdAt: '2026-12-31T01:11:20.000Z' },
+      { id: 't2', sessionId: 'session-1', type: 'tool', text: '模型连接暂时中断，正在自动重试（2/3）：Reconnecting... 2/3；上游响应流已连续中断 2 次', createdAt: '2026-12-31T01:13:21.000Z' },
+    ],
+  });
+  assert.equal(retryingModel.retryNotice?.count, 2);
+  assert.equal(retryingModel.retryNotice?.max, 3);
+  assert.equal(retryingModel.retryNotice?.severity, 'warn');
+  assert.match(retryingModel.currentTitle, /自动重试中（2\/3）/);
+  assert.match(retryingModel.currentSubtitle, /新开会话或降低推理强度/);
+
+  const recoveredModel = buildExecutionMonitorModel({
+    session: sampleSession,
+    running: true,
+    status: 'running',
+    runtimeKind: 'codex',
+    sessionEvents: [
+      { id: 'u1', sessionId: 'session-1', type: 'user', text: '深入调研中转站', createdAt: '2026-12-31T01:08:44.000Z' },
+      { id: 't2', sessionId: 'session-1', type: 'tool', text: '模型连接暂时中断，正在自动重试（2/3）：Reconnecting... 2/3', createdAt: '2026-12-31T01:13:21.000Z' },
+      { id: 'd1', sessionId: 'session-1', type: 'delta', text: '以下是对比结果', createdAt: '2026-12-31T01:13:40.000Z' },
+    ],
+  });
+  assert.equal(recoveredModel.retryNotice, undefined);
+});

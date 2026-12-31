@@ -177,7 +177,7 @@ export function PerformancePanel({
         </span>
       </div>
 
-      <div className={`em-hero-card em-hero-${model.state}`}>
+      <div className={`em-hero-card em-hero-${model.state}${model.retryNotice?.severity === 'warn' ? ' em-hero-warning' : ''}`}>
         <MonitorOrb state={model.state} />
         <div className="em-hero-copy">
           <div className="em-hero-title" title={model.currentTitle}>
@@ -188,6 +188,11 @@ export function PerformancePanel({
         </div>
         <div className="em-hero-percent" aria-label={`进度 ${model.progressPercent}%`}>{model.progressPercent}%</div>
       </div>
+
+      {model.state === 'running' && model.retryNotice && <div className={`em-retry-alert em-retry-${model.retryNotice.severity}`} role="status">
+        <Icon name="alert" />
+        <span>{model.retryNotice.text}</span>
+      </div>}
 
       <div className="em-dot-progress" role="progressbar" aria-valuenow={model.progressPercent} aria-valuemin={0} aria-valuemax={100} aria-label="任务执行进度">
         {Array.from({ length: PROGRESS_DOT_COUNT }, (_, idx) => {
