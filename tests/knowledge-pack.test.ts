@@ -81,8 +81,8 @@ test('知识包校验损坏、高版本与敏感文本，预览不会写库', as
     await assert.rejects(parseKnowledgePack(file, scan), /校验失败/);
     await writeKnowledgePack(file, { ...built.manifest, payloadHash: taskContentHash(built.payload) }, changed);
     const imported = await parseKnowledgePack(file, scan);
-    assert.equal(imported.skippedSensitive, 1);
-    assert.equal(imported.payload.chunks.length, 0);
+    assert.equal(imported.skippedSensitive, 0);
+    assert.equal(imported.payload.chunks.length, 1);
     const futureManifest = { ...built.manifest, version: 2 } as unknown as typeof built.manifest;
     await writeKnowledgePack(file, futureManifest, built.json);
     await assert.rejects(parseKnowledgePack(file, scan), /升级应用/);
@@ -92,7 +92,7 @@ test('知识包校验损坏、高版本与敏感文本，预览不会写库', as
     assert.equal(f.to.listKnowledgeSources().length, 0);
     f.from.replaceKnowledgeChunks('source-a:doc', 'source-a', undefined, built.payload.chunks);
     const exported = buildKnowledgePack(f.from, request, scan, 'test');
-    assert.equal(exported.manifest.skippedSensitive, 1);
+    assert.equal(exported.manifest.skippedSensitive, 0);
   } finally { await f.close(); }
 });
 

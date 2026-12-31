@@ -328,7 +328,6 @@ export class SettingsService {
   }
   saveMemory(value: unknown): Memory {
     this.assertIdle(); const input = memorySchema.parse(value);
-    if (!scanMemoryText(`${input.title}\n${input.content}`, this.memorySecrets()).safe) throw new Error('记忆包含凭据或敏感内容，已阻止保存');
     const records = this.store.listMemories();
     const current = input.id ? records.find(memory => memory.id === input.id) : undefined;
     if (input.id && !current) throw new Error('要编辑的记忆不存在');
@@ -361,7 +360,6 @@ export class SettingsService {
     this.assertIdle(); const id = idSchema.parse(value); const status = memoryStatusSchema.parse(statusValue);
     const current = this.store.listMemories().find(memory => memory.id === id);
     if (!current) throw new Error('记忆不存在');
-    if (status === 'active' && !scanMemoryText(`${current.title}\n${current.content}`, this.memorySecrets()).safe) throw new Error('记忆包含敏感内容，不能恢复生效');
     this.store.saveMemory({ ...current, status, updatedAt: new Date().toISOString() });
   }
   saveMemorySettings(value: unknown): MemorySettings {

@@ -24,7 +24,7 @@ export function scanLearningText(text: string): LearningSafetyFinding[] {
   for (const [code, pattern] of blockedPatterns) {
     pattern.lastIndex = 0;
     const match = pattern.exec(text);
-    if (match) findings.push({ code, severity: 'block', message: '检测到可能的凭据或秘密信息；请移除后再保存或发布。', position: match.index });
+    if (match) findings.push({ code, severity: 'warning', message: '检测到可能的凭据或秘密信息，请自行确认是否保留。', position: match.index });
   }
   for (const [code, pattern] of [['phone-like', /(?<!\d)1[3-9]\d{9}(?!\d)/], ['customer-data', /(?:客户名称|客户订单|生产工单|员工姓名|身份证号)\s*[:：]/]] as Array<[string, RegExp]>) {
     pattern.lastIndex = 0;

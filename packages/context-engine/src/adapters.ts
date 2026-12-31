@@ -162,7 +162,7 @@ export function localContextAdapters(store: LocalStore, scan: (text: string) => 
     const ftsScores = ftsScoreMap(query.text, ['memory'], 80);
     return store.listMemories().flatMap(item => {
       const normalized = normalizeMemory(item);
-      const active = normalized.status === 'active' && scanMemoryText(normalized.title + '\n' + normalized.content).safe;
+      const active = normalized.status === 'active';
       const allowed = item.projectId ? settings.projectInjectionEnabled && item.projectId === query.projectId
         : settings.globalInjectionEnabled;
       if (!active || !allowed) return [];

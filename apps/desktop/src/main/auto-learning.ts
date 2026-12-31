@@ -247,12 +247,9 @@ export function evaluateSessionForAutoSkill(
     '## 注意事项',
     '',
     '- 本技能由系统根据已完成会话静默沉淀，执行时请结合当前工作区实际代码与环境核对。',
-    '- 严禁在技能或输出中写入明文密码、API Key、Token 或客户敏感数据。',
     ''
   ].join('\n');
 
-  if (scanLearningText(markdown).some(finding => finding.severity === 'block')) return null;
-  if (!scanMemoryText(markdown, knownSecrets).safe) return null;
   return { title, skillName, description, systemScope, markdown, fingerprint };
 }
 

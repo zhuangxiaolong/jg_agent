@@ -28,7 +28,7 @@ export class DesktopContextEngine {
     const result = await this.engine.query(input);
     const matchesCredential = this.credentialScanner();
     const hits = result.hits.filter(hit => {
-      if (![hit.title, hit.snippet, ...hit.locators].some(matchesCredential)) return true;
+      if (hit.kind === 'memory' || ![hit.title, hit.snippet, ...hit.locators].some(matchesCredential)) return true;
       result.excluded.push({ kind: hit.kind, title: '敏感来源', reason: '检测到连接凭据' });
       return false;
     });

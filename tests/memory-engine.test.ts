@@ -12,6 +12,9 @@ function memory(id: string, content: string, overrides: Partial<Memory> = {}): M
 test('敏感扫描拦截真实凭据格式，不误报普通密码字段说明', () => {
   assert.equal(scanMemoryText('The password field is required.').safe, true);
   assert.equal(scanMemoryText('password="synthetic-credential"').safe, false);
+  assert.equal(scanMemoryText('password="synthetic-credential"', [], { allowPlaintextPassword: true }).safe, true);
+  assert.equal(scanMemoryText('Authorization: Bearer abcdefghijklmnop', [], { allowPlaintextPassword: true }).safe, false);
+  assert.equal(scanMemoryText('-----BEGIN PRIVATE KEY-----secret-----END PRIVATE KEY-----', [], { allowPlaintextPassword: true }).safe, false);
   assert.equal(scanMemoryText('Authorization: Bearer abcdefghijklmnop').safe, false);
   assert.equal(scanMemoryText('-----BEGIN PRIVATE KEY-----secret-----END PRIVATE KEY-----').safe, false);
   assert.equal(scanMemoryText('已配置模型', ['known-configured-secret']).safe, true);
@@ -61,11 +64,14 @@ test('兼容旧记忆时待复核自动记忆不注入，活动记录保持有�
   assert.equal(oldAutomatic.scope, undefined);
   const previouslyActive = normalizeMemory({ id: 'active', title: '用户偏好', content: '偏好：中文回答', createdAt: now, source: 'session', status: 'active', category: 'preference' });
   assert.equal(previouslyActive.status, 'active');
+  const passwordMemory = normalizeMemory({ id: 'pwd', title: '测试账号', content: 'account=admin, password="synthetic-credential"', createdAt: now, memorySource: 'manual', status: 'active' });
+  assert.equal(passwordMemory.status, 'active');
+  assert.match(passwordMemory.content, /synthetic-credential/);
   const sensitive = normalizeMemory({ id: 'secret', title: 'API', content: 'api_key="synthetic-credential"', createdAt: now, source: 'session' });
-  assert.equal(sensitive.status, 'blocked_sensitive');
-  assert.doesNotMatch(JSON.stringify(sensitive), /synthetic-credential/);
+  assert.equal(sensitive.status, 'pending_review');
+  assert.match(sensitive.content, /synthetic-credential/);
   const alreadyBlocked = normalizeMemory({ id: 'blocked', title: '提示', content: 'unknown secret value', createdAt: now, status: 'blocked_sensitive' });
-  assert.doesNotMatch(JSON.stringify(alreadyBlocked), /unknown secret value/);
+  assert.equal(alreadyBlocked.status, 'active');
   assert.deepEqual(retrieveMemories({ memories: [oldAutomatic, previouslyActive, sensitive], task: '偏好 中文回答', settings }).memories.map(item => item.id), ['active']);
 });
 

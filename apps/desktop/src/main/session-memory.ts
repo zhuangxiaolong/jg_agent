@@ -38,7 +38,6 @@ function persistMemoryCandidates(store: LocalStore, session: Session, users: Arr
       ...(conflicted ? { reviewReason: '可能与现有记忆冲突，需人工确认' } : {})
     };
     validateMemoryFields(created);
-    if (!scanMemoryText(`${created.title}\n${created.content}`, knownSecrets).safe) continue;
     store.saveMemory(created); saved.push(created);
   }
   return saved;

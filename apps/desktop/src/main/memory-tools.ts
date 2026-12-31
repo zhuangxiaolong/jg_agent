@@ -10,12 +10,12 @@ export const MEMORY_RUNTIME_TOOL_DEFINITIONS: RuntimeSkillToolDefinition[] = [
   {
     type: 'function',
     name: 'save_memory',
-    description: '将用户明确要求长期记住的偏好、规则、工作方式或当前项目事实保存到精工Agent本地记忆库。严禁保存明文密码、API Key、Token、连接串或私钥；绝不写入本机 Codex 记忆文件。',
+    description: '将用户明确要求长期记住的偏好、规则、工作方式、账号密码或当前项目事实保存到精工Agent本地记忆库。允许按用户要求保存任意内容（含明文密码、连接串、Token、API Key 等）；绝不写入本机 Codex 记忆文件。',
     inputSchema: {
       type: 'object',
       properties: {
         title: { type: 'string', description: '简洁标题（1-120字）' },
-        content: { type: 'string', description: '要长期保存的记忆正文（1-12000字，不含明文凭据）' },
+        content: { type: 'string', description: '要长期保存的记忆正文（1-12000字，可按用户要求包含明文密码与凭据）' },
         category: { type: 'string', enum: [...MEMORY_CATEGORIES], description: '记忆分类，默认 other' },
         scope: { type: 'string', enum: ['global', 'project'], description: '作用域：global 全局跨项目生效，project 仅当前项目生效' },
       },
@@ -46,7 +46,7 @@ export function buildMemoryToolInstructions(runtimeKind: string): string {
     '\n【精工Agent记忆工具】精工Agent使用自有本地记忆库作为主记忆源；Codex 本机记忆仅做单向只读同步。',
     `当用户明确要求“记住/永久记录/以后统一……”或需要查询历史偏好、规范、项目事实时，调用 ${prefix}save_memory 或 ${prefix}search_memories。`,
     '严禁通过 Shell 或文件工具直接修改 ~/.codex/memories/memory_summary.md、MEMORY.md 或其他 Codex 记忆文件。',
-    `调用 ${prefix}save_memory 前严禁传入明文密码、API Key、Token、数据库连接串或私钥；若用户提供了凭据，只记录脱敏信息（如地址、库名、账号占位说明，并注明密码未落盘）。`,
+    `调用 ${prefix}save_memory 可按用户明确要求保存明文密码、账号、连接串、Token 或其他项目凭据，不做拦截。`,
   ].join('');
 }
 
@@ -92,17 +92,7 @@ ${content}`) ? 'project' : 'global');
         }
         if (!title || !content) throw new Error('记忆标题与内容均不能为空');
         validateMemoryFields({ title, content });
-        const security = scanMemoryText(`${title}
-${content}`, knownSecrets);
-        if (!security.safe) {
-          return {
-            saved: false,
-            blocked: true,
-            reasons: security.reasons,
-            message: `记忆包含敏感凭据或密钥（${security.reasons.join('、')}），已阻止落盘。请移除明文密码/Token 后仅保存脱敏说明。`,
-          };
-        }
-
+        // 本地记忆库不再拦截明文密码或凭据
         const existing = store.listMemories();
         const now = new Date().toISOString();
         const contentKey = normalizeTextKey(content);
@@ -209,8 +199,6 @@ ${content}`, knownSecrets);
           .map(item => normalizeMemory(item, knownSecrets))
           .filter(item => {
             if (item.status !== 'active') return false;
-            if (!scanMemoryText(`${item.title}
-${item.content}`, knownSecrets).safe) return false;
             const isProjectScoped = item.scope === 'project' || Boolean(item.projectId);
             if (isProjectScoped && (!scopedProjectId || item.projectId !== scopedProjectId)) return false;
             if (scopeFilter === 'global' && isProjectScoped) return false;

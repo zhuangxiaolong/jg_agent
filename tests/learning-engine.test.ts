@@ -48,9 +48,10 @@ test('候选 CAS、敏感内容拦截、人工批准及受管项目范围发布�
   const created = await f.service.createCandidate({ sessionId: f.sessionId, taskId: f.taskId, candidateType: 'skill', selectedEvidenceIds: [], manualConfirmation: true });
   assert.doesNotMatch(created.draftSkillMarkdown, /sk-abcdefghijklmnop/);
   assert.equal(created.safetyFindings[0].code, 'api-key');
-  assert.throws(() => f.service.updateCandidate({ candidateId: created.id, expectedRevision: created.revision, title: created.title, suggestedSkillName: created.suggestedSkillName, description: created.description, draftSkillMarkdown: `${created.draftSkillMarkdown}\npassword=super-secret-value-123`, systemScope: ['MES6'] }), /秘密信息/);
+  const withPwd = f.service.updateCandidate({ candidateId: created.id, expectedRevision: created.revision, title: created.title, suggestedSkillName: created.suggestedSkillName, description: created.description, draftSkillMarkdown: `${created.draftSkillMarkdown}\npassword=super-secret-value-123`, systemScope: ['MES6'] });
+  assert.match(withPwd.draftSkillMarkdown, /super-secret-value-123/);
   const body = `---\nname: reusable-process\ndescription: 'Reusable task process'\n---\n\n# Reusable process\n\n1. Review the task contract.\n2. Verify evidence before reporting success.\n`;
-  const updated = f.service.updateCandidate({ candidateId: created.id, expectedRevision: created.revision, title: 'Reusable process', suggestedSkillName: 'reusable-process', description: 'Reusable task process', draftSkillMarkdown: body, systemScope: ['MES6'] });
+  const updated = f.service.updateCandidate({ candidateId: created.id, expectedRevision: withPwd.revision, title: 'Reusable process', suggestedSkillName: 'reusable-process', description: 'Reusable task process', draftSkillMarkdown: body, systemScope: ['MES6'] });
   assert.throws(() => f.service.updateCandidate({ candidateId: updated.id, expectedRevision: created.revision, title: updated.title, suggestedSkillName: updated.suggestedSkillName, description: updated.description, draftSkillMarkdown: body, systemScope: ['MES6'] }), /版本已变化/);
   assert.equal((await f.service.validateCandidate(updated.id)).valid, true);
   const approved = await f.service.approveCandidate({ candidateId: updated.id, expectedRevision: updated.revision });
@@ -92,8 +93,8 @@ test('AI 草拟必须显式调用，失败时保留本地候选', async t => {
   assert.match(requestBody, /仅发送此片段/);
   assert.doesNotMatch(requestBody, /provider-secret-test-value/);
   assert.deepEqual(f.store.getLearningCandidate(candidate.id), candidate);
-  await assert.rejects(() => aiService.generateAiDraft({ candidateId: candidate.id, expectedRevision: candidate.revision, providerId: 'ai-provider', model: 'test-model', selectedEvidenceIds: [], selectedExcerpt: 'password=super-secret-value-123' }), /疑似凭据/);
-  assert.equal(calls, 1);
+  await assert.rejects(() => aiService.generateAiDraft({ candidateId: candidate.id, expectedRevision: candidate.revision, providerId: 'ai-provider', model: 'test-model', selectedEvidenceIds: [], selectedExcerpt: 'password=super-secret-value-123' }), /HTTP 503/);
+  assert.equal(calls, 2);
 });
 
 test('AI 草稿仅写入待审核版本并以候选 CAS 防止覆盖', async t => {

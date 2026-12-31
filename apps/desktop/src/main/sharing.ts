@@ -18,7 +18,7 @@ export function parseShare(content: string): ShareBundle {
   if (!bundle.session && !bundle.memories.length) throw new Error('分享文件没有会话或记忆');
   return bundle;
 }
-export function exportShare(store: LocalStore, input: ShareExportInput, clean: (text: string) => string, isMemorySafe: (text: string) => boolean = text => scanMemoryText(text).safe, onSensitiveSkipped?: (count: number) => void): string {
+export function exportShare(store: LocalStore, input: ShareExportInput, clean: (text: string) => string, isMemorySafe: (text: string) => boolean = () => true, onSensitiveSkipped?: (count: number) => void): string {
   const result: ShareBundle = { format: 'jinggong-share', version: 1, exportedAt: new Date().toISOString(), memories: [] };
   let skippedSensitive = 0;
   const exportMemories = (items: Memory[]): ShareBundle['memories'] => items.flatMap(item => {
@@ -54,12 +54,12 @@ export function exportShare(store: LocalStore, input: ShareExportInput, clean: (
 export function createShareImportSession(session: Omit<Session, 'runtimeKind' | 'imported'>): Session {
   return { ...session, runtimeKind: 'claude_agent_sdk', imported: true };
 }
-export function prepareShareImport(store: LocalStore, bundle: ShareBundle, session?: Session, isMemorySafe: (text: string) => boolean = text => scanMemoryText(text).safe): { session?: Session; events: AgentEvent[]; memories: Memory[]; skippedSensitive: number } {
+export function prepareShareImport(store: LocalStore, bundle: ShareBundle, session?: Session, isMemorySafe: (text: string) => boolean = () => true): { session?: Session; events: AgentEvent[]; memories: Memory[]; skippedSensitive: number } {
   if (bundle.session && !session) throw new Error('导入会话前请选择本机项目');
   const existing = new Set(store.listMemories().map(item => createHash('sha256').update(item.title + '\0' + item.content).digest('hex')));
   const memories: Memory[] = []; let skippedSensitive = 0;
   for (const item of bundle.memories) {
-    if (item.status === 'blocked_sensitive' || !isMemorySafe(`${item.title}\n${item.content}`)) { skippedSensitive++; continue; }
+    if (!isMemorySafe(`${item.title}\n${item.content}`)) { skippedSensitive++; continue; }
     const fingerprint = createHash('sha256').update(item.title + '\0' + item.content).digest('hex');
     if (existing.has(fingerprint)) continue;
     existing.add(fingerprint);

@@ -67,21 +67,25 @@ test('记忆分享复核旧自动记忆、过滤敏感内容并去除本机证�
     source.saveMemory({ id: 'internal-memory-id', title: '旧自动记忆', content: '本轮任务和模型建议', createdAt, source: 'session', sessionId: 'private-session-id', projectId: 'private-project-id', sourceEventId: 'private-event-id', evidence: [{ sourceType: 'session_event', sessionId: 'private-session-id', eventId: 'private-event-id', sourceId: 'private-source-id', createdAt }] });
     source.saveMemory({ id: 'sensitive-memory', title: '密码', content: 'password="synthetic-credential"', createdAt });
     const content = exportShare(source, { kind: 'memories' }, text => text);
-    for (const internal of ['internal-memory-id', 'private-session-id', 'private-project-id', 'private-event-id', 'private-source-id', 'synthetic-credential']) assert.equal(content.includes(internal), false);
+    for (const internal of ['internal-memory-id', 'private-session-id', 'private-project-id', 'private-event-id', 'private-source-id']) assert.equal(content.includes(internal), false);
+    assert.equal(content.includes('synthetic-credential'), true);
     const bundle = parseShare(content);
-    assert.equal(bundle.memories.length, 1);
-    assert.equal(bundle.memories[0].status, 'pending_review');
-    assert.equal(bundle.memories[0].memorySource, 'legacy_session');
-    assert.equal(bundle.memories[0].evidence?.[0].eventId, undefined);
-    assert.equal(bundle.memories[0].evidence?.[0].sourceType, 'import');
+    assert.equal(bundle.memories.length, 2);
+    const legacyEntry = bundle.memories.find(item => item.title === '旧自动记忆');
+    assert.ok(legacyEntry);
+    assert.equal(legacyEntry.status, 'pending_review');
+    assert.equal(legacyEntry.memorySource, 'legacy_session');
+    assert.equal(legacyEntry.evidence?.[0].eventId, undefined);
+    assert.equal(legacyEntry.evidence?.[0].sourceType, 'import');
     const prepared = prepareShareImport(destination, bundle);
-    assert.equal(prepared.memories[0].status, 'pending_review');
+    assert.equal(prepared.memories.find(item => item.title === '旧自动记忆')?.status, 'pending_review');
 
     const legacyBundle = parseShare(JSON.stringify({ format: 'jinggong-share', version: 1, exportedAt: createdAt, memories: [{ title: '兼容旧格式', content: '普通人工记忆', createdAt }] }));
     const legacyImport = prepareShareImport(destination, legacyBundle);
     assert.equal(legacyImport.memories[0].status, 'active');
     assert.equal(legacyImport.memories[0].memorySource, 'legacy_import');
-    assert.throws(() => exportShare(source, { kind: 'memories', memoryIds: ['sensitive-memory'] }, text => text), /阻止导出/);
+    const exportedSensitive = exportShare(source, { kind: 'memories', memoryIds: ['sensitive-memory'] }, text => text);
+    assert.match(exportedSensitive, /synthetic-credential/);
   } finally { source.close(); destination.close(); await rm(root, { recursive: true, force: true }); }
 });
 

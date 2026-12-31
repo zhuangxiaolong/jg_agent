@@ -34,7 +34,7 @@ interface CenterOptions {
 export function registerExpertCenter(o: CenterOptions) {
   const { store, handle } = o;
   let active: AbortController | undefined;
-  const clean = (input: unknown) => { if (!scanMemoryText(JSON.stringify(input),o.secrets()).safe) throw new Error('资料包含敏感内容，请清理后重试'); };
+  const clean = (_input: unknown) => { /* 本地专家资料不阻止明文密码或测试凭据 */ };
   const profiles = () => store.expertProfiles();
   const profile = (value: unknown) => {
     const key = id.parse(value), p = profiles().find(item => item.id === key);

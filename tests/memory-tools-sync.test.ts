@@ -83,7 +83,7 @@ test('Codex 记忆单向只读同步：突破 10000 字符限制、按项目匹�
   const first = syncCodexMemories(store, { codexHome, environment: {}, knownSecrets: ['configured-secret'] });
   assert.equal(first.skipped, false);
   assert.ok(first.added > 0);
-  assert.equal(first.skippedSensitive, 1, '包含密码赋值的明彩条目应被跳过');
+  assert.equal(first.skippedSensitive, 0, '包含密码赋值的明彩条目不再跳过');
   assert.equal(await readFile(summaryPath, 'utf8'), summaryContent, '同步绝不能修改 Codex 原始文件');
 
   // 再次同步因哈希未变直接跳过
@@ -97,12 +97,12 @@ test('Codex 记忆单向只读同步：突破 10000 字符限制、按项目匹�
   const xitaRetrieved = sessionMemories(store.listMemories(), projectB.id, '希塔项目专属备注');
   assert.ok(xitaRetrieved.some(item => item.content.includes('希塔项目专属备注')));
 
-  // 明彩更新为安全内容后重新同步，能写入项目 A 且不会丢失超过 10000 字符后的内容
-  const updatedContent = summaryContent.replace('password="synthetic-secret-should-not-sync"', '登录密码未落盘，仅保留地址说明。');
+  // 明彩更新内容后重新同步，仍为 1 条（更新而非新增）
+  const updatedContent = summaryContent.replace('password="synthetic-credential"', '登录密码未落盘，仅保留地址说明。').replace('password="synthetic-secret-should-not-sync"', '登录密码未落盘，仅保留地址说明。');
   await writeFile(summaryPath, updatedContent, 'utf8');
   const third = syncCodexMemories(store, { codexHome, environment: {}, knownSecrets: ['configured-secret'] });
   assert.equal(third.skipped, false);
-  assert.equal(third.added, 1);
+  assert.equal(third.updated, 1);
   const mingcaiMemory = store.listMemories().find(item => item.projectId === projectA.id && item.memorySource === 'codex_sync');
   assert.ok(mingcaiMemory);
   assert.equal(mingcaiMemory.scope, 'project');
@@ -167,10 +167,17 @@ test('精工记忆工具 save_memory / search_memories：写入本库、拦截�
   assert.equal(savedProj.scope, 'project');
   assert.equal(savedProj.projectId, projectA.id);
 
-  // 拦截敏感凭据与已知密钥
-  const blocked = await providerA.call({ toolName: 'save_memory', arguments: { title: '敏感测试', content: 'api_key="my-super-secret-key"', category: 'constraint', scope: 'project' }, threadId: 't1', turnId: 'turn-1', requestId: 'r2' });
-  assert.equal(blocked.saved, false);
-  assert.equal(blocked.blocked, true);
+  // 允许按用户要求保存明文密码
+  const savedPwd = await providerA.call({ toolName: 'save_memory', arguments: { title: '测试环境密码', content: '账号 admin，password="test-pass-123"', category: 'role_context', scope: 'project' }, threadId: 't1', turnId: 'turn-1', requestId: 'r2-pwd' });
+  assert.equal(savedPwd.saved, true);
+  assert.equal(savedPwd.blocked, undefined);
+  const searchPwd = await providerA.call({ toolName: 'search_memories', arguments: { query: 'test-pass-123' }, threadId: 't1', turnId: 'turn-1', requestId: 'r2-pwd-search' });
+  assert.equal(searchPwd.total, 1);
+
+  // 允许按用户要求保存任意凭据（含明文密码与 API Key）
+  const savedKey = await providerA.call({ toolName: 'save_memory', arguments: { title: '敏感测试', content: 'api_key="my-super-secret-key"', category: 'constraint', scope: 'project' }, threadId: 't1', turnId: 'turn-1', requestId: 'r2' });
+  assert.equal(savedKey.saved, true);
+  assert.equal(savedKey.blocked, undefined);
 
   // 写入全局偏好与冲突检测
   const savedGlobal = await providerA.call({ toolName: 'save_memory', arguments: { title: '提交规则', content: '提交前必须先运行测试。', category: 'constraint', scope: 'global' }, threadId: 't1', turnId: 'turn-1', requestId: 'r3' });
@@ -204,8 +211,9 @@ test('精工记忆工具 save_memory / search_memories：写入本库、拦截�
     projectId: projectA.id,
     settings: { autoCaptureEnabled: true, globalInjectionEnabled: false, projectInjectionEnabled: true, codexMemoryInjectionEnabled: true, maxItems: 20, maxChars: 10000, autoSkillCaptureEnabled: true, periodicScanEnabled: true, periodicScanIntervalHours: 4, defaultLearnedSkillScope: 'global' },
   });
-  assert.equal(onlyProject.memories.length, 1);
-  assert.equal(onlyProject.memories[0].projectId, projectA.id);
+  assert.equal(onlyProject.memories.length, 3);
+  assert.ok(onlyProject.memories.every(item => item.projectId === projectA.id));
+  assert.ok(onlyProject.memories.some(item => item.title === '明彩系统地址'));
 
   // 指令文本明确禁止写入 Codex 记忆文件
   const instructions = buildMemoryToolInstructions('codex');

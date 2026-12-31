@@ -54,11 +54,12 @@ test('统一检索同时返回符号、手册、字典、审核案例和记忆�
     assert.ok(result.hits.some(item => item.scoreReasons.some(reason => reason.includes('精确命中'))));
     assert.equal(result.hits.find(item => item.kind === 'code_symbol')?.locator, 'src/Pass.cs:12');
     assert.ok(result.excluded.some(item => item.reason === '超出当前项目范围'));
-    assert.ok(result.hits.every(item => !item.id.includes('sensitive') && !item.id.includes('draft')));
+    assert.ok(result.hits.every(item => !item.id.includes('draft')));
     assert.deepEqual((await engine.query(query)).hits, result.hits);
     const limited = await engine.query({ ...query, maxItems: 2, maxChars: 13 });
     assert.ok(limited.hits.length <= 2 && limited.stats.chars <= 13);
     store.deleteMemory('active');
+    store.deleteMemory('sensitive');
     assert.ok(!(await engine.query(query)).hits.some(item => item.kind === 'memory'));
   } finally { store.close(); await rm(dir, { force: true, recursive: true }); }
 });

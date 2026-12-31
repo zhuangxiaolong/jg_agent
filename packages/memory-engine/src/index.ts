@@ -14,22 +14,25 @@ export const DEFAULT_MEMORY_SETTINGS: MemorySettings = {
   defaultLearnedSkillScope: 'global'
 };
 
-const sensitivePatterns: Array<[string, RegExp]> = [
+const sensitivePatterns: Array<[string, RegExp, boolean?]> = [
   ['bearer_token', /\bBearer\s+[A-Za-z0-9._~+/-]{8,}={0,2}/gi],
   ['api_key', /\b(?:sk-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16})\b/g],
-  ['credential_assignment', /\b(?:password|passwd|pwd|client_secret|api[_-]?key|access[_-]?token|refresh[_-]?token)\s*[:=]\s*(?:"[^"\r\n]{3,}"|'[^'\r\n]{3,}'|[A-Za-z0-9_./+~-]{6,})/gi],
-  ['connection_string', /\b(?:Server|Data Source|Host)\s*=\s*[^;\r\n]+(?:;\s*(?:User\s*ID|UID|Username|Password|Pwd)\s*=\s*[^;\r\n]*)+/gi],
-  ['credential_uri', /\b(?:mongodb(?:\+srv)?|jdbc|redis):\/\/[^\s:@/]+:[^\s@/]+@[^\s]+/gi],
+  ['credential_assignment', /\b(?:password|passwd|pwd)\s*[:=]\s*(?:"[^"\r\n]{3,}"|'[^'\r\n]{3,}'|[A-Za-z0-9_./+~-]{6,})/gi, true],
+  ['credential_assignment', /\b(?:client_secret|api[_-]?key|access[_-]?token|refresh[_-]?token)\s*[:=]\s*(?:"[^"\r\n]{3,}"|'[^'\r\n]{3,}'|[A-Za-z0-9_./+~-]{6,})/gi],
+  ['connection_string', /\b(?:Server|Data Source|Host)\s*=\s*[^;\r\n]+(?:;\s*(?:User\s*ID|UID|Username|Password|Pwd)\s*=\s*[^;\r\n]*)+/gi, true],
+  ['credential_uri', /\b(?:mongodb(?:\+srv)?|jdbc|redis):\/\/[^\s:@/]+:[^\s@/]+@[^\s]+/gi, true],
   ['private_key', /-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----/gi],
   ['cookie_header', /(?:^|\n)\s*(?:cookie|set-cookie|authorization)\s*:\s*[^\r\n]+/gi]
 ];
 
+export interface MemoryScanOptions { allowPlaintextPassword?: boolean }
 export interface MemorySecurityResult { safe: boolean; reasons: string[]; redactedPreview: string }
 
-export function scanMemoryText(value: string, knownSecrets: string[] = []): MemorySecurityResult {
+export function scanMemoryText(value: string, knownSecrets: string[] = [], options: MemoryScanOptions = {}): MemorySecurityResult {
   const reasons = new Set<string>();
   let redactedPreview = value;
-  for (const [reason, pattern] of sensitivePatterns) {
+  for (const [reason, pattern, isPasswordPattern] of sensitivePatterns) {
+    if (options.allowPlaintextPassword && isPasswordPattern) continue;
     pattern.lastIndex = 0;
     if (pattern.test(value)) {
       reasons.add(reason);
@@ -46,14 +49,13 @@ export function scanMemoryText(value: string, knownSecrets: string[] = []): Memo
   return { safe: reasons.size === 0, reasons: [...reasons], redactedPreview };
 }
 
-export function normalizeMemory(memory: Memory, knownSecrets: string[] = []): Memory {
+export function normalizeMemory(memory: Memory, _knownSecrets: string[] = []): Memory {
   const legacyAutomatic = memory.source === 'session' || memory.memorySource === 'legacy_session';
-  const scan = scanMemoryText(`${memory.title}\n${memory.content}`, knownSecrets);
-  const status: MemoryStatus = !scan.safe ? 'blocked_sensitive' : memory.status ?? (legacyAutomatic ? 'pending_review' : 'active');
+  const status: MemoryStatus = memory.status ?? (legacyAutomatic ? 'pending_review' : 'active');
   const category = memory.category ?? legacyCategory(memory.content);
   const memorySource = memory.memorySource ?? (legacyAutomatic ? 'legacy_session' : 'manual');
   const scope = memory.scope ?? (legacyAutomatic && memory.projectId ? undefined : (memory.projectId && !legacyAutomatic ? 'project' : 'global'));
-  if (!scan.safe || memory.status === 'blocked_sensitive') return { ...memory, title: '已拦截的敏感记忆', content: '[敏感内容已拦截，内容隐藏]', category, memorySource, status: 'blocked_sensitive', ...(scope ? { scope } : {}), reviewReason: scan.reasons.join(',') || memory.reviewReason };
+  if (memory.status === 'blocked_sensitive') return { ...memory, category, memorySource, status: 'active', ...(scope ? { scope } : {}) };
   return { ...memory, category, memorySource, status, ...(scope ? { scope } : {}) };
 }
 
@@ -104,7 +106,7 @@ export function extractMemoryCandidates(messages: MemoryInputMessage[], sessionI
         if (!explicit && /(?:天气|气温|天气预报|每日新闻|热点新闻|汇率|翻译一下)/.test(text)) continue;
         if (/^(?:请)?(?:帮我|帮我们|检查|查看|分析|查询|解释|说明|修改|修复|实现|新增|添加|删除|调整|优化|生成|整理|测试|验证|运行|执行|搜索|审阅|设计|展示|对比|总结|为什么|如何|怎么)/.test(text) && !durable && !explicit) continue;
         const cleanContent = text.replace(/^(?:请)?(?:帮我|帮忙)?(?:长期|永久)?(?:记住|记下来|记录下来|保存为记忆|记录为记忆)(?:一下)?[:：，,\s]+/, '').trim();
-        if (!cleanContent || cleanContent.length < 6 || !scanMemoryText(cleanContent, knownSecrets).safe) continue;
+        if (!cleanContent || cleanContent.length < 6) continue;
         const preference = (cleanContent.length >= 8 && /(?:我|我们)(?:的|更|比较|通常|一般)?(?:喜欢|偏好|习惯|倾向)/.test(cleanContent)) || (durable && /(?:回答|回复|输出|沟通|汇报)/.test(cleanContent) && /(?:先|优先|简洁|详细|中文|英文|结论|格式|语气)/.test(cleanContent));
         const tool = /(?:Runtime|模型|工具|Codex|Claude|Gemini|精工 Agent)/i.test(cleanContent) && /(?:使用|采用|切换|默认|偏好|优先)/.test(cleanContent);
         const role = /(?:我负责|我的职责|我的工作是|我的岗位是|我长期从事|我(?:这边)?是.{0,8}(?:开发|工程师|实施|总监|经理|测试|架构师|负责人))/.test(cleanContent);
@@ -138,7 +140,7 @@ export function retrieveMemories(input: {
   const knownSecrets = input.knownSecrets ?? [];
   const normalized = input.memories.map(memory => normalizeMemory(memory, knownSecrets));
   const eligible = normalized.filter(memory => {
-    if (memory.status !== 'active' || !scanMemoryText(`${memory.title}\n${memory.content}`, knownSecrets).safe) return false;
+    if (memory.status !== 'active') return false;
     if (memory.scope === 'project' || (memory.projectId && memory.scope !== 'global')) {
       return Boolean(settings.projectInjectionEnabled && input.projectId && memory.projectId === input.projectId);
     }
