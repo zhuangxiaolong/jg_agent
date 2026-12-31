@@ -500,7 +500,7 @@ export function useSessionActions(options: {
     try {
       const result = await api.sendTurn(id, text, attachmentIds);
       if (selectedSessionRef.current === id && result?.queued) setNotice('补充任务已排队，将在当前任务结束后依次执行。');
-      else if (selectedSessionRef.current === id && result?.steered) setNotice('补充任务已发送到当前运行任务。');
+      else if (selectedSessionRef.current === id && result?.steered) setNotice('补充任务已直接插队发送到当前运行任务。');
       const next = await refresh();
       reconcileRunningSessions(next);
       if (!result?.queued && !result?.steered && !(next.activeSessionIds ?? []).includes(id)) clearSessionRunning(id);
@@ -540,7 +540,7 @@ export function useSessionActions(options: {
     try {
       const result = await api.sendTurn(id, text, []);
       if (selectedSessionRef.current === id && result?.queued) setNotice('补充任务已排队，将在当前任务结束后依次执行。');
-      else if (selectedSessionRef.current === id && result?.steered) setNotice('补充任务已发送到当前运行任务。');
+      else if (selectedSessionRef.current === id && result?.steered) setNotice('补充任务已直接插队发送到当前运行任务。');
       const next = await refresh();
       reconcileRunningSessions(next);
       if (!result?.queued && !result?.steered && !(next.activeSessionIds ?? []).includes(id)) clearSessionRunning(id);

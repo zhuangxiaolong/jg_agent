@@ -1271,23 +1271,24 @@ export class SessionTurnService {
       if (runs.get(session.id)?.cancelled) throw new Error('当前任务正在停止，请等待停止完成后再发送');
       const active = runs.get(session.id);
       const adapter = active && runtimes.getForTicket(active);
-      if (!attachments.length && active && adapter?.steerTurn && session.runtimeThreadId && !this.deps.terminalSessions.has(session.id) && !followups.isDispatching(session.id) && !followups.pending(session.id).length) {
+      if (active && adapter?.steerTurn && session.runtimeThreadId && !this.deps.terminalSessions.has(session.id) && !followups.isDispatching(session.id)) {
         runs.assertCurrent(active);
+        const steerPrompt = attachments.length ? prompt : parsed.prompt;
         const submission = this.trackSessionSteer(session.id, (async () => {
-          if (await adapter.steerTurn!(session.runtimeThreadId!, parsed.prompt, session.workspacePath)) {
+          if (await adapter.steerTurn!(session.runtimeThreadId!, steerPrompt, session.workspacePath)) {
             this.deps.emit(session.id, 'user', parsed.prompt, `steered-turn:${session.id}:${active.startedAt}`);
             if (!runs.isCurrent(active) || active.cancelled || this.deps.terminalOutcomes.has(session.id)) {
               this.deps.emit(session.id, 'status', '补充任务已发送，但当前任务已停止，执行情况未确认。');
               throw new Error('Runtime 已接收补充，但当前任务已停止；执行情况未确认，原文已保留，请核对后再决定是否重发');
             }
-            this.deps.emit(session.id, 'status', '补充任务已发送到当前运行任务。');
+            this.deps.emit(session.id, 'status', '补充任务已直接插队发送到当前运行任务。');
             return { queued: false, steered: true } as const;
           }
           const terminalOutcome = this.deps.terminalOutcomes.get(session.id);
           if (active.cancelled || (terminalOutcome && terminalOutcome !== 'completed') || (!runs.isCurrent(active) && terminalOutcome !== 'completed')) {
             throw new Error('当前任务已结束，本次补充未发送，请重新发送');
           }
-          followups.enqueue(session.id, parsed.prompt);
+          followups.enqueue(session.id, parsed.prompt, attachments.length ? attachments : undefined);
           void followups.drain(session.id);
           return { queued: true } as const;
         })());

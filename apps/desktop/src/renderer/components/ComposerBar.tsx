@@ -138,7 +138,7 @@ export const ComposerBar = memo(function ComposerBar(props: ComposerBarProps) {
           </> : <label className="session-branch-picker" title="选择当前会话的交付项目"><Icon name="folder" /><select aria-label="当前会话交付项目" value={bindDeliveryProjectId} onChange={event => onBindDeliveryProject(event.target.value)} disabled={running || !!busy}><option value="">不归属项目</option>{data?.deliveryProjects?.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
         </div>
         {running && <button className="cancel-button" type="button" onClick={onCancel}><Icon name="stop" />停止</button>}
-        <button className="send-button" type="submit" disabled={runtimeRetired || (!prompt.trim() && !conversationAttachments.length) || !(sessionRuntimeHealth?.compatible || sessionRuntimeHealth?.warmingUp) || projectBindingChanged || !!busy} aria-label="发送任务" title={projectBindingChanged ? '请先应用项目选择' : running ? conversationAttachments.length ? '排队发送补充任务（Enter；本轮结束后执行）' : runtimeCapabilities.steerTurn ? '补充当前任务（Enter；引导本轮）' : '补充当前任务（Enter；不支持即时补充时排队执行）' : '发送任务（Enter）'}><Icon name="arrow" /></button>
+        <button className="send-button" type="submit" disabled={runtimeRetired || (!prompt.trim() && !conversationAttachments.length) || !(sessionRuntimeHealth?.compatible || sessionRuntimeHealth?.warmingUp) || projectBindingChanged || !!busy} aria-label="发送任务" title={projectBindingChanged ? '请先应用项目选择' : running ? runtimeCapabilities.steerTurn ? '直接插队补充当前任务（Enter；即时引导本轮）' : '补充当前任务（Enter；不支持即时补充时排队执行）' : '发送任务（Enter）'}><Icon name="arrow" /></button>
       </div>
     </form>
     <div className="composer-caption"><div className="composer-caption-controls">
