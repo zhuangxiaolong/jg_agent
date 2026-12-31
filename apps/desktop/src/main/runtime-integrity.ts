@@ -5,6 +5,7 @@ import type { Stats } from 'node:fs';
 import path from 'node:path';
 import type { RuntimeKind } from '../../../../packages/domain/src';
 import { validateWindowsX64Executable } from '../../../../scripts/windows-executable.mjs';
+import { hashFilesWithRust, resolveFastToolsBinary } from '../../../../packages/rust-accel/src';
 
 const requiredFiles: Partial<Record<RuntimeKind, string[]>> = {
   jinggong: [
@@ -191,27 +192,52 @@ export async function verifyRuntimeManifestAsync(root: string, kind: RuntimeKind
   const actualFiles = (await listPackageFilesAsync(absoluteRoot, directories)).sort();
   const listedFiles = [...expected.keys()].sort();
   assertManifestFileSetMatches(kind, absoluteRoot, actualFiles, listedFiles);
-  const buffer = Buffer.alloc(1024 * 1024);
-  for (const [relative, expectedHash] of expected) {
+  // 先对所有条目做类型/符号链接/路径边界预检，并记录校验前元数据快照
+  const snapshots = new Map<string, { target: string; metadata: Stats }>();
+  for (const [relative] of expected) {
     const target = path.resolve(absoluteRoot, ...relative.split('/'));
     if (!target.toLowerCase().startsWith(`${absoluteRoot}${path.sep}`.toLowerCase())) throw new Error(`运行时清单路径非法：${relative}`);
     const metadata = await lstat(target);
     if (!metadata.isFile() || metadata.isSymbolicLink() || (metadata.size === 0 && (kind !== 'antigravity_sdk' || relative === entrypoint))) throw new Error(`运行时资源缺失、为空或不是普通文件：${relative}`);
-    const file = await open(target, 'r');
+    snapshots.set(relative, { target, metadata });
+  }
+  // 优先使用 Rust jg-fast-tools 多线程并行计算 SHA-256，不可用或失败时回退 Node.js 流式哈希
+  let rustHashes: Map<string, string> | undefined;
+  if (expected.size > 0 && resolveFastToolsBinary()) {
     try {
-      if (!sameFile(metadata, await file.stat())) throw new Error(`运行时资源在校验期间发生变化：${relative}`);
-      const hash = createHash('sha256');
-      let offset = 0;
-      while (offset < metadata.size) {
-        const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, metadata.size - offset), offset);
-        if (!bytesRead) throw new Error(`运行时资源在校验期间发生变化：${relative}`);
-        hash.update(buffer.subarray(0, bytesRead)); offset += bytesRead;
+      const response = await hashFilesWithRust({ root: absoluteRoot, files: [...expected.keys()] });
+      if (response.results.length === expected.size && response.results.every(item => !item.error && typeof item.sha256 === 'string')) {
+        rustHashes = new Map(response.results.map(item => [item.path, item.sha256!]));
       }
-      if (hash.digest('hex') !== expectedHash) throw new Error(`运行时完整性校验失败：${relative}`);
-      if (kind === 'claude_agent_sdk' && relative === entrypoint) await validateWindowsX64ExecutableAsync(file, metadata.size);
-      if (!sameFile(metadata, await file.stat())) throw new Error(`运行时资源在校验期间发生变化：${relative}`);
+    } catch { rustHashes = undefined; }
+  }
+  const buffer = rustHashes ? undefined : Buffer.alloc(1024 * 1024);
+  for (const [relative, expectedHash] of expected) {
+    const { target, metadata } = snapshots.get(relative)!;
+    if (rustHashes) {
+      if (rustHashes.get(relative) !== expectedHash) throw new Error(`运行时完整性校验失败：${relative}`);
+      if (kind === 'claude_agent_sdk' && relative === entrypoint) {
+        const file = await open(target, 'r');
+        try { await validateWindowsX64ExecutableAsync(file, metadata.size); } finally { await file.close(); }
+      }
       await assertUnchanged(target, metadata);
-    } finally { await file.close(); }
+    } else {
+      const file = await open(target, 'r');
+      try {
+        if (!sameFile(metadata, await file.stat())) throw new Error(`运行时资源在校验期间发生变化：${relative}`);
+        const hash = createHash('sha256');
+        let offset = 0;
+        while (offset < metadata.size) {
+          const { bytesRead } = await file.read(buffer!, 0, Math.min(buffer!.length, metadata.size - offset), offset);
+          if (!bytesRead) throw new Error(`运行时资源在校验期间发生变化：${relative}`);
+          hash.update(buffer!.subarray(0, bytesRead)); offset += bytesRead;
+        }
+        if (hash.digest('hex') !== expectedHash) throw new Error(`运行时完整性校验失败：${relative}`);
+        if (kind === 'claude_agent_sdk' && relative === entrypoint) await validateWindowsX64ExecutableAsync(file, metadata.size);
+        if (!sameFile(metadata, await file.stat())) throw new Error(`运行时资源在校验期间发生变化：${relative}`);
+        await assertUnchanged(target, metadata);
+      } finally { await file.close(); }
+    }
   }
   await assertUnchanged(manifestPath, manifestMetadata);
   for (const [directory, metadata] of directories) await assertUnchanged(directory, metadata);

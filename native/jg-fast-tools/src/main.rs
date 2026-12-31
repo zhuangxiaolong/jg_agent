@@ -3,6 +3,7 @@ mod p2_tokenizer;
 mod p3_docs;
 mod v2_ops;
 mod v3_ops;
+mod v4_ops;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -156,6 +157,36 @@ fn dispatch(op: &str, payload: Value) -> Result<Value, String> {
             let res = v3_ops::query_inverted_index(req)?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
+        "hash-files" => {
+            let req: v4_ops::HashFilesRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid hash-files payload: {}", e))?;
+            let res = v4_ops::hash_files(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "zip-create" => {
+            let req: v4_ops::ZipCreateRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid zip-create payload: {}", e))?;
+            let res = v4_ops::zip_create(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "zip-extract" => {
+            let req: v4_ops::ZipExtractRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid zip-extract payload: {}", e))?;
+            let res = v4_ops::zip_extract(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "clipboard-set-files" => {
+            let req: v4_ops::ClipboardSetFilesRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid clipboard-set-files payload: {}", e))?;
+            let res = v4_ops::clipboard_set_files(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "list-files" => {
+            let req: v4_ops::ListFilesRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid list-files payload: {}", e))?;
+            let res = v4_ops::list_files(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
         other => Err(format!("unknown operation: {}", other)),
     }
 }
@@ -211,7 +242,7 @@ fn main() {
     }
     if cmd == "--help" || cmd == "-h" {
         println!("jg-fast-tools {} — 精工Agent Rust Sidecar (P1/P2/P3)", VERSION);
-        println!("Commands: serve | ping | scan | parse-csharp | check-credentials | tokenize-fts | extract-symbols | context-terms | build-fts-query | parse-manual | search-dictionary | search-text | index-repo | parse-manual-file | search-dict-file | diff-manifest | search-log-mmap | parse-office-stream | index-build | index-query");
+        println!("Commands: serve | ping | scan | parse-csharp | check-credentials | tokenize-fts | extract-symbols | context-terms | build-fts-query | parse-manual | search-dictionary | search-text | index-repo | parse-manual-file | search-dict-file | diff-manifest | search-log-mmap | parse-office-stream | index-build | index-query | hash-files | zip-create | zip-extract | clipboard-set-files | list-files");
         return;
     }
     if cmd == "serve" {

@@ -4,6 +4,7 @@ import { constants, watch, type FSWatcher } from 'node:fs';
 import { lstat, mkdir, open, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ContextFragment } from './types';
+import { listFilesWithRust, resolveFastToolsBinary } from '../../rust-accel/src';
 
 export interface WorkspaceIndexIdentity { workspaceId: string; repositoryId: string; worktreeId: string; root: string }
 export interface WorkspaceIndexStatus {
@@ -80,6 +81,13 @@ async function checkedFile(root: string, relative: string): Promise<IndexedFile 
   } finally { await handle.close(); }
 }
 async function gitFiles(root: string): Promise<string[]> {
+  // 优先使用 Rust ignore::WalkBuilder 高速枚举（遵守 .gitignore 与 exclude，免 spawn git.exe）。
+  if (resolveFastToolsBinary()) {
+    try {
+      const result = await listFilesWithRust({ root, maxFiles: MAX_FILES + 5000 });
+      if (!result.truncated && result.files.length > 0) return result.files;
+    } catch { /* 回退到 git ls-files */ }
+  }
   // Git 原生实现处理嵌套 .gitignore、否定规则和仓库 exclude；不自行猜测忽略语义。
   return new Promise((resolve, reject) => execFile('git', ['-c', 'core.fsmonitor=false', '-C', root, 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], { windowsHide: true, timeout: 20000, maxBuffer: 8 * 1024 * 1024, encoding: 'utf8', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } }, (error, stdout) => {
     if (error) reject(new Error('Git 文件清单不可用，保持原有文件工具搜索')); else resolve([...new Set(stdout.split('\0').filter(Boolean))]);

@@ -9,6 +9,7 @@ import { MAX_JIRA_IMAGE_BYTES } from '../../../../packages/jira-connector/src';
 import { readDocumentTextFile, SUPPORTED_DOCUMENT_TEXT_EXTENSIONS } from '../../../../packages/knowledge/src';
 import type { LocalStore } from '../../../../packages/storage/src';
 import type { ConversationAttachmentSource } from './ipc/context';
+import { clipboardSetFilesWithRust, resolveFastToolsBinary } from '../../../../packages/rust-accel/src';
 
 const execFileAsync = promisify(execFile);
 const MAX_CONVERSATION_DOCUMENT_PARSE_BYTES = 100 * 1024 * 1024;
@@ -44,6 +45,12 @@ export function isMarkdownAttachmentName(filename: string): boolean {
 
 async function writeFileToOsClipboard(filePath: string): Promise<void> {
   if (process.platform === 'win32') {
+    if (resolveFastToolsBinary()) {
+      try {
+        await clipboardSetFilesWithRust({ files: [filePath] });
+        return;
+      } catch { /* 回退到 PowerShell STA 方式 */ }
+    }
     await execFileAsync('powershell.exe', [
       '-NoProfile',
       '-NonInteractive',

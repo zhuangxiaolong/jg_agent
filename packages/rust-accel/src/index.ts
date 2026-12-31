@@ -539,3 +539,65 @@ export function queryInvertedIndexWithRust(input: {
 }): Promise<RustIndexQueryResponse> {
   return callFastToolsAsync<RustIndexQueryResponse>('index-query', input, 20_000);
 }
+
+export interface RustHashFilesResponse {
+  results: Array<{ path: string; size?: number; sha256?: string; error?: string }>;
+}
+
+export function hashFilesWithRust(input: {
+  root?: string;
+  files: string[];
+}): Promise<RustHashFilesResponse> {
+  return callFastToolsAsync<RustHashFilesResponse>('hash-files', input, 120_000);
+}
+
+export interface RustZipCreateResponse {
+  outputPath: string;
+  files: number;
+  bytes: number;
+}
+
+export function zipCreateWithRust(input: {
+  outputPath: string;
+  entries: Array<{ path: string; name?: string }>;
+}): Promise<RustZipCreateResponse> {
+  return callFastToolsAsync<RustZipCreateResponse>('zip-create', input, 120_000);
+}
+
+export interface RustZipExtractResponse {
+  outputDir: string;
+  files: number;
+  bytes: number;
+}
+
+export function zipExtractWithRust(input: {
+  zipPath: string;
+  outputDir: string;
+  maxFiles?: number;
+  maxBytes?: number;
+}): Promise<RustZipExtractResponse> {
+  return callFastToolsAsync<RustZipExtractResponse>('zip-extract', input, 120_000);
+}
+
+export interface RustClipboardSetFilesResponse {
+  ok: boolean;
+  count: number;
+}
+
+export function clipboardSetFilesWithRust(input: {
+  files: string[];
+}): Promise<RustClipboardSetFilesResponse> {
+  return callFastToolsAsync<RustClipboardSetFilesResponse>('clipboard-set-files', input, 10_000);
+}
+
+export interface RustListFilesResponse {
+  files: string[];
+  truncated: boolean;
+}
+
+export function listFilesWithRust(input: {
+  root: string;
+  maxFiles?: number;
+}): Promise<RustListFilesResponse> {
+  return callFastToolsAsync<RustListFilesResponse>('list-files', input, 30_000);
+}
