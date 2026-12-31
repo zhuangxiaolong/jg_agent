@@ -247,6 +247,7 @@ export class SettingsRepository {
       bottomHeight: Number.isInteger(value?.bottomHeight) && value.bottomHeight! >= 100 && value.bottomHeight! <= 480 ? value.bottomHeight : 180,
       ...(Number.isInteger(value?.composerHeight) && value.composerHeight! >= 80 && value.composerHeight! <= 400 ? { composerHeight: value.composerHeight } : {}),
       ...(Number.isInteger(value?.standaloneSessionsHeight) && value.standaloneSessionsHeight! >= 15 && value.standaloneSessionsHeight! <= 75 ? { standaloneSessionsHeight: value.standaloneSessionsHeight } : {}),
+      ...(Number.isInteger(value?.browserWidthPercent) && value.browserWidthPercent! >= 25 && value.browserWidthPercent! <= 80 ? { browserWidthPercent: value.browserWidthPercent } : {}),
     };
   }
 
@@ -266,6 +267,10 @@ export class SettingsRepository {
     if (layout.standaloneSessionsHeight !== undefined) {
       if (!Number.isInteger(layout.standaloneSessionsHeight) || layout.standaloneSessionsHeight < 15 || layout.standaloneSessionsHeight > 75) throw new Error('独立会话区域尺寸超出允许范围');
       value.standaloneSessionsHeight = layout.standaloneSessionsHeight;
+    }
+    if (layout.browserWidthPercent !== undefined) {
+      if (!Number.isInteger(layout.browserWidthPercent) || layout.browserWidthPercent < 25 || layout.browserWidthPercent > 80) throw new Error('浏览器面板比例超出允许范围');
+      value.browserWidthPercent = layout.browserWidthPercent;
     }
     this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['layout', JSON.stringify(value)]));
   }

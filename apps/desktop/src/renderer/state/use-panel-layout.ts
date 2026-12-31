@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKe
 import type { DesktopApi, LayoutPreferences, WorkMode } from '../../../../../packages/domain/src';
 import { defaultLayout, message } from '../utils/session-format';
 
-export type ResizeKind = 'left' | 'right' | 'composer' | 'standalone';
+export type ResizeKind = 'left' | 'right' | 'composer' | 'standalone' | 'browser';
 interface PanelResizeDrag { kind: ResizeKind; startX: number; startY: number; startValue: number; latest: number; pointerId: number; handle: HTMLButtonElement }
 
 export function layoutForMode(layout: LayoutPreferences, mode: WorkMode): LayoutPreferences {
@@ -11,11 +11,11 @@ export function layoutForMode(layout: LayoutPreferences, mode: WorkMode): Layout
 }
 
 function resizeValue(kind: ResizeKind, current: LayoutPreferences) {
-  return kind === 'left' ? current.leftWidth ?? 220 : kind === 'right' ? current.rightWidth ?? 420 : kind === 'composer' ? current.composerHeight ?? 110 : current.standaloneSessionsHeight ?? 30;
+  return kind === 'left' ? current.leftWidth ?? 220 : kind === 'right' ? current.rightWidth ?? 420 : kind === 'composer' ? current.composerHeight ?? 110 : kind === 'standalone' ? current.standaloneSessionsHeight ?? 30 : current.browserWidthPercent ?? 58;
 }
 
 function resizePatch(kind: ResizeKind, value: number): Partial<LayoutPreferences> {
-  return kind === 'left' ? { leftWidth: value } : kind === 'right' ? { rightWidth: value } : kind === 'composer' ? { composerHeight: value } : { standaloneSessionsHeight: value };
+  return kind === 'left' ? { leftWidth: value } : kind === 'right' ? { rightWidth: value } : kind === 'composer' ? { composerHeight: value } : kind === 'standalone' ? { standaloneSessionsHeight: value } : { browserWidthPercent: value };
 }
 
 export function usePanelLayout(options: {
@@ -52,6 +52,12 @@ export function usePanelLayout(options: {
 
   const resizeBounds = useCallback((kind: ResizeKind) => {
     const current = layoutRef.current;
+    if (kind === 'browser') {
+      const available = document.querySelector('.workspace-body')?.clientWidth ?? window.innerWidth;
+      const min = Math.max(25, Math.min(80, available > 0 ? Math.ceil((320 / available) * 100) : 25));
+      const max = Math.max(min, Math.min(80, available > 0 ? Math.floor(((available - 300) / available) * 100) : 80));
+      return { min, max };
+    }
     const min = kind === 'left' ? 200 : kind === 'right' ? 320 : kind === 'composer' ? 80 : 15;
     let max = kind === 'left' ? 520 : kind === 'right' ? 840 : kind === 'composer' ? 400 : 75;
     if (kind === 'left' || kind === 'right') {
@@ -96,20 +102,20 @@ export function usePanelLayout(options: {
     const handle = event.currentTarget;
     resizeDrag.current = { kind, startX: event.clientX, startY: event.clientY, startValue, latest: startValue, pointerId: event.pointerId, handle };
     handle.dataset.resizing = 'true';
-    document.body.dataset.resizing = kind === 'left' || kind === 'right' ? 'column' : 'row';
+    document.body.dataset.resizing = kind === 'left' || kind === 'right' || kind === 'browser' ? 'column' : 'row';
     handle.setPointerCapture(event.pointerId);
   }, []);
 
   const adjustResize = useCallback((kind: ResizeKind, event: ReactKeyboardEvent<HTMLButtonElement>) => {
     if (event.key === 'Home') {
       event.preventDefault();
-      changeLayout(resizePatch(kind, kind === 'left' ? 220 : kind === 'right' ? 420 : kind === 'composer' ? 110 : 30));
+      changeLayout(resizePatch(kind, kind === 'left' ? 220 : kind === 'right' ? 420 : kind === 'composer' ? 110 : kind === 'standalone' ? 30 : 58));
       return;
     }
-    const step = kind === 'standalone' ? (event.shiftKey ? 10 : 5) : event.shiftKey ? 40 : 12;
+    const step = kind === 'standalone' || kind === 'browser' ? (event.shiftKey ? 10 : 5) : event.shiftKey ? 40 : 12;
     let delta = 0;
     if (kind === 'left') delta = event.key === 'ArrowRight' ? step : event.key === 'ArrowLeft' ? -step : 0;
-    else if (kind === 'right') delta = event.key === 'ArrowLeft' ? step : event.key === 'ArrowRight' ? -step : 0;
+    else if (kind === 'right' || kind === 'browser') delta = event.key === 'ArrowLeft' ? step : event.key === 'ArrowRight' ? -step : 0;
     else delta = event.key === 'ArrowUp' ? step : event.key === 'ArrowDown' ? -step : 0;
     if (!delta) return;
     event.preventDefault();
@@ -127,12 +133,16 @@ export function usePanelLayout(options: {
         const sidebarHeight = document.querySelector<HTMLElement>('#project-sidebar')?.clientHeight ?? window.innerHeight;
         const deltaPercent = sidebarHeight > 0 ? (drag.startY - event.clientY) / sidebarHeight * 100 : 0;
         drag.latest = Math.max(min, Math.min(max, Math.round(drag.startValue + deltaPercent)));
+      } else if (drag.kind === 'browser') {
+        const workspaceWidth = document.querySelector<HTMLElement>('.workspace-body')?.clientWidth ?? window.innerWidth;
+        const deltaPercent = workspaceWidth > 0 ? (drag.startX - event.clientX) / workspaceWidth * 100 : 0;
+        drag.latest = Math.max(min, Math.min(max, Math.round(drag.startValue + deltaPercent)));
       } else {
         const delta = drag.kind === 'left' ? event.clientX - drag.startX : drag.kind === 'right' ? drag.startX - event.clientX : drag.startY - event.clientY;
         drag.latest = Math.max(min, Math.min(max, Math.round(drag.startValue + delta)));
       }
-      const variable = drag.kind === 'left' ? '--sidebar-width' : drag.kind === 'right' ? '--inspector-width' : drag.kind === 'composer' ? '--composer-height' : '--standalone-height';
-      const unit = drag.kind === 'standalone' ? '%' : 'px';
+      const variable = drag.kind === 'left' ? '--sidebar-width' : drag.kind === 'right' ? '--inspector-width' : drag.kind === 'composer' ? '--composer-height' : drag.kind === 'standalone' ? '--standalone-height' : '--browser-width';
+      const unit = drag.kind === 'standalone' || drag.kind === 'browser' ? '%' : 'px';
       document.querySelector<HTMLElement>('.dock-layout')?.style.setProperty(variable, `${drag.latest}${unit}`);
     }
     function finish(event: PointerEvent) {

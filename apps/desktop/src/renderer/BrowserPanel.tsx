@@ -1,10 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import type { BrowserAction, BrowserPanelState, DesktopApi } from '../../../../packages/domain/src';
 import { Icon } from './ui';
 import './browser-panel.css';
 
-export function BrowserPanel({ api, state, suspended, onClose, onError }: {
-  api: DesktopApi; state: BrowserPanelState; suspended: boolean; onClose: () => void; onError: (error: unknown) => void;
+export function BrowserPanel({ api, state, widthPercent, suspended, onClose, onError, onBeginResize, onAdjustResize, onResetWidth }: {
+  api: DesktopApi; state: BrowserPanelState; widthPercent: number; suspended: boolean; onClose: () => void; onError: (error: unknown) => void;
+  onBeginResize: (event: ReactPointerEvent<HTMLButtonElement>) => void;
+  onAdjustResize: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
+  onResetWidth: () => void;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const addressFocused = useRef(false);
@@ -59,6 +62,7 @@ export function BrowserPanel({ api, state, suspended, onClose, onError }: {
     void perform({ action: 'open', url: /^[a-z][a-z\d+.-]*:/i.test(value) ? value : `https://${value}` });
   }
   return <section id="browser-panel" className="browser-panel" role="region" aria-label="会话浏览器">
+    <button type="button" className="panel-resize-handle browser-resize-handle" role="separator" aria-label="调整浏览器面板比例" aria-orientation="vertical" aria-valuemin={25} aria-valuemax={80} aria-valuenow={widthPercent} title="拖动调整浏览器面板比例，双击恢复默认 58%" onPointerDown={onBeginResize} onKeyDown={onAdjustResize} onDoubleClick={onResetWidth} />
     <div className="browser-panel-header"><span><Icon name="box" /><strong>浏览器</strong><small>与当前会话共享</small></span><button type="button" className="icon-button" aria-label="收起浏览器" title="收起浏览器，保留页面" onClick={onClose}><Icon name="close" /></button></div>
     <div className="browser-toolbar">
       <button type="button" className="icon-button browser-history" aria-label="后退" title="后退" disabled={!activeTab?.canGoBack} onClick={() => { void perform({ action: 'back' }); }}>←</button>

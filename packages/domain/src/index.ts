@@ -321,6 +321,7 @@ export interface LayoutPreferences {
   bottomHeight?: number;
   composerHeight?: number;
   standaloneSessionsHeight?: number;
+  browserWidthPercent?: number;
 }
 export interface JiraSettings { baseUrl: string; account: string; hasPassword: boolean; projectKey?: string; dateFieldId?: string }
 export interface WeComTargetSummary {

@@ -87,6 +87,23 @@ test('独立会话区域高度默认30%，支持持久化并限制在15%至75%',
   } finally { store.close(); await rm(root, { recursive: true, force: true }); }
 });
 
+test('内置浏览器面板比例默认58%，支持持久化并限制在25%至80%', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'jinggong-layout-browser-'));
+  const filename = path.join(root, 'agent.db'); let store = await LocalStore.open(filename);
+  try {
+    assert.equal(store.getLayout().browserWidthPercent, undefined);
+    const layout = { ...store.getLayout(), browserWidthPercent: 45 };
+    assert.equal(layoutSchema.safeParse(layout).success, true);
+    store.saveLayout(layout);
+    assert.equal(store.getLayout().browserWidthPercent, 45);
+    store.close(); store = await LocalStore.open(filename);
+    assert.equal(store.getLayout().browserWidthPercent, 45);
+    assert.equal(layoutSchema.safeParse({ ...layout, browserWidthPercent: 24 }).success, false);
+    assert.equal(layoutSchema.safeParse({ ...layout, browserWidthPercent: 81 }).success, false);
+    assert.throws(() => store.saveLayout({ ...layout, browserWidthPercent: 81 }), /浏览器面板比例/);
+  } finally { store.close(); await rm(root, { recursive: true, force: true }); }
+});
+
 test('重命名项目统一历史自动标题，保留普通会话和自定义标题', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'jinggong-default-mode-'));
   const store = await LocalStore.open(path.join(root, 'agent.db'));
