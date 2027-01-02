@@ -124,10 +124,10 @@ export const ComposerBar = memo(function ComposerBar(props: ComposerBarProps) {
     {!configuredProvider?.hasKey && <button className="setup-notice" onClick={() => setSessionSettingsOpen(true)}><Icon name="settings" /><span>当前会话尚未配置中转站凭据</span><Icon name="chevron" /></button>}
     {(isAntigravityRuntime(sessionRuntimeKind) || sessionRuntimeKind === 'antigravity_cli') && sessionRuntimeHealth && !sessionRuntimeHealth.compatible && !sessionRuntimeHealth.warmingUp && <p className="field-hint" role="status">{sessionRuntimeHealth.detail}</p>}
     {sessionRuntimeHealth?.warmingUp && <p className="field-hint" role="status">本地组件后台预热中，可直接发送任务。</p>}
-    {sessionStatus === 'interrupted' && !running && onContinueWork && (
-      <div className="interrupted-notice" role="status">
+    {(sessionStatus === 'interrupted' || sessionStatus === 'failed') && !running && onContinueWork && (
+      <div className={`interrupted-notice${sessionStatus === 'failed' ? ' is-failed' : ''}`} role="status">
         <Icon name="alert" />
-        <span>当前会话已中断</span>
+        <span>{sessionStatus === 'failed' ? '当前会话执行失败' : '当前会话已中断'}</span>
         <button
           type="button"
           className="primary-button interrupted-continue-button"

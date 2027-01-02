@@ -563,6 +563,12 @@ html[data-theme="grass"] .em-tl-running .em-tl-meta {
   font-size: 11px;
 }
 
+.em-tools-more {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding-left: 6px;
+}
+
 /* 高级性能与诊断折叠区（保留原全部诊断能力） */
 .em-advanced-section {
   margin: 0;

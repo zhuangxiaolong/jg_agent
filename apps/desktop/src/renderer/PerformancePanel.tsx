@@ -77,6 +77,7 @@ export const PerformancePanel = memo(function PerformancePanel({
   const [busy, setBusy] = useState(false);
   const [plan, setPlan] = useState<TestPlan>();
   const [toolsExpanded, setToolsExpanded] = useState(true);
+  const [showAllTools, setShowAllTools] = useState(false);
   const [backgroundExpanded, setBackgroundExpanded] = useState(false);
   const [expandedToolId, setExpandedToolId] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -85,7 +86,7 @@ export const PerformancePanel = memo(function PerformancePanel({
   useEffect(() => {
     let active = true;
     lastFingerprints.current = { report: '', index: '', plans: '' };
-    setReport(undefined); setIndex(undefined); setPlan(undefined); setPlans([]); setExpandedToolId(null);
+    setReport(undefined); setIndex(undefined); setPlan(undefined); setPlans([]); setExpandedToolId(null); setShowAllTools(false);
     if (!session || !api.performance) return;
     const service = api.performance, id = session.id;
     const refresh = async () => {
@@ -173,6 +174,9 @@ export const PerformancePanel = memo(function PerformancePanel({
 
   const filledDots = Math.round((model.progressPercent / 100) * PROGRESS_DOT_COUNT);
   const visibleBackground = backgroundExpanded ? model.backgroundTasks : model.backgroundTasks.slice(0, 1);
+  const TOOL_CALL_PREVIEW_LIMIT = 5;
+  const hiddenToolCount = Math.max(0, model.toolCalls.length - TOOL_CALL_PREVIEW_LIMIT);
+  const visibleToolCalls = showAllTools || hiddenToolCount === 0 ? model.toolCalls : model.toolCalls.slice(0, TOOL_CALL_PREVIEW_LIMIT);
 
   return <section className="performance-panel em-monitor" aria-label="会话执行监控">
     {error && <p className="inline-error" role="alert">{error}</p>}
@@ -254,22 +258,25 @@ export const PerformancePanel = memo(function PerformancePanel({
         </span>
       </div>
 
-      {toolsExpanded && (model.toolCalls.length > 0 ? <ol className="em-timeline" aria-label="工具调用时间线">
-        {model.toolCalls.map(item => {
-          const expanded = expandedToolId === item.id;
-          return <li key={item.id} className={`em-tl-item em-tl-${item.status}`}>
-            <button type="button" className="em-tl-row" onClick={() => setExpandedToolId(current => current === item.id ? null : item.id)} title={item.detail || item.name}>
-              <span className="em-tl-dot" aria-hidden="true" />
-              <span className="em-tl-name">{item.name}</span>
-              <span className="em-tl-meta">{item.status === 'running' ? '执行中' : item.status === 'failed' ? '失败' : formatCallDuration(item.durationMs)}</span>
-            </button>
-            {expanded && item.detail && <div className="em-tl-detail">{item.detail}</div>}
-          </li>;
-        })}
-      </ol> : <p className="em-empty-hint">{model.state === 'running' ? '当前尚未触发工具调用，调用发生后会实时显示在这里。' : '本轮暂无工具调用记录。'}</p>)}
+      {toolsExpanded && (model.toolCalls.length > 0 ? <>
+        <ol className="em-timeline" aria-label="工具调用时间线">
+          {visibleToolCalls.map(item => {
+            const expanded = expandedToolId === item.id;
+            return <li key={item.id} className={`em-tl-item em-tl-${item.status}`}>
+              <button type="button" className="em-tl-row" onClick={() => setExpandedToolId(current => current === item.id ? null : item.id)} title={item.detail || item.name}>
+                <span className="em-tl-dot" aria-hidden="true" />
+                <span className="em-tl-name">{item.name}</span>
+                <span className="em-tl-meta">{item.status === 'running' ? '执行中' : item.status === 'failed' ? '失败' : formatCallDuration(item.durationMs)}</span>
+              </button>
+              {expanded && item.detail && <div className="em-tl-detail">{item.detail}</div>}
+            </li>;
+          })}
+        </ol>
+        {hiddenToolCount > 0 && <button type="button" className="em-link-button em-tools-more" onClick={() => setShowAllTools(v => !v)}>{showAllTools ? '收起至最新 5 条' : `展开全部工具调用（还有 ${hiddenToolCount} 条）`}</button>}
+      </> : <p className="em-empty-hint">{model.state === 'running' ? '当前尚未触发工具调用，调用发生后会实时显示在这里。' : '本轮暂无工具调用记录。'}</p>)}
     </div>
 
-    <details className="em-advanced-section">
+    <details className="em-advanced-section" open>
       <summary>高级性能与诊断 <small>仅显示公开事件实测数据</small></summary>
       <div className="em-advanced-body">
         {report && <details className="performance-settings"><summary>性能策略</summary>
