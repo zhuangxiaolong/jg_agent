@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ContextEngine, type ContextSearchQuery } from '../../../../packages/context-engine/src';
+import { classifyContextIntent, ContextEngine, type ContextIntent, type ContextSearchQuery } from '../../../../packages/context-engine/src';
 import { localContextAdapters } from '../../../../packages/context-engine/src/adapters';
 import { citationReport, contextInstructions } from '../../../../packages/context-engine/src/citations';
 import type { ContextRunResult } from '../../../../packages/domain/src/context';
@@ -18,6 +18,7 @@ const querySchema = z.object({
 export class DesktopContextEngine {
   private readonly engine: ContextEngine;
   private readonly latest = new Map<string, ContextRunResult>();
+  private readonly latestMeta = new Map<string, { revision: string; intent: ContextIntent }>();
 
   constructor(private readonly store: LocalStore, private readonly scan: (text: string) => boolean,
     private readonly credentialScanner: () => (text: string) => boolean = () => () => false) {
@@ -46,16 +47,59 @@ export class DesktopContextEngine {
       return true;
     });
     const query = text.slice(0, 12000);
+    const previous = this.latest.get(session.id);
+    const previousMeta = this.latestMeta.get(session.id);
+    const revision = this.store.contextRevision();
+    const decision = classifyContextIntent(query, !!previous);
     const isDelivery = session.workMode === 'delivery';
+    const setLatest = (entry: ContextRunResult, intent: ContextIntent) => {
+      if (this.latest.size >= 50 && !this.latest.has(session.id)) {
+        const oldest = this.latest.keys().next().value!;
+        this.latest.delete(oldest);
+        this.latestMeta.delete(oldest);
+      }
+      this.latest.set(session.id, entry);
+      this.latestMeta.set(session.id, { revision, intent });
+    };
+
+    // 续办指令（“继续工作”“输出 MD 文档”等）：未过期时直接继承上一轮资料；证据变化时按上一轮主题重查；无上轮上下文则返回 0 条。
+    if (decision.intent === 'continuation') {
+      if (previous && previousMeta?.revision === revision) {
+        return contextInstructions(previous.result);
+      }
+      if (previous && previous.text && previous.text !== '查询含敏感内容') {
+        const prevDecision = classifyContextIntent(previous.text, false);
+        const refreshedKinds = prevDecision.allowOperationManual ? kinds : kinds.filter(item => item !== 'operation_manual');
+        const refreshed = await this.query({
+          text: previous.text, projectId, sessionId: session.id, system: session.system, kinds: refreshedKinds, workMode: session.workMode,
+          maxItems: isDelivery ? 5 : 8,
+          maxChars: isDelivery ? 2400 : 6000,
+          maxItemChars: isDelivery ? 600 : 1000,
+        });
+        setLatest({ text: previous.text, result: refreshed }, prevDecision.intent);
+        return contextInstructions(refreshed);
+      }
+      const empty = {
+        hits: [],
+        excluded: [{ kind: 'operation_manual' as const, title: '操作手册', reason: decision.reason }],
+        stats: { elapsedMs: 0, scanned: 0, returned: 0, chars: 0 },
+      };
+      setLatest({ text: this.scan(query) || this.credentialScanner()(query) ? '查询含敏感内容' : query, result: empty }, decision.intent);
+      return contextInstructions(empty);
+    }
+
+    const routedKinds = decision.allowOperationManual ? kinds : kinds.filter(item => item !== 'operation_manual');
     // 控制注入到模型首轮提示词中的来源数量与单条摘录长度，避免宽泛词触发十余条长手册切片导致输入 Token 膨胀。
     const result = await this.query({
-      text: query, projectId, sessionId: session.id, system: session.system, kinds, workMode: session.workMode,
+      text: query, projectId, sessionId: session.id, system: session.system, kinds: routedKinds, workMode: session.workMode,
       maxItems: isDelivery ? 5 : 8,
       maxChars: isDelivery ? 2400 : 6000,
       maxItemChars: isDelivery ? 600 : 1000,
     });
-    if (this.latest.size >= 50 && !this.latest.has(session.id)) this.latest.delete(this.latest.keys().next().value!);
-    this.latest.set(session.id, { text: this.scan(query) || this.credentialScanner()(query) ? '查询含敏感内容' : query, result });
+    if (!decision.allowOperationManual && kinds.includes('operation_manual')) {
+      result.excluded.push({ kind: 'operation_manual', title: '操作手册', reason: decision.reason });
+    }
+    setLatest({ text: this.scan(query) || this.credentialScanner()(query) ? '查询含敏感内容' : query, result }, decision.intent);
     return contextInstructions(result);
   }
 

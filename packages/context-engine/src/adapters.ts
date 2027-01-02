@@ -5,6 +5,7 @@ import type { SourceKind } from '../../domain/src/evidence';
 import type { ProductSystem } from '../../domain/src';
 import { normalizeMemory, normalizeMemorySettings, scanMemoryText } from '../../memory-engine/src';
 import { formatManualCitation, tokenizeManualQuery, type ManualProductType } from '../../operation-manuals/src';
+import { filterManualTerms } from './intent';
 import type { LocalStore } from '../../storage/src';
 import type { ContextAdapter, ContextCandidate } from './index';
 
@@ -100,8 +101,10 @@ export function localContextAdapters(store: LocalStore, scan: (text: string) => 
   const manuals = adapter(['operation_manual'], async (query) => {
     const products: ManualProductType[] = query.system && ['MES5', 'MES6', 'WMS'].includes(query.system)
       ? [query.system as ManualProductType, 'COMMON'] : ['MES5', 'MES6', 'WMS', 'SRM', 'JMOM', 'PDA', 'COMMON'];
+    const manualTerms = filterManualTerms(tokenizeManualQuery(query.text));
+    if (!manualTerms.length) return [];
     const ftsScores = ftsScoreMap(query.text, ['operation_manual'], 80);
-    return store.searchOperationManualChunks(products, tokenizeManualQuery(query.text), 80)
+    return store.searchOperationManualChunks(products, manualTerms, 80)
       .filter(({ manual }) => ['ready', 'partial'].includes(manual.status))
       .map(({ manual, chunk }) => {
         const key = manual.id + ':' + chunk.id;

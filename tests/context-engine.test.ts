@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ContextEngine, contextTerms } from '../packages/context-engine/src';
+import { classifyContextIntent, ContextEngine, contextTerms } from '../packages/context-engine/src';
 import { localContextAdapters } from '../packages/context-engine/src/adapters';
 import { citationReport, contextInstructions } from '../packages/context-engine/src/citations';
 import { LocalStore } from '../packages/storage/src';
@@ -140,4 +140,61 @@ test('上下文预算支持单条摘录上限，避免交付会话宽泛词召�
   assert.equal(result.hits.length, 4);
   assert.ok(result.hits.every(hit => hit.snippet.length <= 600));
   assert.equal(result.stats.chars, 2400);
+});
+
+test('意图分流与泛词过滤：市场调研与续办指令不误召回 PDA 操作手册，PDA 业务问题正常命中', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'jg-context-intent-'));
+  const store = await LocalStore.open(join(dir, 'local.db'));
+  try {
+    const session: Session = { id: 'intent-s1', title: '竞品调研', workspacePath: dir, status: 'idle', model: 'demo', createdAt: timestamp, system: '通用', workMode: 'delivery' };
+    store.saveSession(session);
+    store.completeOperationManualIndex({
+      id: 'pda-manual', name: 'PDA 移动仓库和品质操作手册', originalName: 'pda.docx', originalStorageKey: '', fileExtension: '.docx',
+      fileSize: 0, sha256: digest, status: 'ready', productType: 'PDA', chunkCount: 2, extractedChars: 120,
+      createdAt: timestamp, updatedAt: timestamp,
+    }, [
+      { id: 'c1', manualId: 'pda-manual', productType: 'PDA', sectionPath: ['工具栏'], locator: { kind: 'docx', lineStart: 316, lineEnd: 317 },
+        content: '工具栏提供物料质检模板功能，可点击按钮打开。', contentHash: '1'.repeat(64), tokenEstimate: 20, ordinal: 0 },
+      { id: 'c2', manualId: 'pda-manual', productType: 'PDA', sectionPath: ['捡料'], locator: { kind: 'docx', lineStart: 234, lineEnd: 239 },
+        content: '取消捡料时若继续停留当前页面，可返回重新扫码。', contentHash: '2'.repeat(64), tokenEstimate: 20, ordinal: 1 },
+    ]);
+
+    // 1. 泛词不应进入 contextTerms
+    const terms = contextTerms('搜索一下市场有没有类似的精工agent工具，看有没有需要加的功能和优化点');
+    for (const noise of ['工具', '功能', '的功', '继续', '搜索', '优化', '市场']) {
+      assert.ok(!terms.includes(noise), `不应保留泛词: ${noise}`);
+    }
+    assert.deepEqual(contextTerms('继续工作'), []);
+
+    // 2. 意图判定
+    assert.equal(classifyContextIntent('搜索一下市场有没有类似的精工agent工具，看有没有需要加的功能和优化点').intent, 'public_research');
+    assert.equal(classifyContextIntent('继续工作', true).intent, 'continuation');
+    assert.equal(classifyContextIntent('输出 MD 文档', true).intent, 'continuation');
+    assert.equal(classifyContextIntent('PDA 如何取消捡料').intent, 'business_manual');
+    assert.equal(classifyContextIntent('MES6 过站报错 ORA-00942').intent, 'diagnostic');
+
+    const engine = new DesktopContextEngine(store, () => false);
+    const handlers = new Map<string, (input: unknown) => unknown>();
+    engine.register((channel, callback) => handlers.set(channel, callback));
+    const latest = handlers.get('context:latest')!;
+
+    // 3. 市场竞品查询：返回 0 条 PDA 手册
+    const researchPrompt = await engine.forSession(session, '搜索一下市场有没有类似的精工agent工具，看有没有需要加的功能和优化点');
+    assert.match(researchPrompt, /未检索到相关来源/);
+    assert.equal((latest(session.id) as ContextRunResult).result.hits.length, 0);
+
+    // 4. 续办指令（继续工作 / 输出 MD 文档）：继承上轮结果，不误召回捡料手册
+    const contPrompt = await engine.forSession(session, '继续工作');
+    assert.match(contPrompt, /未检索到相关来源/);
+    assert.equal((latest(session.id) as ContextRunResult).result.hits.length, 0);
+
+    const mdPrompt = await engine.forSession(session, '输出 MD 文档');
+    assert.match(mdPrompt, /未检索到相关来源/);
+    assert.equal((latest(session.id) as ContextRunResult).result.hits.length, 0);
+
+    // 5. 明确的 PDA 操作问题：正常命中取消捡料手册
+    const pdaPrompt = await engine.forSession(session, 'PDA 如何取消捡料');
+    assert.match(pdaPrompt, /PDA 移动仓库和品质操作手册/);
+    assert.match(pdaPrompt, /取消捡料/);
+  } finally { store.close(); await rm(dir, { force: true, recursive: true }); }
 });

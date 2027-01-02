@@ -1,7 +1,38 @@
 const STOP_WORDS = new Set([
   '请问', '怎么', '如何', '一下', '我们', '这个', '需要', '问题', '的',
+  // 高频泛词 / 跨领域噪声词：避免仅凭“工具/功能/继续/搜索/优化/市场”等词误召回操作手册
+  '工具', '功能', '继续', '工作', '搜索', '一下', '有没有', '没有', '类似', '市场', '竞品',
+  '优化', '优化点', '建议', '方案', '看看', '帮我', '帮忙', '可以', '什么', '哪些', '哪里',
+  '支持', '实现', '进行', '使用', '查看', '显示', '处理', '相关', '对应', '目前', '现在',
+  '输出', '生成', '文档', '总结', '整理', '分析', '对比', '调研', '报告', '内容', '信息',
   'the', 'and', 'how', 'what', 'for', 'with', 'from', 'that', 'this',
 ]);
+
+const WEAK_BIGRAM_EDGE = /^[的了吗呢吧啊呀哦着得地之其该某]+|[的了吗呢吧啊呀哦着得地之其该某]+$/;
+
+const CHINESE_STOP_PATTERN = new RegExp(
+  [...STOP_WORDS]
+    .filter(word => /^[\p{Script=Han}]{2,}$/u.test(word))
+    .sort((a, b) => b.length - a.length)
+    .join('|'),
+  'g',
+);
+
+function stripChineseStopWords(chunk: string): string[] {
+  return chunk
+    .replace(CHINESE_STOP_PATTERN, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/** 过滤无意义停用词及带虚词边界的碎片化中文 2-gram（如“的功”“是什”“有没”）。 */
+export function isNoiseTerm(term: string): boolean {
+  const normalized = normalizeText(term).trim();
+  if (normalized.length < 2) return true;
+  if (STOP_WORDS.has(normalized)) return true;
+  if (/^[\p{Script=Han}]{2}$/u.test(normalized) && WEAK_BIGRAM_EDGE.test(normalized)) return true;
+  return false;
+}
 
 const FTS_SPECIAL = /["*+\-():^~{}[\]\\/]/g;
 
@@ -41,22 +72,22 @@ export function tokenizeForFts(text: string, maxTokens = 1200): string {
   for (const chunk of rawChunks) {
     if (tokens.size >= maxTokens) break;
     if (/^[\p{Script=Han}]+$/u.test(chunk)) {
-      if (chunk.length === 1) {
-        tokens.add(chunk);
-        continue;
-      }
-      const limit = Math.min(chunk.length, 240);
-      for (let i = 0; i < limit && tokens.size < maxTokens; i += 1) {
-        if (i + 2 <= limit) {
-          const bi = chunk.slice(i, i + 2);
-          if (!STOP_WORDS.has(bi)) tokens.add(bi);
+      for (const segment of stripChineseStopWords(chunk)) {
+        if (tokens.size >= maxTokens) break;
+        if (segment.length < 2) continue;
+        const limit = Math.min(segment.length, 240);
+        for (let i = 0; i < limit && tokens.size < maxTokens; i += 1) {
+          if (i + 2 <= limit) {
+            const bi = segment.slice(i, i + 2);
+            if (!isNoiseTerm(bi)) tokens.add(bi);
+          }
+          if (i + 3 <= limit) {
+            const tri = segment.slice(i, i + 3);
+            if (!isNoiseTerm(tri)) tokens.add(tri);
+          }
         }
-        if (i + 3 <= limit) {
-          const tri = chunk.slice(i, i + 3);
-          if (!STOP_WORDS.has(tri)) tokens.add(tri);
-        }
+        if (segment.length <= 12 && !isNoiseTerm(segment)) tokens.add(segment);
       }
-      if (chunk.length <= 12 && !STOP_WORDS.has(chunk)) tokens.add(chunk);
     } else {
       for (const token of splitIdentifierTokens(chunk)) {
         if (tokens.size >= maxTokens) break;
@@ -88,18 +119,22 @@ export function contextTerms(text: string): string[] {
   const terms = new Set<string>();
   for (const raw of rawChunks) {
     const value = raw.toLowerCase();
-    if (value.length < 2 || STOP_WORDS.has(value)) continue;
-    if (value.length <= 64) terms.add(value);
     if (/^[\p{Script=Han}]+$/u.test(value)) {
-      for (let index = 0; index < Math.min(value.length, 160); index += 1) {
-        for (const width of [2, 3, 4]) {
-          const term = value.slice(index, index + width);
-          if (term.length === width && !STOP_WORDS.has(term)) terms.add(term);
+      for (const segment of stripChineseStopWords(value)) {
+        if (isNoiseTerm(segment)) continue;
+        if (segment.length <= 64) terms.add(segment);
+        for (let index = 0; index < Math.min(segment.length, 160); index += 1) {
+          for (const width of [2, 3, 4]) {
+            const term = segment.slice(index, index + width);
+            if (term.length === width && !isNoiseTerm(term)) terms.add(term);
+          }
         }
       }
     } else {
+      if (isNoiseTerm(value)) continue;
+      if (value.length <= 64) terms.add(value);
       for (const part of splitIdentifierTokens(raw)) {
-        if (part.length >= 2 && !STOP_WORDS.has(part)) terms.add(part);
+        if (!isNoiseTerm(part)) terms.add(part);
       }
     }
   }
@@ -111,7 +146,7 @@ export function buildFtsQuery(query: string, maxTerms = 32): string {
   const tokens = tokenizeForFts(query, 120)
     .split(/\s+/)
     .map(token => token.replace(FTS_SPECIAL, '').trim())
-    .filter(token => token.length >= 2 && !STOP_WORDS.has(token));
+    .filter(token => !isNoiseTerm(token));
   const unique = [...new Set(tokens)].slice(0, maxTerms);
   if (!unique.length) return '';
   return unique.map(token => `"${token.replaceAll('"', '')}"`).join(' OR ');
