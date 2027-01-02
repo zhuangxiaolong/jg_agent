@@ -2,10 +2,25 @@ import { RUNTIME_KINDS } from '../../../domain/src';
 import type { AgentEvent, AgentTask, DeliveryTaskProject, Memory, MemorySettings, Project, Session } from '../../../domain/src/index';
 import { contentTitledSession } from '../../../domain/src/session-title';
 import type { StorageDb } from '../db';
-import { deleteContextFtsByKey, upsertContextFts } from '../context-fts';
+import { deleteContextFtsByKey, deleteContextFtsBySource, searchContextFts, upsertContextFts } from '../context-fts';
 import { jiraSnapshot, normalizeSession, safeRuntimeApproval } from '../validators';
 
+export interface SessionHistoryTurn {
+  id: string;
+  sessionId: string;
+  workMode: 'development' | 'delivery';
+  projectId: string;
+  deliveryProjectId: string;
+  workspaceId: string;
+  title: string;
+  question: string;
+  answer: string;
+  topic: string;
+  createdAt: string;
+}
+
 export class SessionRepository {
+  private memoriesCache: Memory[] | null = null;
   constructor(private readonly db: StorageDb) {}
 
   listProjects(): Project[] {
@@ -59,6 +74,26 @@ export class SessionRepository {
 
   listSessions(): Session[] {
     return this.db.rows<Session>('SELECT value FROM sessions ORDER BY created_at DESC, rowid DESC').map(normalizeSession);
+  }
+
+  listSessionsByMode(mode: 'development' | 'delivery'): Session[] {
+    return this.db.rows<Session>(
+      "SELECT value FROM sessions WHERE COALESCE(json_extract(value, '$.workMode'), 'development') = ? ORDER BY created_at DESC, rowid DESC",
+      [mode],
+    ).map(normalizeSession);
+  }
+
+  listUntitledDevSessions(): Session[] {
+    return this.db.rows<Session>(`
+      SELECT value FROM sessions
+      WHERE COALESCE(json_extract(value, '$.workMode'), 'development') = 'development'
+        AND COALESCE(json_extract(value, '$.titleSource'), '') != 'content'
+      ORDER BY created_at DESC, rowid DESC
+    `).map(normalizeSession);
+  }
+
+  listSessionsByProject(projectId: string): Session[] {
+    return this.db.rows<Session>('SELECT value FROM sessions WHERE project_id = ? ORDER BY created_at DESC, rowid DESC', [projectId]).map(normalizeSession);
   }
 
   getSession(id: string): Session | undefined {
@@ -150,6 +185,98 @@ export class SessionRepository {
     return this.db.rows<AgentEvent>('SELECT value FROM events WHERE session_id = ? ORDER BY seq', [sessionId]);
   }
 
+  firstUserPrompt(sessionId: string): string | undefined {
+    const row = this.db.rows<Pick<AgentEvent, 'text'>>(
+      "SELECT json_object('text', json_extract(value, '$.text')) AS value FROM events WHERE session_id = ? AND json_extract(value, '$.type') = 'user' ORDER BY seq ASC LIMIT 1",
+      [sessionId],
+    )[0];
+    return row?.text;
+  }
+
+  lastEventByType(sessionId: string, type: AgentEvent['type']): AgentEvent | undefined {
+    return this.db.rows<AgentEvent>(
+      "SELECT value FROM events WHERE session_id = ? AND json_extract(value, '$.type') = ? ORDER BY seq DESC LIMIT 1",
+      [sessionId, type],
+    )[0];
+  }
+
+  upsertSessionHistoryTurn(turn: SessionHistoryTurn): void {
+    this.db.transaction(() => {
+      this.db.run(
+        `INSERT INTO session_history_turns(
+          id, session_id, work_mode, project_id, delivery_project_id, workspace_id, title, question, answer, topic, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          title=excluded.title, question=excluded.question, answer=excluded.answer, topic=excluded.topic, created_at=excluded.created_at`,
+        [turn.id, turn.sessionId, turn.workMode, turn.projectId, turn.deliveryProjectId, turn.workspaceId, turn.title, turn.question, turn.answer, turn.topic, turn.createdAt],
+      );
+      upsertContextFts(this.db, {
+        itemKey: turn.id,
+        kind: 'session_history',
+        projectId: turn.projectId || turn.deliveryProjectId || turn.workspaceId,
+        sourceId: turn.sessionId,
+        title: turn.title,
+        body: `${turn.topic}\n${turn.question}\n${turn.answer}`,
+      });
+    });
+  }
+
+  countSessionHistoryTurns(sessionId?: string): number {
+    const row = sessionId
+      ? this.db.records<{ cnt: number }>('SELECT COUNT(1) AS cnt FROM session_history_turns WHERE session_id = ?', [sessionId])[0]
+      : this.db.records<{ cnt: number }>('SELECT COUNT(1) AS cnt FROM session_history_turns')[0];
+    return Number(row?.cnt ?? 0);
+  }
+
+  searchSessionHistoryTurns(input: {
+    query: string;
+    excludeSessionId: string;
+    projectId?: string;
+    deliveryProjectId?: string;
+    workspaceId?: string;
+    limit?: number;
+  }): Array<SessionHistoryTurn & { score: number }> {
+    const ftsLimit = Math.max(8, Math.min(60, (input.limit ?? 2) * 12));
+    const hits = searchContextFts(this.db, { query: input.query, kinds: ['session_history'], limit: ftsLimit });
+    if (!hits.length) return [];
+    const scoreById = new Map(hits.map(hit => [hit.itemKey, hit.bm25Score]));
+    const ids = hits.map(hit => hit.itemKey);
+    const placeholders = ids.map(() => '?').join(', ');
+    const rows = this.db.records<{
+      rowid: number; id: string; session_id: string; work_mode: string; project_id: string; delivery_project_id: string;
+      workspace_id: string; title: string; question: string; answer: string; topic: string; created_at: string;
+    }>(
+      `SELECT rowid, id, session_id, work_mode, project_id, delivery_project_id, workspace_id, title, question, answer, topic, created_at
+       FROM session_history_turns
+       WHERE id IN (${placeholders})
+         AND session_id != ?
+         AND project_id = ?
+         AND delivery_project_id = ?
+         AND workspace_id = ?`,
+      [...ids, input.excludeSessionId, input.projectId ?? '', input.deliveryProjectId ?? '', input.workspaceId ?? ''],
+    );
+    return rows
+      .map(row => ({
+        rowid: Number(row.rowid),
+        id: row.id,
+        sessionId: row.session_id,
+        workMode: (row.work_mode === 'delivery' ? 'delivery' : 'development') as 'development' | 'delivery',
+        projectId: row.project_id,
+        deliveryProjectId: row.delivery_project_id,
+        workspaceId: row.workspace_id,
+        title: row.title,
+        question: row.question,
+        answer: row.answer,
+        topic: row.topic,
+        createdAt: row.created_at,
+        score: scoreById.get(row.id) ?? 0,
+      }))
+      .sort((a, b) => a.sessionId === b.sessionId
+        ? (b.createdAt.localeCompare(a.createdAt) || b.rowid - a.rowid)
+        : (a.score - b.score || b.createdAt.localeCompare(a.createdAt) || b.rowid - a.rowid))
+      .slice(0, input.limit ?? 2);
+  }
+
   recentConversationEvents(sessionId: string): Array<Pick<AgentEvent, 'id' | 'type' | 'text' | 'createdAt' | 'requestId'>> {
     return this.db.rows(`
       SELECT value FROM (
@@ -194,6 +321,8 @@ export class SessionRepository {
     this.db.transaction(() => {
       this.db.run('DELETE FROM events WHERE session_id = ?', [id]);
       this.db.run('DELETE FROM agent_tasks WHERE session_id = ?', [id]);
+      this.db.run('DELETE FROM session_history_turns WHERE session_id = ?', [id]);
+      deleteContextFtsBySource(this.db, id, 'session_history');
       this.db.run('DELETE FROM sessions WHERE id = ?', [id]);
     });
   }
@@ -208,6 +337,7 @@ export class SessionRepository {
       if (session) this.db.run('INSERT INTO sessions(id,project_id,created_at,value) VALUES (?,?,?,?)', [session.id, session.projectId ?? null, session.createdAt, JSON.stringify(normalizeSession(session))]);
       for (const event of events) this.db.run('INSERT INTO events(id,session_id,value) VALUES (?,?,?)', [event.id, event.sessionId, JSON.stringify(event)]);
       for (const memory of memories) this.db.run('INSERT INTO memories(id,created_at,value) VALUES (?,?,?)', [memory.id, memory.createdAt, JSON.stringify(memory)]);
+      if (memories.length) this.memoriesCache = null;
     });
   }
 
@@ -241,7 +371,10 @@ export class SessionRepository {
   }
 
   listMemories(): Memory[] {
-    return this.db.rows<Memory>('SELECT value FROM memories ORDER BY created_at DESC, rowid DESC');
+    if (!this.memoriesCache) {
+      this.memoriesCache = this.db.rows<Memory>('SELECT value FROM memories ORDER BY created_at DESC, rowid DESC');
+    }
+    return this.memoriesCache;
   }
 
   getMemorySettings(): Partial<MemorySettings> | undefined {
@@ -292,6 +425,7 @@ export class SessionRepository {
         deleteContextFtsByKey(this.db, value.id, 'memory');
       }
     });
+    this.memoriesCache = null;
   }
 
   deleteMemory(id: string): void {
@@ -299,5 +433,6 @@ export class SessionRepository {
       this.db.run('DELETE FROM memories WHERE id = ?', [id]);
       deleteContextFtsByKey(this.db, id, 'memory');
     });
+    this.memoriesCache = null;
   }
 }

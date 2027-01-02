@@ -33,12 +33,19 @@ import {
 import { extractExactSymbols } from '../../../context-engine/src/tokenizer';
 
 export class KnowledgeRepository {
+  private documentsCache: Map<string, ManagedDocument[]> | null = null;
   constructor(private readonly db: StorageDb) {}
 
   listDocuments(kind?: ManagedDocument['kind']): ManagedDocument[] {
-    return kind
+    const cacheKey = kind ?? '__all__';
+    if (!this.documentsCache) this.documentsCache = new Map();
+    const cached = this.documentsCache.get(cacheKey);
+    if (cached) return cached;
+    const rows: ManagedDocument[] = kind
       ? this.db.rows('SELECT value FROM documents WHERE kind = ? ORDER BY created_at DESC, rowid DESC', [kind])
       : this.db.rows('SELECT value FROM documents ORDER BY created_at DESC, rowid DESC');
+    this.documentsCache.set(cacheKey, rows);
+    return rows;
   }
 
   saveDocument(document: ManagedDocument): void {
@@ -63,6 +70,7 @@ export class KnowledgeRepository {
         deleteContextFtsByKey(this.db, value.id, ftsKind);
       }
     });
+    this.documentsCache = null;
   }
 
   deleteDocument(id: string): void {
@@ -70,6 +78,7 @@ export class KnowledgeRepository {
       this.db.run('DELETE FROM documents WHERE id = ?', [id]);
       deleteContextFtsByKey(this.db, id);
     });
+    this.documentsCache = null;
   }
 
   setDocumentEnabled(id: string, enabled: boolean): void {

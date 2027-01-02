@@ -9,7 +9,7 @@ import { backfillContextFts, ensureContextFtsTable } from './context-fts';
 import type { EngineeringRepository } from './repositories/engineering-repo';
 import { LEGACY_PROVIDER_ID, normalizeSession } from './validators';
 
-export const SCHEMA_VERSION = 36;
+export const SCHEMA_VERSION = 37;
 
 /** 执行从历史版本（v0~v30）到当前 Schema 版本的增量原地迁移。 */
 export function runMigrations(db: StorageDb, version: number): void {
@@ -543,6 +543,32 @@ export function runMigrations(db: StorageDb, version: number): void {
       `);
     });
   }
+  if (version <= 36) {
+    db.transaction(() => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS session_history_turns (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          work_mode TEXT NOT NULL DEFAULT 'development',
+          project_id TEXT NOT NULL DEFAULT '',
+          delivery_project_id TEXT NOT NULL DEFAULT '',
+          workspace_id TEXT NOT NULL DEFAULT '',
+          title TEXT NOT NULL,
+          question TEXT NOT NULL,
+          answer TEXT NOT NULL,
+          topic TEXT NOT NULL DEFAULT '',
+          created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS session_history_turns_scope
+          ON session_history_turns(project_id, delivery_project_id, workspace_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS session_history_turns_session
+          ON session_history_turns(session_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS events_session_type_seq
+          ON events(session_id, json_extract(value, '$.type'), seq DESC);
+        PRAGMA user_version = 37;
+      `);
+    });
+  }
 }
 
 /** 启动时规范化历史会话，并按需将未完成的运行、任务和专家评估标记为中断。 */
@@ -559,8 +585,9 @@ export function recoverOnStartup(db: StorageDb, engineering: EngineeringReposito
         }
       });
     }
-    const pendingTools = new Map(engineering.listAgentTasks().filter(task => task.contractVersion).map(task => [task.id, engineering.getTaskAuditSnapshot(task.sessionId, task.id).pendingToolCalls]));
-    const unfinishedTasks = engineering.listAgentTasks().filter(task => task.status === 'RUNNING' || task.verificationStatus === 'RUNNING' || pendingTools.get(task.id)?.length);
+    const allAgentTasks = engineering.listAgentTasks();
+    const pendingTools = new Map(allAgentTasks.filter(task => task.contractVersion).map(task => [task.id, engineering.getTaskAuditSnapshot(task.sessionId, task.id).pendingToolCalls]));
+    const unfinishedTasks = allAgentTasks.filter(task => task.status === 'RUNNING' || task.verificationStatus === 'RUNNING' || pendingTools.get(task.id)?.length);
     if (unfinishedTasks.length) {
       db.transaction(() => {
         const sessions = new Set<string>();
@@ -602,14 +629,21 @@ export function recoverOnStartup(db: StorageDb, engineering: EngineeringReposito
       });
     }
   }
-  const legacySessions = db.rows<Session>('SELECT value FROM sessions').filter(session => Object.hasOwn(session, 'mode') || / · (?:只读分析|代码开发|隔离开发)$/.test(session.title));
+  const legacySessions = db.rows<Session>(`
+    SELECT value FROM sessions
+    WHERE json_extract(value, '$.mode') IS NOT NULL
+       OR json_extract(value, '$.title') LIKE '% · 只读分析'
+       OR json_extract(value, '$.title') LIKE '% · 代码开发'
+       OR json_extract(value, '$.title') LIKE '% · 隔离开发'
+  `).filter(session => Object.hasOwn(session, 'mode') || / · (?:只读分析|代码开发|隔离开发)$/.test(session.title));
   if (legacySessions.length) {
     db.transaction(() => {
       for (const session of legacySessions) db.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(normalizeSession(session)), session.id]);
     });
   }
-  const allSessions = db.rows<Session>('SELECT value FROM sessions ORDER BY created_at DESC, rowid DESC').map(normalizeSession);
-  const unfinished = !recoverUnfinished ? [] : allSessions.filter(session => session.status === 'running' || session.status === 'waiting-approval');
+  const unfinished = !recoverUnfinished ? [] : db.rows<Session>(
+    "SELECT value FROM sessions WHERE json_extract(value, '$.status') IN ('running', 'waiting-approval') ORDER BY created_at DESC, rowid DESC",
+  ).map(normalizeSession);
   if (unfinished.length) {
     db.transaction(() => {
       for (const session of unfinished) {

@@ -34,6 +34,14 @@ import {
 export class SettingsRepository {
   constructor(private readonly db: StorageDb) {}
 
+  getSetting<T = unknown>(key: string): T | undefined {
+    return this.db.rows<T>('SELECT value FROM settings WHERE key = ?', [key])[0];
+  }
+
+  setSetting(key: string, value: unknown): void {
+    this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [key, JSON.stringify(value)]));
+  }
+
   getUpdateUrl(): string | undefined {
     return this.db.rows<{ url: string }>('SELECT value FROM settings WHERE key = ?', ['update-url'])[0]?.url;
   }

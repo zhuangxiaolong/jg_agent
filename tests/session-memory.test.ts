@@ -6,7 +6,7 @@ import path from 'node:path';
 import { LocalStore } from '../packages/storage/src';
 import type { AgentEvent, Session } from '../packages/domain/src';
 import { rememberCompletedSession, sessionMemories } from '../apps/desktop/src/main/session-memory';
-import { sessionHistoryCandidates, sessionHistoryContext } from '../apps/desktop/src/main/session-history';
+import { indexSessionHistoryTurns, sessionHistoryCandidates, sessionHistoryContext } from '../apps/desktop/src/main/session-history';
 import { ContextOptimizer, ContextRetrievalPlanner, defaultPerformanceSettings } from '../packages/performance/src';
 import { DEFAULT_UPDATE_URL, updateFeed } from '../packages/domain/src/updates';
 
@@ -106,6 +106,7 @@ test('新交付会话召回旧版流式回答、原始统计口径和最新成�
     }
     store.close();
     store = await LocalStore.open(filename);
+    for (const s of store.listSessions()) indexSessionHistoryTurns(store, s, ['synthetic-credential']);
     const query = '你知道我今年已验收了多少项目吗';
     const hits = sessionHistoryCandidates(store, session, query, ['synthetic-credential']);
     assert.equal(hits.length, 2);

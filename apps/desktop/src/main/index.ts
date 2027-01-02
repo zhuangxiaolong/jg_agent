@@ -54,6 +54,7 @@ import { readLocalImageAsDataUrl, WebCardImageService, type ImageResizer } from 
 import { idSchema, jiraIssueKeySchema, jiraProjectScopeSchema, parseExternalHttpUrl, redact } from './security';
 import { SessionFollowups } from './session-followups';
 import { SessionGitService } from './session-git';
+import { indexSessionHistoryTurns } from './session-history';
 import { rememberCompletedSession } from './session-memory';
 import { syncCodexMemories } from './codex-memory';
 import { AutoLearningService } from './auto-learning';
@@ -172,8 +173,21 @@ async function migrateSessionWorkspace(session: Session): Promise<Session> {
     return updated;
   } catch { return session; }
 }
-async function migrateLegacySessionWorkspaces(): Promise<void> {
-  for (const session of store.listSessions()) { if (session.projectId) await migrateSessionWorkspace(session); }
+async function migrateLegacySessionWorkspaces(sessions: Session[]): Promise<void> {
+  if (store.getSetting<boolean>('legacy-session-workspaces-migrated-v1') === true) return;
+  for (const session of sessions) { if (session.projectId) await migrateSessionWorkspace(session); }
+  store.setSetting('legacy-session-workspaces-migrated-v1', true);
+}
+async function backfillSessionHistoryIndex(sessions: Session[]): Promise<void> {
+  if (store.getSetting<boolean>('session-history-fts-backfilled-v1') === true) return;
+  const knownSecrets = settings.memorySecrets();
+  for (const session of sessions) {
+    if (quitting || shutdownStarted) return;
+    if (session.imported || session.status !== 'completed') continue;
+    try { indexSessionHistoryTurns(store, session, knownSecrets); } catch { /* 单会话异常不中断回填 */ }
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  store.setSetting('session-history-fts-backfilled-v1', true);
 }
 
 function publishUpdate(status: UpdateStatus): UpdateStatus {
@@ -323,11 +337,15 @@ function emit(sessionId: string, type: AgentEvent['type'], text: string, request
       if (eventStatus && ['completed', 'failed', 'interrupted'].includes(eventStatus)) turnService.saveAgentRunCheckpoint(ticket, eventStatus === 'completed' ? ['当前轮 Runtime 执行完成'] : [], eventStatus === 'completed' ? [] : ['人工复核运行结果与工作区'], eventStatus === 'completed' ? ['已收到 Runtime 终态'] : ['终态验证未完成'], eventStatus === 'completed' ? [] : ['Runtime 或工具调用可能存在未确认结果']);
     } catch (error) { console.warn('[run-lifecycle] 运行记录更新失败', clean(error instanceof Error ? error.message : String(error))); }
   }
-  if (type === 'status' && (text === 'completed' || text === 'failed' || text === 'interrupted')) {
-    if (ticket) finishExpertRun(store, ticket.orchestrationId, text, text === 'failed' ? clean(store.events(sessionId).filter(e => e.type === 'error').at(-1)?.text ?? 'Runtime 执行失败').slice(0, 300) : undefined);
+  const isTerminalStatus = type === 'status' && (text === 'completed' || text === 'failed' || text === 'interrupted');
+  const terminalSessionEvents = isTerminalStatus ? store.events(sessionId) : undefined;
+  const lastTerminalError = isTerminalStatus && text === 'failed'
+    ? clean(terminalSessionEvents?.filter(e => e.type === 'error').at(-1)?.text ?? 'Runtime 执行失败')
+    : undefined;
+  if (isTerminalStatus) {
+    if (ticket) finishExpertRun(store, ticket.orchestrationId, text, lastTerminalError ? lastTerminalError.slice(0, 300) : undefined);
     performanceService?.finish(sessionId, text as 'completed' | 'failed' | 'interrupted');
-    const terminalError = text === 'failed' ? clean(store.events(sessionId).filter(e => e.type === 'error').at(-1)?.text ?? 'Runtime 执行失败').slice(0, 500) : undefined;
-    deliverySchedules?.recordSessionTerminal(sessionId, text as 'completed' | 'failed' | 'interrupted', event.createdAt, terminalError);
+    deliverySchedules?.recordSessionTerminal(sessionId, text as 'completed' | 'failed' | 'interrupted', event.createdAt, lastTerminalError ? lastTerminalError.slice(0, 500) : undefined);
   }
   const statusSession = type === 'status' && ['completed', 'waiting-approval', 'failed', 'interrupted'].includes(text)
     ? store.getSession(sessionId)
@@ -343,6 +361,11 @@ function emit(sessionId: string, type: AgentEvent['type'], text: string, request
       ? { ...statusSession, status: 'completed' as const, unreadCompletionId: undefined }
       : { ...statusSession, status: 'completed' as const, unreadCompletionId: event.id };
     store.saveSession(completed);
+    setImmediate(() => {
+      if (quitting || shutdownStarted) return;
+      try { indexSessionHistoryTurns(store, completed, settings.memorySecrets(), { events: terminalSessionEvents, latestOnly: true }); }
+      catch { console.warn('[session-history] 历史会话 FTS 增量索引跳过'); }
+    });
     if (autoLearningService) {
       void autoLearningService.handleSessionCompleted(completed).catch(() => undefined);
     } else {
@@ -353,8 +376,8 @@ function emit(sessionId: string, type: AgentEvent['type'], text: string, request
   if (type === 'status' && text === 'failed' && statusSession && scheduleNotifyMode) {
     showScheduledErrorNotification(`定时任务「${clean(statusSession.alias || statusSession.title)}」执行失败，请在应用内查看会话详情。`);
   }
-  if (type === 'status' && ['completed', 'failed', 'interrupted'].includes(text) && wecomNotifications && statusSession && !(text === 'completed' && suppressNotification)) {
-    const sessionEvents = store.events(sessionId);
+  if (isTerminalStatus && wecomNotifications && statusSession && !(text === 'completed' && suppressNotification)) {
+    const sessionEvents = terminalSessionEvents ?? store.events(sessionId);
     const failedRunHasError = text === 'failed' && sessionEvents[sessionEvents.length - 2]?.type === 'error';
     const eventType = terminalOverride ?? (text === 'completed' ? 'session.completed' : text === 'failed' ? failedRunHasError ? 'session.error' : 'session.failed' : 'session.interrupted');
     const isDeliveryMode = statusSession.workMode === 'delivery';
@@ -460,22 +483,9 @@ if (primaryInstance) app.whenReady().then(async () => {
   if (!cliMode) setImmediate(() => void store.backfillEvidence().catch(error => console.warn('历史证据索引回填失败', error)));
   if (!cliMode) operationManualLibrary = new OperationManualLibrary(store, dataRoot, path.join(__dirname, 'operation-manual-worker.cjs'));
   pluginManager = new PluginManagerService({ store, dataRoot, executable, environment: runtimeEnvironment, credentialVault: new DpapiCredentialVault(path.join(dataRoot, 'config/secrets/mcp')) });
-  await pluginManager.importCodexPlugins().catch(error => console.warn('默认导入 Codex 插件失败：', error instanceof Error ? error.message : String(error)));
-  await ensureBuiltinDictionaries(store, resourcesRoot);
-  if (operationManualLibrary) {
-    const bundledManuals = await ensureBundledOperationManuals(operationManualLibrary, resourcesRoot);
-    if (bundledManuals.installed) console.info(`已安装 ${bundledManuals.installed} 份内置操作手册（${bundledManuals.version}）`);
-  }
   git = new GitConnector(path.join(dataRoot, 'workspaces'));
   sessionGit = new SessionGitService(git, path.join(dataRoot, 'session-git'));
-  await migrateLegacySessionWorkspaces();
   settings = new SettingsService(store, dataRoot, assertIdle, app.getVersion(), () => autoLearningService?.getStatusSummary());
-  if (!cliMode && store.getMemorySettings()?.codexMemoryInjectionEnabled !== false) {
-    try {
-      const synced = syncCodexMemories(store, { knownSecrets: settings.memorySecrets() });
-      if (!synced.skipped && (synced.added || synced.updated)) console.info(`已单向只读同步 Codex 记忆：新增 ${synced.added} 条，更新 ${synced.updated} 条，跳过敏感 ${synced.skippedSensitive} 条`);
-    } catch { console.warn('[codex-memory] 启动时单向只读同步失败，已跳过'); }
-  }
   autoLearningService = new AutoLearningService({
     store,
     dataRoot,
@@ -492,13 +502,6 @@ if (primaryInstance) app.whenReady().then(async () => {
   if (!cliMode) usageTracker.scheduleStartupPrune();
   const performanceSettings = performanceService.telemetry.getSettings();
   await runtimes.updateCodexPolicy({ enabled: performanceSettings.runtimeReuseEnabled, idleTtlMs: performanceSettings.runtimeReuseIdleTtlMs, maxIdleInstances: performanceSettings.runtimeReuseMaxIdleInstances });
-  for (const session of store.listSessions()) {
-    if ((session.workMode ?? 'development') !== 'development') continue;
-    const project = store.listProjects().find(item => item.id === session.projectId);
-    if (!canGenerateSessionTitle(session, project?.name)) continue;
-    const firstPrompt = store.events(session.id).find(event => event.type === 'user' && sessionTitleFromPrompt(event.text))?.text;
-    if (firstPrompt) store.nameSessionFromContent(session.id, settings.redactContent(firstPrompt));
-  }
   agentTaskRunner = new AgentTaskRunner({
     store, settings, dataRoot, resourcesRoot, codexExecutable: executable, jinggongExecutable, claudeExecutable, usageTracker,
     verifyAntigravitySdk: () => runtimePrewarm!.verify('antigravity_sdk'),
@@ -513,8 +516,6 @@ if (primaryInstance) app.whenReady().then(async () => {
     listByStatus: async status => store.listWeComDeliveriesByStatus(status), insertIfAbsent: async record => store.insertWeComDeliveryIfAbsent(record), save: async record => store.saveWeComDelivery(record),
   };
   wecomNotifications = new WeComDesktopNotificationService({ listTargets: () => settings.wecomTargetsForDelivery(), credentials: { getSecret: async reference => settings.readWeComCredential(reference) ?? null }, deliveries: wecomDeliveries });
-  await wecomNotifications.recoverInterruptedDeliveries();
-  try { store.cleanupWeComDeliveries(); } catch { console.warn('[wecom] 通知历史清理失败，应用继续启动'); }
   crossRuntimeReviewService = new CrossRuntimeReviewService({
     store,
     settings,
@@ -555,7 +556,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     publish: health => { if (window && !window.isDestroyed() && !quitting) window.webContents.send('runtime:health-changed', health); },
   });
   runtimePrewarm.start(store.getRuntimeKind());
-  for (const session of store.listSessions()) if ((session.workMode ?? 'development') === 'development') void agentTaskRunner.startForSession(session.id);
+  const startupSessions = store.listSessions();
   codexAppServerPrewarm = new CodexAppServerPrewarm();
   await codexAppServerPrewarm.updatePolicy({ enabled: performanceSettings.runtimeReuseEnabled, idleTtlMs: performanceSettings.runtimeReuseIdleTtlMs, maxIdleInstances: performanceSettings.runtimeReuseMaxIdleInstances });
   antigravityPrewarm = new AntigravityPrewarmPool({
@@ -605,7 +606,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   browsers = new BrowserManager(window, dataRoot);
   computer = new ComputerManager();
-  for (const session of store.listSessions()) followups.stop(session.id, '应用已重启');
+  for (const session of startupSessions) followups.stop(session.id, '应用已重启');
   window.on('focus', () => { if (process.platform === 'win32' && !window.isDestroyed()) { window.flashFrame(false); window.setOverlayIcon(null, ''); } });
   tray = createDesktopTray(window, path.join(__dirname, 'renderer/assets/app-icon-32.png'), requestExit);
 
@@ -682,6 +683,38 @@ if (primaryInstance) app.whenReady().then(async () => {
   if (startupHidden) window.minimize();
   deliverySchedules?.start();
   autoLearningService?.start();
+  // 首屏加载完成后再异步执行非关键后台初始化，避免拖慢窗口出现与首屏交互。
+  setImmediate(() => {
+    void (async () => {
+      if (quitting || shutdownStarted) return;
+      await Promise.allSettled([
+        pluginManager.importCodexPlugins().catch(error => console.warn('默认导入 Codex 插件失败：', error instanceof Error ? error.message : String(error))),
+        ensureBuiltinDictionaries(store, resourcesRoot).catch(error => console.warn('内置字典校验失败：', error instanceof Error ? error.message : String(error))),
+        operationManualLibrary ? ensureBundledOperationManuals(operationManualLibrary, resourcesRoot).then(res => { if (res.installed) console.info(`已安装 ${res.installed} 份内置操作手册（${res.version}）`); }).catch(error => console.warn('内置操作手册安装失败：', error instanceof Error ? error.message : String(error))) : Promise.resolve(),
+        migrateLegacySessionWorkspaces(startupSessions).catch(() => undefined),
+        wecomNotifications.recoverInterruptedDeliveries().then(() => { try { store.cleanupWeComDeliveries(); } catch { console.warn('[wecom] 通知历史清理失败，应用继续启动'); } }).catch(() => undefined),
+      ]);
+      if (quitting || shutdownStarted) return;
+      if (store.getMemorySettings()?.codexMemoryInjectionEnabled !== false) {
+        try {
+          const synced = syncCodexMemories(store, { knownSecrets: settings.memorySecrets() });
+          if (!synced.skipped && (synced.added || synced.updated)) console.info(`已单向只读同步 Codex 记忆：新增 ${synced.added} 条，更新 ${synced.updated} 条，跳过敏感 ${synced.skippedSensitive} 条`);
+        } catch { console.warn('[codex-memory] 启动时单向只读同步失败，已跳过'); }
+      }
+      const projectsById = new Map(store.listProjects().map(item => [item.id, item]));
+      for (const session of store.listUntitledDevSessions()) {
+        if (quitting || shutdownStarted) return;
+        const project = session.projectId ? projectsById.get(session.projectId) : undefined;
+        if (!canGenerateSessionTitle(session, project?.name)) continue;
+        const firstPrompt = store.firstUserPrompt(session.id);
+        if (firstPrompt && sessionTitleFromPrompt(firstPrompt)) store.nameSessionFromContent(session.id, settings.redactContent(firstPrompt));
+      }
+      for (const session of startupSessions) {
+        if ((session.workMode ?? 'development') === 'development') void agentTaskRunner?.startForSession(session.id);
+      }
+      await backfillSessionHistoryIndex(startupSessions);
+    })();
+  });
   if (app.isPackaged) {
     const updateConfig = path.join(process.resourcesPath, 'app-update.yml');
     const updateConfigText = existsSync(updateConfig) ? readFileSync(updateConfig, 'utf8') : '';

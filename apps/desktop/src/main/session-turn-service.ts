@@ -629,10 +629,22 @@ export class SessionTurnService {
     const selectedPlugins = developmentMode && capabilities.pluginSupport === 'native_profile' && pluginSnapshot?.runtimeKind === 'codex' && pluginSnapshot.pluginIds.length > 0 && pluginSnapshot.skillEntries?.some(entry => entry.selectionSource === 'manual') ? pluginSnapshot : undefined;
     const supportsSkillTools = kind === 'codex' || kind === 'claude_agent_sdk' || kind === 'antigravity_sdk' || kind === 'jinggong';
     const supportsMemoryTools = kind === 'codex' || kind === 'claude_agent_sdk' || kind === 'antigravity_sdk' || kind === 'jinggong';
-    if (supportsSkillTools && pluginManager) {
-      await pluginManager.syncSessionSkillSnapshot(session.id, kind, session.projectId);
-      runs.assertCurrent(ticket);
-    }
+    const skillSyncPromise = supportsSkillTools && pluginManager
+      ? pluginManager.syncSessionSkillSnapshot(session.id, kind, session.projectId)
+      : undefined;
+    const verifyPromise = kind !== 'antigravity_cli'
+      ? (async () => {
+        if (!runtimePrewarm) throw new Error('Runtime 后台服务尚未就绪');
+        const verifySpan = performanceService?.telemetry.startSpan(performanceService.traceId(session.id), { stage: 'runtime.initialize', operation: `${kind === 'claude_agent_sdk' ? 'claude' : kind}.integrity_verify` });
+        let verifyStatus: 'completed' | 'failed' = 'failed';
+        let verifyCached: boolean | undefined;
+        try { verifyCached = (await runtimePrewarm.verifyDetailed(kind)).cached; verifyStatus = 'completed'; }
+        // itemCount：0 = 命中进程内元数据指纹缓存，1 = 重算了全量 SHA-256。
+        finally { performanceService?.telemetry.endSpan(verifySpan, verifyStatus, verifyCached === undefined ? {} : { itemCount: verifyCached ? 0 : 1 }); }
+      })()
+      : undefined;
+    await Promise.all([skillSyncPromise, verifyPromise].filter((task): task is Promise<void> => Boolean(task)));
+    runs.assertCurrent(ticket);
     let runtimeHome = path.join(this.deps.dataRoot, 'runtime', 'homes', kind);
     if (selectedPlugins) {
       await runtimes.closeSession(session.id);
@@ -642,15 +654,6 @@ export class SessionTurnService {
       runs.assertCurrent(ticket);
       if (sync.errors.length || sync.installed !== selectedPlugins.pluginIds.length) throw new Error(`Codex 插件同步未完成：${sync.errors.join('；') || '安装数量与会话快照不一致'}`);
       runtimeHome = pluginManager.homeForProfile(selectedPlugins.profileId);
-    }
-    if (kind !== 'antigravity_cli') {
-      if (!runtimePrewarm) throw new Error('Runtime 后台服务尚未就绪');
-      const verifySpan = performanceService?.telemetry.startSpan(performanceService.traceId(session.id), { stage: 'runtime.initialize', operation: `${kind === 'claude_agent_sdk' ? 'claude' : kind}.integrity_verify` });
-      let verifyStatus: 'completed' | 'failed' = 'failed';
-      let verifyCached: boolean | undefined;
-      try { verifyCached = (await runtimePrewarm.verifyDetailed(kind)).cached; verifyStatus = 'completed'; }
-      // itemCount：0 = 命中进程内元数据指纹缓存，1 = 重算了全量 SHA-256。
-      finally { performanceService?.telemetry.endSpan(verifySpan, verifyStatus, verifyCached === undefined ? {} : { itemCount: verifyCached ? 0 : 1 }); }
     }
     runs.assertCurrent(ticket);
     if (!provider || !provider.models.includes(session.model)) throw new Error('请先在模型设置中配置中转站和模型，并为会话选择有效配置');
@@ -1054,7 +1057,7 @@ export class SessionTurnService {
             if (reviewService && reviewConfig?.enabled) {
               if (!reviewService.isRunning(current.id)) {
                 const latestChange = await this.deps.getSessionGit().latestChange(current).catch(() => undefined);
-                const turnGoal = store.events(current.id).filter(item => item.type === 'user').at(-1)?.text ?? '';
+                const turnGoal = store.lastEventByType?.(current.id, 'user')?.text ?? '';
                 this.deps.emit(current.id, 'message', `### 独立复查标记：审查中\n\n已自动触发跨 Runtime 独立只读复查（模型：${reviewConfig.model || '未指定'}，不阻断 Git 提交）。`);
                 void reviewService.runReview(current, turnGoal, undefined, latestChange ? { before: latestChange.before, after: latestChange.after } : undefined).then(reviewRun => {
                   const badge = reviewRun.status === 'completed'

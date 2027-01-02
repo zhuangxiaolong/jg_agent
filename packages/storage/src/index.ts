@@ -213,9 +213,17 @@ export class LocalStore {
   setProjectCollapsed(id: string, collapsed: boolean): Project { return this.sessions.setProjectCollapsed(id, collapsed); }
   deleteProject(id: string): void { this.sessions.deleteProject(id); }
   listSessions(): Session[] { return this.sessions.listSessions(); }
+  listSessionsByMode(mode: 'development' | 'delivery'): Session[] { return this.sessions.listSessionsByMode(mode); }
+  listUntitledDevSessions(): Session[] { return this.sessions.listUntitledDevSessions(); }
+  listSessionsByProject(projectId: string): Session[] { return this.sessions.listSessionsByProject(projectId); }
   getSession(id: string): Session | undefined { return this.sessions.getSession(id); }
   saveSession(session: Session, options: { rememberModelDefaults?: boolean } = {}): void { this.sessions.saveSession(session, options); }
   events(sessionId: string): AgentEvent[] { return this.sessions.events(sessionId); }
+  firstUserPrompt(sessionId: string): string | undefined { return this.sessions.firstUserPrompt(sessionId); }
+  lastEventByType(sessionId: string, type: AgentEvent['type']): AgentEvent | undefined { return this.sessions.lastEventByType(sessionId, type); }
+  upsertSessionHistoryTurn(turn: import('./repositories/session-repo').SessionHistoryTurn): void { this.sessions.upsertSessionHistoryTurn(turn); }
+  countSessionHistoryTurns(sessionId?: string): number { return this.sessions.countSessionHistoryTurns(sessionId); }
+  searchSessionHistoryTurns(input: Parameters<SessionRepository['searchSessionHistoryTurns']>[0]) { return this.sessions.searchSessionHistoryTurns(input); }
   recentConversationEvents(sessionId: string): Array<Pick<AgentEvent, 'id' | 'type' | 'text' | 'createdAt' | 'requestId'>> { return this.sessions.recentConversationEvents(sessionId); }
   appendEvent(event: AgentEvent): void { this.sessions.appendEvent(event); }
   nameSessionFromContent(id: string, prompt: string): Session { return this.sessions.nameSessionFromContent(id, prompt); }
@@ -318,6 +326,8 @@ export class LocalStore {
   saveReviewFinding(value: ReviewFinding): void { this.engineering.saveReviewFinding(value); }
 
   // 设置、模型服务、Jira 与企业微信
+  getSetting<T = unknown>(key: string): T | undefined { return this.settings.getSetting<T>(key); }
+  setSetting(key: string, value: unknown): void { this.settings.setSetting(key, value); }
   getUpdateUrl(): string | undefined { return this.settings.getUpdateUrl(); }
   saveUpdateUrl(url: string): void { this.settings.saveUpdateUrl(url); }
   getRequirementsSync(): RequirementsSync { return this.settings.getRequirementsSync(); }

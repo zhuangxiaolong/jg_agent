@@ -13,13 +13,18 @@ import type { MainIpcContext } from './context';
 export function registerAppIpc(ctx: MainIpcContext): void {
   const { handle, getWindow, dataRoot, rendererAssetsDir, store, settings, git, browsers, runs, creating, wecomNotifications, runtimePrewarm, assertIdle, sessionById, clean, antigravityDisabledHealth, prewarmCodexSession, hasTray, getUpdateStatus, isUpdateDownloaded, checkForUpdate, downloadUpdate } = ctx;
 
+  let cachedGitVersion: string | undefined;
   handle('app:bootstrap', async (modeValue: unknown) => {
     const mode: WorkMode = modeValue === undefined ? 'development' : z.enum(['delivery', 'development']).parse(modeValue);
     const selected = store.getRuntimeKind();
     const [codex, claude_agent_sdk] = (['codex', 'claude_agent_sdk'] as const).map(kind => runtimePrewarm!.snapshot(kind));
-    const gitVersion = mode === 'development' ? await git.version().catch(() => '未检测到 Git，请安装官方 Git for Windows') : '';
+    if (mode === 'development' && !cachedGitVersion) {
+      const version = await git.version().catch(() => '');
+      if (version) cachedGitVersion = version;
+    }
+    const gitVersion = mode === 'development' ? (cachedGitVersion || '未检测到 Git，请安装官方 Git for Windows') : '';
     if (mode === 'delivery') store.backfillLegacyScheduledSessions?.();
-    const sessions = store.listSessions().filter(session => (session.workMode ?? 'development') === mode);
+    const sessions = store.listSessionsByMode ? store.listSessionsByMode(mode) : store.listSessions().filter(session => (session.workMode ?? 'development') === mode);
     const recent = sessions[0];
     if (recent && (recent.runtimeKind ?? 'codex') === 'codex') void prewarmCodexSession(recent.id).catch(() => undefined);
     const antigravity_sdk = antigravityDisabledHealth('antigravity_sdk') ?? runtimePrewarm!.snapshot('antigravity_sdk', { autoQueue: selected === 'antigravity_sdk' });
