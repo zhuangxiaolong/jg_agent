@@ -15,6 +15,7 @@ export * from './diagnostic-stages';
 export * from './model-routing';
 export * from './environment-vault';
 export * from './runtime-capabilities';
+export * from './cross-runtime-workflow';
 import type { ModelRouteTaskType, ModelRoutingPolicy } from './model-routing';
 import type { KnowledgeApi } from './knowledge';
 import type { DeliveryApi } from './delivery';
@@ -467,6 +468,14 @@ export interface DesktopApi {
   knowledge?: KnowledgeApi;
   experts?: import('./expert').ExpertApi;
   expertCollaboration?: import('./expert-collaboration').ExpertCollaborationApi;
+  crossRuntimeReview?: {
+    getConfig(): Promise<import('./cross-runtime-workflow').CrossRuntimeReviewConfig>;
+    saveConfig(config: import('./cross-runtime-workflow').CrossRuntimeReviewConfig): Promise<import('./cross-runtime-workflow').CrossRuntimeReviewConfig>;
+    listRuns(sessionId: string): Promise<import('./cross-runtime-workflow').CrossRuntimeReviewRun[]>;
+    startReview(sessionId: string, payload?: { goal?: string; configOverride?: Partial<import('./cross-runtime-workflow').CrossRuntimeReviewConfig> }): Promise<import('./cross-runtime-workflow').CrossRuntimeReviewRun>;
+    cancelReview(sessionId: string): Promise<void>;
+    onUpdated(listener: (run: import('./cross-runtime-workflow').CrossRuntimeReviewRun) => void): () => void;
+  };
   learningEngine?: LearningEngineApi;
   delivery?: DeliveryApi;
   diagnostics?: import('./diagnostics').DiagnosticApi;

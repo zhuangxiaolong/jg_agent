@@ -37,12 +37,28 @@ function stripUndeclaredHarnessArgs(
   }
   return cleaned;
 }
-const PROJECT_TOOL_INSTRUCTIONS = [
-  '当前会话已真实挂载本地项目代码仓，精工Agent已提供完整的项目读写、搜索、数据字典与命令执行工具（list_project_files、search_project_files、read_project_file、write_project_file、delete_project_file、search_dictionary、read_dictionary、execute_command）。SDK 自身显示的私有工作目录仅用于进程隔离，不代表项目目录；项目工具的相对路径与 execute_command 均直接作用于当前已挂载的真实本地项目根目录。',
-  '无论本轮是需求分析、优化、缺陷修复还是代码调研，即使同时附带了 Jira 截图或图片，只要任务涉及当前项目，必须先调用 search_project_files 或 list_project_files（path 为 "."）定位真实源码，再用 read_project_file 读取实际文件，修改代码调用 write_project_file。工具的 path 使用以 / 分隔的项目相对路径。',
-  '需要构建、测试、启动服务或检查 Git 时，调用 execute_command。命令在当前已挂载项目目录执行，遵循当前会话执行权限。需要保持运行的本地服务使用 Start-Process 启动，之后用 browser_action 检查服务。',
-  '严禁在未调用项目文件工具前声称“未挂载代码仓”、“当前工作区仅包含截图”或“无法定位源码/无法构建”。只有实际调用项目文件工具并核对返回结果后，才能判断工作区是否为空或文件是否不可访问；遇到读取失败时报告具体路径和工具错误。',
-].join('\n');
+function buildProjectToolInstructions(canWrite: boolean, canExecuteCommand: boolean): string {
+  const available = [
+    'list_project_files',
+    'search_project_files',
+    'read_project_file',
+    ...(canWrite ? ['write_project_file', 'delete_project_file'] : []),
+    'search_dictionary',
+    'read_dictionary',
+    ...(canExecuteCommand ? ['execute_command'] : []),
+  ].join('、');
+  const lines = [
+    `当前会话已真实挂载本地项目代码仓，精工Agent已提供${canWrite ? '完整的项目读写、搜索、数据字典' : '只读项目搜索、读取、数据字典'}${canExecuteCommand ? '与命令执行' : ''}工具（${available}）。SDK 自身显示的私有工作目录仅用于进程隔离，不代表项目目录；项目工具的相对路径${canExecuteCommand ? '与 execute_command ' : ''}均直接作用于当前已挂载的真实本地项目根目录。`,
+    `无论本轮是需求分析、优化、缺陷修复还是代码调研，即使同时附带了 Jira 截图或图片，只要任务涉及当前项目，必须先调用 search_project_files 或 list_project_files（path 为 "."）定位真实源码，再用 read_project_file 读取实际文件${canWrite ? '，修改代码调用 write_project_file' : ''}。工具的 path 使用以 / 分隔的项目相对路径。`,
+  ];
+  if (canExecuteCommand) {
+    lines.push('需要构建、测试、启动服务或检查 Git 时，调用 execute_command。命令在当前已挂载项目目录执行，遵循当前会话执行权限。需要保持运行的本地服务使用 Start-Process 启动，之后用 browser_action 检查服务。');
+  } else {
+    lines.push('当前模式为只读受控模式，未开放文件写入、删除与本机命令执行工具；请仅使用只读工具取证，不得声称已修改文件或已执行构建测试。');
+  }
+  lines.push('严禁在未调用项目文件工具前声称“未挂载代码仓”、“当前工作区仅包含截图”或“无法定位源码/无法构建”。只有实际调用项目文件工具并核对返回结果后，才能判断工作区是否为空或文件是否不可访问；遇到读取失败时报告具体路径和工具错误。');
+  return lines.join('\n');
+}
 const NATIVE_SUBAGENT_INSTRUCTIONS = [
   '【Antigravity 原生 Subagents】当前会话已启用原生子 Agent 分派（invoke_subagent），已注册四个专业只读子 Agent：requirement_analyst（需求分析）、architecture_researcher（架构与代码调研）、code_reviewer（代码与风险审查）、test_analyst（测试与验证分析）。',
   '当任务包含多个相对独立的调研、审查或分析工作面时，可并行调用 invoke_subagent 分派给不同专业子 Agent；简单单一问题由主 Agent 直接处理。',
@@ -80,6 +96,8 @@ export interface AntigravityOptions extends Pick<RuntimeOptions, 'home' | 'model
   persistent?: boolean;
   /** 是否注入项目文件工具与项目工作区指令（默认 true；未关联项目的独立交付会话可关闭以减少输入 Token）。 */
   includeProjectTools?: boolean;
+  /** 是否注册 Windows 命令执行工具（默认 true；受控只读审查模式传 false 以彻底移除工具暴露）。 */
+  shellToolEnabled?: boolean;
   /** 每轮完成时回传 Sidecar 分段耗时（毫秒）与计数，拆分本地初始化与模型推理耗时。 */
   onTimings?: (threadId: string, timings: AntigravityTurnTimings) => void;
 }
@@ -427,16 +445,18 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     if (await realpath(cwd) !== binding.cwd) throw new Error('Antigravity 会话或工作区绑定无效');
     assertActive();
     const includeProjectTools = this.options.includeProjectTools !== false;
+    const canWriteProject = includeProjectTools && Boolean(this.options.beforeWrite);
+    const canExecuteCommand = process.platform === 'win32' && this.options.shellToolEnabled !== false;
     const broker = await ProjectReadBroker.create(binding.cwd, { beforeWrite: this.options.beforeWrite });
     const overview = includeProjectTools ? await this.projectOverview(threadId, prompt, broker, binding.cwd) : '';
     const dictionary = this.options.dictionaries?.length ? new DictionaryBroker(this.options.dictionaries) : undefined;
     const documents = this.options.authorizedDirectories ? new AuthorizedDirectoryBroker(this.options.authorizedDirectories) : undefined;
     const platform = this.options.platformToolProvider;
     const tools = [
-      ...(includeProjectTools ? PROJECT_READ_TOOLS : []), ...(includeProjectTools && this.options.beforeWrite ? PROJECT_WRITE_TOOLS : []),
+      ...(includeProjectTools ? PROJECT_READ_TOOLS : []), ...(canWriteProject ? PROJECT_WRITE_TOOLS : []),
       ...(this.options.browser ? [BROWSER_TOOL] : []), ...(dictionary ? DICTIONARY_TOOLS : []),
       ...(documents ? AUTHORIZED_DIRECTORY_TOOLS.filter(tool => tool.name !== 'request_authorized_directory') : []),
-      ...(process.platform === 'win32' ? [COMMAND_TOOL] : []),
+      ...(canExecuteCommand ? [COMMAND_TOOL] : []),
       ...(this.options.skillTools?.definitions ?? []),
       ...(this.options.memoryTools?.definitions ?? []),
       ...(platform?.listTools() ?? []),
@@ -540,7 +560,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
                   const result = await this.options.browser(args);
                   return result.imageUrl ? { text: result.text, imageUrl: result.imageUrl } : { text: result.text };
                 }
-                if (call.name === COMMAND_TOOL.name && process.platform === 'win32') {
+                if (call.name === COMMAND_TOOL.name && canExecuteCommand) {
                   const command = commandSchema.parse(args);
                   if (!this.hasFullAccess() && !this.options.isToolAlwaysAllowed?.(call.name)) {
                     const allowed = await this.approvals.request(threadId, {
@@ -593,9 +613,9 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
       this.options.onTurnStarted?.(threadId, turnId);
       const enableSubagents = this.options.delegationMode === 'native';
       const projectMountInstruction = includeProjectTools && this.options.projectName
-        ? `【当前已挂载项目】项目名：${this.options.projectName}；本地路径：${binding.cwd}。请直接调用 search_project_files、list_project_files、read_project_file、write_project_file 与 execute_command 访问和修改该项目源码。`
+        ? `【当前已挂载项目】项目名：${this.options.projectName}；本地路径：${binding.cwd}。请直接调用 search_project_files、list_project_files、read_project_file${canWriteProject ? '、write_project_file' : ''}${canExecuteCommand ? ' 与 execute_command' : ''} ${canWriteProject ? '访问和修改' : '只读访问'}该项目源码。`
         : '';
-      const instructions = [includeProjectTools && PROJECT_TOOL_INSTRUCTIONS, projectMountInstruction, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', INTERACTIVE_GUIDANCE_INSTRUCTIONS, this.options.developerInstructions].filter(Boolean).join('\n\n');
+      const instructions = [includeProjectTools && buildProjectToolInstructions(canWriteProject, canExecuteCommand), projectMountInstruction, enableSubagents && NATIVE_SUBAGENT_INSTRUCTIONS, this.options.browser && '用户要求验证接口时调用 browser_action，action 为 http_status，url 为用户指定的完整 HTTP(S) GET 地址。用户提供 Token 时可通过 headers 传 Authorization: Bearer <Token>。只对用户要求测试的地址发起请求。', INTERACTIVE_GUIDANCE_INSTRUCTIONS, this.options.developerInstructions].filter(Boolean).join('\n\n');
       turnSentAt = performance.now();
       this.writeToWorker(worker, { event: 'turn', persistent: this.options.persistent !== false, threadId, nativeId: binding.nativeId, model: this.options.model, baseUrl: this.options.baseUrl, apiKey: this.options.apiKey, cwd: privateWorkspace, home: this.options.home, projectName: includeProjectTools ? this.options.projectName : undefined, prompt: prompt + overview, images, instructions, reasoning: this.options.reasoningEffort, maxModelCalls: this.options.maxModelCalls, enableSubagents, tools });
     } catch {

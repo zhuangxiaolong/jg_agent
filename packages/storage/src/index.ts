@@ -10,7 +10,7 @@ import type { ExpertCollaborationPlan } from '../../domain/src/expert-collaborat
 import type { KnowledgePackPayload } from '../../domain/src/knowledge-pack';
 import type { LearningCandidate, LearningFeedback } from '../../domain/src/learning';
 import type { UsageDashboardQuery, UsageDashboardSummary, UsageEventPage, UsageEventsQuery, UsageRecord, UsageSettings } from '../../domain/src/usage';
-import type { AntigravitySettings } from '../../domain/src';
+import type { AntigravitySettings, CrossRuntimeReviewConfig, CrossRuntimeReviewRun } from '../../domain/src';
 import type { AgentEvent, AgentRunCheckpoint, AgentRunEvent, AgentRunRecord, AgentTask, AgentTaskEvent, ClaudeRuntimeSettings, CodeIndexSymbol, DeliveryPackageRecord, DeliveryTaskProject, DiagnosticCase, DiagnosticEvent, DiagnosticEvidence, DiagnosticHypothesis, DiagnosticKnowledgeCase, DiagnosticLegacyIssue, DiagnosticLegacyProject, DiagnosticListInput, DiagnosticResolution, DiagnosticRun, DiagnosticStep, ImpactReport, JiraIssue, JiraSavedQuery, JiraSearchInput, JiraSearchPage, JiraSettings, JiraWritebackRecord, KnowledgeChunk, KnowledgeDocument, KnowledgeIndexJob, KnowledgeRelation, KnowledgeSource, LayoutPreferences, ManagedDocument, MappingJob, MappingRuleSet, MappingRun, MappingValidationIssue, Memory, MemorySettings, ModelRoutingPolicy, PluginAuditRecord, PluginMcpServerRecord, PluginRecord, PluginSkillRecord, PluginVersionRecord, Preferences, Project, ProjectContextSnapshot, ProjectDecision, ProjectFact, ProjectKnowledgeItem, ProjectResourceLink, ProjectWorkspaceContext, ProviderProfile, ProviderSettings, RequirementsSync, ReviewFinding, ReviewRun, RuntimeAccess, RuntimeCapabilityCertification, RuntimeKind, RuntimePluginBindingRecord, Session, SessionModelDefaults, SessionPluginSnapshot, SkillScopeRecord, SkillUsageEvent, TaskCheckpoint, TaskPlan, TaskPlanStep } from '../../domain/src/index';
 import type { ManualChunk, ManualImportJob, ManualProductType, OperationManual } from '../../operation-manuals/src';
 import type { PerformanceTrace } from '../../performance/src/types';
@@ -335,6 +335,10 @@ export class LocalStore {
   saveRuntimeKind(kind: RuntimeKind): RuntimeKind { return this.settings.saveRuntimeKind(kind); }
   getAntigravitySettings(): AntigravitySettings { return this.settings.getAntigravitySettings(); }
   saveAntigravitySettings(value: AntigravitySettings): AntigravitySettings { return this.settings.saveAntigravitySettings(value); }
+  getCrossRuntimeReviewConfig(): CrossRuntimeReviewConfig { return this.settings.getCrossRuntimeReviewConfig(); }
+  saveCrossRuntimeReviewConfig(value: Partial<CrossRuntimeReviewConfig>): CrossRuntimeReviewConfig { return this.settings.saveCrossRuntimeReviewConfig(value); }
+  getCrossRuntimeReviewRuns(sessionId: string): CrossRuntimeReviewRun[] { return this.settings.getCrossRuntimeReviewRuns(sessionId); }
+  saveCrossRuntimeReviewRun(run: CrossRuntimeReviewRun): CrossRuntimeReviewRun { return this.settings.saveCrossRuntimeReviewRun(run); }
   getModelRouting(): ModelRoutingPolicy { return this.settings.getModelRouting(); }
   saveModelRouting(policy: ModelRoutingPolicy): ModelRoutingPolicy { return this.settings.saveModelRouting(policy); }
   getClaudeRuntime(): Pick<ClaudeRuntimeSettings, 'model' | 'baseUrl'> { return this.settings.getClaudeRuntime(); }

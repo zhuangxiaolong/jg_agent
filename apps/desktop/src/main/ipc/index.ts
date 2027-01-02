@@ -15,6 +15,8 @@ import { registerUsageIpc } from '../usage-ipc';
 import { evaluateVerificationGate } from '../verification-gate';
 import { inspectVerificationHistory, verificationHistorySummary } from '../verification-history';
 import { currentWorkspaceFingerprint, listVerificationHistory, type VerificationRunRecord } from '../verification-service';
+import { CrossRuntimeReviewService } from '../cross-runtime-review-service';
+import { registerCrossRuntimeReviewIpc } from './cross-runtime-review-ipc';
 import { registerAppIpc } from './app-ipc';
 import type { MainIpcContext } from './context';
 import { registerJiraRequirementsIpc } from './jira-requirements-ipc';
@@ -63,6 +65,17 @@ export function registerAllIpc(ctx: MainIpcContext): void {
     },
   });
   registerExpertCollaborationIpc({ handle, store, runner: agentTaskRunner!, session: sessionById, settings, checkRuntime });
+  const crossRuntimeReviewService = new CrossRuntimeReviewService({
+    store,
+    settings,
+    git,
+    dataRoot,
+    codexExecutable: ctx.executable,
+    claudeExecutable: ctx.claudeExecutable,
+    antigravitySdkRoot: ctx.antigravitySdkRoot,
+    onRunUpdated: run => ctx.emitToRenderer('cross-review:updated', run),
+  });
+  registerCrossRuntimeReviewIpc({ handle, service: crossRuntimeReviewService, session: sessionById });
   const iterationProject = (value: unknown) => {
     const id = projectIdSchema.parse(value);
     const project = store.listProjects().find(item => item.id === id);

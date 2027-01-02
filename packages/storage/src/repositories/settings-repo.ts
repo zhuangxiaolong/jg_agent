@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { CONVERSATION_FONT_SIZE, isFontFamily } from '../../../domain/src/conversation-typography';
-import { RUNTIME_KINDS, type AntigravitySettings } from '../../../domain/src';
+import { RUNTIME_KINDS, defaultCrossRuntimeReviewConfig, normalizeCrossRuntimeReviewConfig, type AntigravitySettings, type CrossRuntimeReviewConfig, type CrossRuntimeReviewRun } from '../../../domain/src';
 import type {
   ClaudeRuntimeSettings,
   JiraIssue,
@@ -142,6 +142,31 @@ export class SettingsRepository {
   saveAntigravitySettings(value: AntigravitySettings): AntigravitySettings {
     this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['antigravity-runtimes', JSON.stringify(value)]));
     return value;
+  }
+
+  getCrossRuntimeReviewConfig(): CrossRuntimeReviewConfig {
+    const value = this.db.rows<Partial<CrossRuntimeReviewConfig>>('SELECT value FROM settings WHERE key = ?', ['cross-runtime-review-config'])[0];
+    return value ? normalizeCrossRuntimeReviewConfig(value) : defaultCrossRuntimeReviewConfig();
+  }
+
+  saveCrossRuntimeReviewConfig(value: Partial<CrossRuntimeReviewConfig>): CrossRuntimeReviewConfig {
+    const normalized = normalizeCrossRuntimeReviewConfig(value);
+    this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['cross-runtime-review-config', JSON.stringify(normalized)]));
+    return normalized;
+  }
+
+  getCrossRuntimeReviewRuns(sessionId: string): CrossRuntimeReviewRun[] {
+    const key = `cross-runtime-review-runs:${sessionId}`;
+    const value = this.db.rows<CrossRuntimeReviewRun[]>('SELECT value FROM settings WHERE key = ?', [key])[0];
+    return Array.isArray(value) ? value : [];
+  }
+
+  saveCrossRuntimeReviewRun(run: CrossRuntimeReviewRun): CrossRuntimeReviewRun {
+    const key = `cross-runtime-review-runs:${run.sessionId}`;
+    const existing = this.getCrossRuntimeReviewRuns(run.sessionId).filter(item => item.id !== run.id);
+    const updated = [run, ...existing].slice(0, 30);
+    this.db.transaction(() => this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [key, JSON.stringify(updated)]));
+    return run;
   }
 
   getModelRouting(): ModelRoutingPolicy {

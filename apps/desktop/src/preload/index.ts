@@ -260,6 +260,18 @@ const api: DesktopApi = {
     cancel: (sessionId, planId) => invoke('expert-collaboration:cancel', sessionId, planId),
     aggregate: (sessionId, planId) => invoke('expert-collaboration:aggregate', sessionId, planId),
   },
+  crossRuntimeReview: {
+    getConfig: () => invoke('cross-review:config-get'),
+    saveConfig: config => invoke('cross-review:config-save', config),
+    listRuns: sessionId => invoke('cross-review:runs', sessionId),
+    startReview: (sessionId, payload) => invoke('cross-review:start', sessionId, payload),
+    cancelReview: sessionId => invoke('cross-review:cancel', sessionId),
+    onUpdated: listener => {
+      const callback = (_event: unknown, run: Parameters<typeof listener>[0]) => listener(run);
+      ipcRenderer.on('cross-review:updated', callback);
+      return () => { ipcRenderer.removeListener('cross-review:updated', callback); };
+    },
+  },
   taskEngineering: {
     detail: (sessionId, taskId) => invoke('agent-task:engineering-detail', sessionId, taskId),
     revise: input => invoke('agent-task:contract-revise', input),

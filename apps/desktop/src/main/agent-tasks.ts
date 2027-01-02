@@ -124,11 +124,12 @@ export function createAgentTaskToolGateway(options: { store: LocalStore; task: A
     if (!request.arguments || typeof request.arguments !== 'object' || Array.isArray(request.arguments)) throw new GovernanceError('invalid_tool_arguments');
     const args = request.arguments as Record<string, unknown>;
     let permission: 'read_project' | 'write_workspace' | 'delete_files'; let paths: string[] = [];
-    if (['read_project_file', 'list_project_files', 'write_project_file', 'delete_project_file'].includes(request.toolName)) {
-      if (typeof args.path !== 'string') throw new GovernanceError('invalid_relative_path');
+    if (['read_project_file', 'list_project_files', 'search_project_files', 'write_project_file', 'delete_project_file'].includes(request.toolName)) {
+      const targetPath = request.toolName === 'search_project_files' && args.path === undefined ? '.' : args.path;
+      if (typeof targetPath !== 'string') throw new GovernanceError('invalid_relative_path');
       permission = request.toolName === 'write_project_file' ? 'write_workspace' : request.toolName === 'delete_project_file' ? 'delete_files' : 'read_project';
-      if (request.toolName === 'list_project_files' && args.path === '.' && contract.allowedPaths.includes('**')) paths = [];
-      else paths = [args.path];
+      if ((request.toolName === 'list_project_files' || request.toolName === 'search_project_files') && targetPath === '.' && contract.allowedPaths.includes('**')) paths = [];
+      else paths = [targetPath];
     } else if (['search_dictionary', 'read_dictionary'].includes(request.toolName)) permission = 'read_project';
     else if (request.toolName === 'publish_change_plan') {
       permission = 'read_project';
@@ -144,7 +145,7 @@ export function createAgentTaskToolGateway(options: { store: LocalStore; task: A
     const argumentsHash = canonicalTaskArgumentsHash(request.arguments);
     return gateway.execute({ callId, toolName: request.toolName, arguments: request.arguments, requiredPermission: permission, paths, idempotencyKey: `${contract.taskId}:${request.threadId}:${request.turnId}:${request.requestId}` }, async () => {
       assertCurrent();
-      if (['read_project_file', 'list_project_files'].includes(request.toolName)) {
+      if (['read_project_file', 'list_project_files', 'search_project_files'].includes(request.toolName)) {
         const root = await realpath(workspacePath);
         for (const relative of paths) {
           const actual = await realpath(path.join(root, normalizeTaskRelativePath(relative)));
@@ -157,6 +158,24 @@ export function createAgentTaskToolGateway(options: { store: LocalStore; task: A
       if (request.toolName === 'read_project_file' && typeof result.path === 'string') {
         assertTaskPathAllowed(contract, result.path);
         if (typeof result.hash === 'string' && /^[a-f0-9]{64}$/i.test(result.hash)) options.observeRead?.(result.path, result);
+      }
+      if (request.toolName === 'search_project_files') {
+        const rawMatches = Array.isArray(result.matches) ? result.matches : [];
+        const rawFileMatches = Array.isArray(result.fileMatches) ? result.fileMatches : [];
+        const matches = rawMatches.filter(item => {
+          if (!item || typeof item !== 'object' || typeof (item as { path?: unknown }).path !== 'string') return false;
+          try { assertTaskPathAllowed(contract, (item as { path: string }).path); return true; } catch { return false; }
+        });
+        const fileMatches = rawFileMatches.filter(file => {
+          if (typeof file !== 'string') return false;
+          try { assertTaskPathAllowed(contract, file); return true; } catch { return false; }
+        });
+        return {
+          ...result,
+          matches,
+          fileMatches,
+          truncated: result.truncated === true || matches.length < rawMatches.length || fileMatches.length < rawFileMatches.length,
+        };
       }
       if (request.toolName === 'list_project_files') {
         if (!Array.isArray(result.files) || result.files.some(file => typeof file !== 'string')) throw new GovernanceError('invalid_tool_result');
@@ -545,7 +564,8 @@ export class AgentTaskRunner {
       ...runtimeOptions, executable: path.join(sdkRoot, 'jg-antigravity-sidecar.exe'), sidecar: path.join(sdkRoot, 'jg-antigravity-sidecar.exe'),
       baseUrl: provider.baseUrl.replace(/\/v1(?:beta)?\/?$/i, '').replace(/\/$/, ''),
       delegationMode: 'off',
-      isFullAccess: () => true,
+      shellToolEnabled: false,
+      isFullAccess: () => development,
       maxModelCalls: active.budget!.policy.maxModelRequests - active.budget!.snapshot().modelTurns,
       sanitizeToolResult: data => { this.options.settings.assertCleanValue(data); return data; },
     });

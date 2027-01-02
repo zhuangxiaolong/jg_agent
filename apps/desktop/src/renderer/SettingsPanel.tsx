@@ -12,6 +12,7 @@ import { RequirementsSyncPanel } from './RequirementsSyncPanel';
 import { PluginManagerPanel } from './PluginManagerPanel';
 import { SessionDataSettings } from './SessionDataSettings';
 import { ExpertCenter } from './ExpertCenter';
+import { CrossRuntimeReviewSettings } from './CrossRuntimeReviewSettings';
 import { KnowledgeCenter } from './KnowledgeCenter';
 import { SkillsManagerPanel } from './SkillsManagerPanel';
 import './provider-models.css';
@@ -78,6 +79,7 @@ export function SettingsPanel({ settings, sessions, projects, currentProjectId, 
         {tab === 'jira' && <Jira snapshot={snapshot} pending={pending} act={act} api={api} />}
         {tab === 'runtime' && <label className="settings-form">交付验证有效期 <select aria-label="交付验证有效期" disabled={pending} value={snapshot.preferences.verificationMaxAgeHours ?? 24} onChange={event => { const verificationMaxAgeHours = Number(event.target.value); void act(() => api.savePreferences({ ...snapshot.preferences, verificationMaxAgeHours }), '交付验证有效期已保存。'); }}>{[1, 6, 12, 24, 48, 72, 168, 720].map(hours => <option key={hours} value={hours}>{hours} 小时</option>)}</select></label>}
         {tab === 'runtime' && <RuntimeSettings access={snapshot.runtimeAccess ?? 'full'} antigravity={snapshot.antigravity} pending={pending} api={api} act={act} onRuntimeChecked={onRuntimeChecked} />}
+        {tab === 'runtime' && <CrossRuntimeReviewSettings api={api} providers={snapshot.providers} pending={pending} act={act} />}
         {tab === 'plugins' && (api.pluginManager ? <PluginManagerPanel api={api.pluginManager} projects={projects} /> : <p className="settings-empty">插件管理能力当前不可用，请重启应用后重试。</p>)}
         {tab === 'skills' && (api.pluginManager ? <SkillsManagerPanel api={api.pluginManager} projects={projects} onOpenPlugins={() => setTab('plugins')} onOpenGeneral={() => setTab('general')} /> : <p className="settings-empty">技能管理能力当前不可用，请重启应用后重试。</p>)}
          {tab === 'sessions' && <SessionDataSettings sessions={sessions} projects={projects} currentProjectId={currentProjectId} onImportCompleted={onImportCompleted} pending={pending} act={act} api={api} />}
