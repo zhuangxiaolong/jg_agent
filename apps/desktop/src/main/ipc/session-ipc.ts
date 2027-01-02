@@ -174,18 +174,57 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     if ((process.platform === 'win32' && (!drivePath && !sharePath && file.startsWith('/')))
       || /[:*?"<>|]/.test(drivePath ? file.slice(2) : file)
       || /^\/\/[.?]\//.test(file)) throw new Error('文件路径无效，请使用本机文件路径');
-    const filename = path.isAbsolute(file)
-      ? path.normalize(file)
-      : await safeWorkspaceFile(await sessionWithWorkspace(session.id), file.replace(/^\.\//, ''));
-    const info = await lstat(filename).catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw new Error('文件不存在，请检查文件路径');
-      throw error;
-    });
-    if (!info.isFile()) throw new Error('只能打开普通文件');
+    const isRelative = !path.isAbsolute(file);
+    const normalizedRelative = file.replace(/^(?:\.\/)+/, '');
+    const hasParentTraversal = normalizedRelative.split('/').some(part => !part || part === '.' || part === '..' || part.toLowerCase() === '.git');
+    let filename: string;
+    let info: Awaited<ReturnType<typeof lstat>>;
+    if (!isRelative) {
+      filename = path.normalize(file);
+      info = await lstat(filename).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw new Error('文件不存在，请检查文件路径');
+        throw error;
+      });
+    } else {
+      const workspaceSession = await sessionWithWorkspace(session.id);
+      const project = session.projectId ? store.listProjects().find(item => item.id === session.projectId) : undefined;
+      const candidateRoots = [workspaceSession.workspacePath, project?.path]
+        .filter((item): item is string => Boolean(item))
+        .filter((item, idx, arr) => arr.findIndex(other => sameWorkspacePath(other, item)) === idx);
+      let resolved: { filename: string; info: Awaited<ReturnType<typeof lstat>> } | undefined;
+      if (!hasParentTraversal) {
+        try {
+          const candidate = await safeWorkspaceFile(workspaceSession, normalizedRelative);
+          const stat = await lstat(candidate);
+          resolved = { filename: candidate, info: stat };
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+        }
+      }
+      if (!resolved) {
+        for (const root of candidateRoots) {
+          const candidate = path.resolve(root, file);
+          try {
+            const stat = await lstat(candidate);
+            resolved = { filename: candidate, info: stat };
+            break;
+          } catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+          }
+        }
+      }
+      if (!resolved) throw new Error('文件不存在，请检查文件路径');
+      filename = resolved.filename;
+      info = resolved.info;
+    }
     if (input.action === 'reveal') {
+      if (!info.isFile() && !info.isDirectory()) throw new Error('只能定位普通文件或目录');
       shell.showItemInFolder(filename);
       return;
     }
+    if (!info.isFile()) throw new Error('只能打开普通文件');
     if (process.platform === 'win32' && /\.(?:appref-ms|bat|cmd|com|cpl|exe|hta|inf|ins|isp|js|jse|lnk|msc|msi|msp|pif|ps1|ps1xml|psd1|psm1|reg|scf|scr|sct|url|vb|vbe|vbs|ws|wsc|wsf|wsh)[. ]*$/i.test(filename)) {
       throw new Error('此类型文件请在资源管理器中定位后处理');
     }

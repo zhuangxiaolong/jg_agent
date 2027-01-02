@@ -33,7 +33,7 @@ import { resolveActiveBootstrap } from './state/work-mode-guard';
 import { Icon, Mark } from './ui';
 import { useSessionAgentTasks } from './use-session-agent-tasks';
 import { useTransientError } from './use-transient-error';
-import { isDefaultAppFilePath } from './utils/message-file-links';
+import { isDefaultAppFilePath, projectRelativeMessagePath } from './utils/message-file-links';
 import { buildUserMessageClipboardPayload, defaultUserProfile, message } from './utils/session-format';
 import './context-inspector.css';
 import './interactive-blocks.css';
@@ -301,12 +301,7 @@ function ModeApp({ mode, onModeChange }: { mode: WorkMode; onModeChange: (mode: 
     element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' });
   }
   const messageProjectPath = useCallback((filePath: string) => {
-    if (!sessionProject) return undefined;
-    const normalized = filePath.replace(/\\/g, '/');
-    const root = sessionProject.path.replace(/\\/g, '/').replace(/\/$/, '');
-    if (normalized.toLowerCase().startsWith(root.toLowerCase() + '/')) return normalized.slice(root.length + 1);
-    if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return undefined;
-    return normalized.replace(/^\.\//, '');
+    return projectRelativeMessagePath(filePath, sessionProject?.path);
   }, [sessionProject]);
   const openMessageFile = useCallback((filePath: string) => {
     const relative = mode === 'development' ? messageProjectPath(filePath) : undefined;
