@@ -3,6 +3,12 @@ import { runtimeForModel } from '../../../../packages/domain/src/runtime-compati
 
 export interface SessionProviderChoice { id: string; name: string; baseUrl: string; hasKey: boolean; enabled: boolean; defaultModel?: string; defaultReasoningEffort?: ReasoningEffort; models: Array<{ id: string; name: string; enabled: boolean }> }
 
+/** 格式化中转站模型展示文本：名称与 ID 不同时同时保留两者，避免只显示提供方名（如 openai）。 */
+export function formatProviderModelLabel(id: string, name?: string): string {
+  const trimmed = name?.trim();
+  return trimmed && trimmed !== id ? `${trimmed}（${id}）` : id;
+}
+
 export function sessionProviderChoices(settings: SettingsSnapshot | undefined): SessionProviderChoice[] {
   return (settings?.providers ?? []).map((provider: ProviderProfile) => ({
     ...provider,

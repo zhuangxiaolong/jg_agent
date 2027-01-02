@@ -3,7 +3,7 @@ import type { DeliveryTaskProject, DesktopApi, ReasoningEffort, RuntimeKind, Ses
 import { deliveryScheduleNotificationLabels, deliveryScheduleNotificationModes, deliveryScheduleRuntimes, isDeliveryScheduleRuntime, resolveDeliveryScheduleNotificationMode, type DeliveryScheduleInput, type DeliveryScheduleNotificationMode, type DeliveryScheduleRunView, type DeliveryScheduleRuntime, type DeliveryScheduleTime, type DeliveryScheduleView } from '../../../../packages/domain/src/delivery-schedules';
 import { Icon } from './ui';
 import { reasoningLabels } from './branding';
-import { sessionProviderChoices } from './session-runtime-selection';
+import { formatProviderModelLabel, sessionProviderChoices } from './session-runtime-selection';
 import './delivery-schedules.css';
 
 const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
@@ -209,7 +209,7 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
         <label><span>模型</span><select aria-label="模型" value={draft.model} disabled={!selectedProvider || !providerValid} onChange={event => setDraft({ ...draft, model: event.target.value })}>
           <option value="">{draft.providerId ? '自动选择' : '跟随会话默认'}</option>
           {!modelValid && <option value={draft.model} disabled>{draft.model}（不可用）</option>}
-          {modelOptions.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
+          {modelOptions.map(model => <option key={model.id} value={model.id}>{formatProviderModelLabel(model.id, model.name)}</option>)}
         </select></label>
         <label><span>推理强度</span><select aria-label="推理强度" value={draft.reasoningEffort} disabled={!draft.runtimeKind} onChange={event => setDraft({ ...draft, reasoningEffort: event.target.value as Draft['reasoningEffort'] })}>
           <option value="">跟随会话默认</option>
@@ -241,7 +241,7 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
       const runtimeLabel = isDeliveryScheduleRuntime(task.runtimeKind) ? runtimes[task.runtimeKind] : undefined;
       const provider = settings?.providers.find(item => item.id === task.providerId);
       const providerLabel = task.providerId ? provider?.name ?? '中转站已删除' : '跟随会话默认';
-      const modelLabel = provider?.modelCatalog?.find(item => item.id === task.model)?.name ?? task.model;
+      const modelLabel = task.model ? formatProviderModelLabel(task.model, provider?.modelCatalog?.find(item => item.id === task.model)?.name) : undefined;
       const reasoningLabel = task.reasoningEffort ? `推理 ${reasoningLabels[task.reasoningEffort]}` : undefined;
       const notificationLabel = deliveryScheduleNotificationLabels[resolveDeliveryScheduleNotificationMode(task.notificationMode)];
       const scheduleStatus = task.enabled ? '已启用' : '已停用';
@@ -292,7 +292,7 @@ export function DeliverySchedulesPage({ api, projects, settings, defaultRuntime,
           const runtimeLabel = isDeliveryScheduleRuntime(run.runtimeKind) ? runtimes[run.runtimeKind] : run.runtimeKind;
           const provider = settings?.providers.find(item => item.id === run.providerId);
           const providerLabel = run.providerId ? provider?.name ?? '中转站已删除' : '跟随会话默认';
-          const modelLabel = provider?.modelCatalog?.find(item => item.id === run.model)?.name ?? run.model;
+          const modelLabel = run.model ? formatProviderModelLabel(run.model, provider?.modelCatalog?.find(item => item.id === run.model)?.name) : undefined;
           const reasoningLabel = run.reasoningEffort ? `推理 ${reasoningLabels[run.reasoningEffort]}` : undefined;
           const duration = formatDuration(run.startedAt, run.finishedAt);
           return <article className="delivery-schedule-run-card" role="listitem" key={run.id}>
