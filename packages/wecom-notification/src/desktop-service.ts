@@ -73,19 +73,22 @@ export interface WeComDeliveryOutcome {
   record?: WeComDeliveryRecord;
 }
 
-function safeStoredText(value: string, limit = 320): string {
-  return value
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
+function safeStoredText(value: string, limit = 320, preserveNewlines = false): string {
+  const normalized = preserveNewlines
+    ? value.replace(/\r\n?/g, '\n').replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' ')
+    : value.replace(/[\x00-\x1f\x7f]/g, ' ');
+  const redacted = normalized
     .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\s*[:=]\s*[^\s,;]+/gi, '$1=[已脱敏]')
     .replace(/\bkey\s*=\s*[^&\s,;]+/gi, 'key=[已脱敏]')
     .replace(/Bearer\s+[^\s,;"'<>]+/gi, 'Bearer [已脱敏]')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '[已脱敏]')
     .replace(/(https?:\/\/[^\s?]+\?[^\s#]*\bkey=)[^&\s]+/gi, '$1[已脱敏]')
     .replace(/\b[A-Za-z]:\\[^\r\n]*/g, '[本机路径已省略]')
-    .replace(/\\\\[^\\\s]+\\[^\\\s]+(?:\\[^\\\s]+)*/g, '[本机路径已省略]')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, limit);
+    .replace(/\\\\[^\\\s]+\\[^\\\s]+(?:\\[^\\\s]+)*/g, '[本机路径已省略]');
+  if (preserveNewlines) {
+    return redacted.split('\n').map(line => line.trimEnd()).join('\n').trim().slice(0, limit);
+  }
+  return redacted.replace(/\s+/g, ' ').trim().slice(0, limit);
 }
 
 function cloneTarget(target: WeComNotificationTarget): WeComNotificationTarget {
@@ -149,7 +152,7 @@ export class WeComDesktopNotificationService {
     if (!target.enabled) return { targetId, status: 'skipped', reason: 'disabled' };
     const timestamp = this.now().toISOString();
     const id = this.createId();
-    const content = `【精工Agent测试通知】\n该消息用于验证企业微信群机器人 Webhook 连通性。\n发送时间：${timestamp}`;
+    const content = `### 精工Agent 测试通知\n> **状态**：<font color="info">连通性测试</font>\n> **时间**：${timestamp.replace('T', ' ').slice(0, 19)}\n> **说明**：该消息用于验证企业微信群机器人 Webhook 连通性。`;
     const testTarget = cloneTarget(target);
     // 测试消息不应意外 @ 真实群成员。
     delete testTarget.mentionedUserIds;
@@ -266,7 +269,7 @@ export class WeComDesktopNotificationService {
       targetId: input.target.id,
       targetName: safeStoredText(input.target.name, 120) || '未命名通知目标',
       targetSnapshot: cloneTarget(input.target),
-      content: safeStoredText(input.content, 1800),
+      content: safeStoredText(input.content, 1800, true),
       status: 'sending',
       attempts: 0,
       updatedAt: input.createdAt,

@@ -28,13 +28,21 @@ test('通知目标按会话、工作区、Runtime、全局顺序去重并过滤�
   assert.deepEqual(resolveWeComTargets({ ...event, eventType: 'session.cancelled' }, [first], { defaultTargetIds: ['first'] }), []);
 });
 
-test('成功与失败消息只保留摘要并脱敏控制字符、凭据和本机链接', () => {
-  const success = renderWeComMessage({ eventId: 'e', platformSessionId: 's', runtimeKind: 'claude_agent_sdk', eventType: 'session.completed', occurredAt: '2026-11-09T01:02:03Z', title: '改造\n系统', workspaceId: 'workspace-1', workspaceName: 'D:\\secret', repositorySummaries: [{ name: '主仓库' }], changedFileCount: 2, testSummary: '通过', durationMs: 65000 });
-  assert.match(success, /任务：改造 系统/);
-  assert.match(success, /Claude Agent SDK/);
+test('成功与失败消息采用 Markdown 卡片格式并脱敏控制字符、凭据和本机链接', () => {
+  const success = renderWeComMessage({ eventId: 'e', platformSessionId: '0ba03a2e-1234-5678', runtimeKind: 'claude_agent_sdk', model: 'claude-sonnet-4-6', eventType: 'session.completed', occurredAt: '2026-11-09T01:02:03Z', title: '改造\n系统', lastUserInput: '改造\n系统', replySummary: '已完成接口调整并通过测试。', workspaceId: 'workspace-1', workspaceName: 'D:\\secret', repositorySummaries: [{ name: '主仓库' }], changedFileCount: 2, testSummary: '通过', durationMs: 65000 });
+  assert.match(success, /^### 精工Agent 会话完成通知\n/);
+  assert.match(success, /<font color="info">已完成<\/font>/);
+  assert.match(success, /时间\*\*：2026-11-09 09:02:03/);
+  assert.match(success, /会话 ID\*\*：`0ba03a2e`/);
+  assert.match(success, /最后指令\*\*：改造 系统/);
+  assert.match(success, /回复摘要\*\*：已完成接口调整并通过测试。/);
+  assert.match(success, /Claude Agent SDK（`claude-sonnet-4-6`）/);
+  assert.match(success, /耗时\*\*：1 分 5 秒/);
   assert.doesNotMatch(success, /D:\\secret/);
-  const failed = renderWeComMessage({ eventId: 'e', platformSessionId: 's', runtimeKind: 'codex', eventType: 'session.error', occurredAt: 'now', title: '任务', errorSummary: 'Authorization: Bearer secret api_key=real' });
-  assert.match(failed, /已脱敏/);
+  const failed = renderWeComMessage({ eventId: 'e', platformSessionId: '067b8a91-4cce', runtimeKind: 'codex', model: 'gpt-6.3-astra', eventType: 'session.error', occurredAt: 'now', title: '任务', errorSummary: 'Authorization: Bearer secret api_key=real' });
+  assert.match(failed, /^### 精工Agent 会话异常通知\n/);
+  assert.match(failed, /<font color="warning">异常终止<\/font>/);
+  assert.match(failed, /错误信息\*\*：.*已脱敏/);
   assert.doesNotMatch(failed, /secret|real/);
 });
 
@@ -56,7 +64,8 @@ test('Webhook 请求只通过凭据读取地址，解析企业微信 errcode 并
   const result = await adapter.sendText(target(), '完成');
   assert.deepEqual(result, { httpStatus: 200, errcode: 0 });
   assert.match(requests[0].url, /qyapi\.weixin\.qq\.com\/cgi-bin\/webhook\/send/);
-  assert.equal(requests[0].body.text.content, '完成');
+  assert.equal(requests[0].body.msgtype, 'markdown');
+  assert.equal(requests[0].body.markdown.content, '完成');
 
   const rejected = new WeComWebhookAdapter(
     { getSecret: async () => 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=secret-key' },
@@ -223,7 +232,7 @@ test('桌面通知服务只记录失败摘要，手动重试创建关联的新�
     transport: async (_url, init) => {
       sends++;
       const body = JSON.parse(String(init.body));
-      if (body.text.mentioned_list) return Response.json({ errcode: 93009, errmsg: 'private webhook key=secret-key' });
+      if (body.text?.mentioned_list) return Response.json({ errcode: 93009, errmsg: 'private webhook key=secret-key' });
       return Response.json({ errcode: 0 });
     },
     senderOptions: { minIntervalMs: 0 },
@@ -259,6 +268,8 @@ test('Webhook 测试消息明确标记测试且不会 @ 群成员', async () => 
   });
   const outcome = await service.sendTest('team');
   assert.equal(outcome.status, 'sent');
-  assert.match(payload.text.content, /测试通知/);
-  assert.equal(payload.text.mentioned_list, undefined);
+  assert.equal(payload.msgtype, 'markdown');
+  assert.match(payload.markdown.content, /### 精工Agent 测试通知\n/);
+  assert.match(payload.markdown.content, /连通性测试/);
+  assert.equal(payload.text, undefined);
 });

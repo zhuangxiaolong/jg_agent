@@ -29,9 +29,12 @@ export interface WeComTerminalEvent {
   workspaceId?: string;
   workspaceName?: string;
   runtimeKind: WeComRuntimeKind;
+  model?: string;
   eventType: WeComEventType;
   occurredAt: string;
   title: string;
+  lastUserInput?: string;
+  replySummary?: string;
   summary?: string;
   durationMs?: number;
   repositorySummaries?: Array<{ name: string }>;
@@ -55,6 +58,13 @@ export interface WeComTextPayload {
     content: string;
     mentioned_list?: string[];
     mentioned_mobile_list?: string[];
+  };
+}
+
+export interface WeComMarkdownPayload {
+  msgtype: 'markdown';
+  markdown: {
+    content: string;
   };
 }
 
@@ -112,10 +122,8 @@ export function resolveWeComTargets(
   return result;
 }
 
-function cleanField(value: string | undefined, fallback = '未提供', limit = MAX_NAME_LENGTH): string {
-  if (!value) return fallback;
-  let text = value
-    .replace(/[\x00-\x1f\x7f]/g, ' ')
+function redactSensitive(value: string): string {
+  return value
     .replace(/\b(api[_-]?key|access[_-]?token|refresh[_-]?token|password|secret)\s*[:=]\s*[^\s,;]+/gi, '$1=[已脱敏]')
     .replace(/Bearer\s+[^\s,;"'<>]+/gi, 'Bearer [已脱敏]')
     .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '[已脱敏]')
@@ -123,11 +131,45 @@ function cleanField(value: string | undefined, fallback = '未提供', limit = M
     .replace(/\b[A-Za-z]:\\[^\r\n]*/g, '[本机路径已省略]')
     .replace(/\b[A-Za-z]:\\(?:[^\\\s]+\\)*[^\\\s]*/g, '[本机路径已省略]')
     .replace(/\\\\[^\\\s]+\\[^\\\s]+(?:\\[^\\\s]+)*/g, '[本机路径已省略]')
-    .replace(/(?:file:\/\/[^\s]+|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?[^\s]*)/gi, '[本机路径已省略]')
+    .replace(/(?:file:\/\/[^\s]+|https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?[^\s]*)/gi, '[本机路径已省略]');
+}
+
+function cleanField(value: string | undefined, fallback = '未提供', limit = MAX_NAME_LENGTH): string {
+  if (!value) return fallback;
+  let text = redactSensitive(value.replace(/[\x00-\x1f\x7f]/g, ' '))
     .replace(/\s+/g, ' ')
     .trim();
   if (!text) text = fallback;
-  return text.slice(0, limit);
+  return text.length > limit ? `${text.slice(0, Math.max(1, limit - 1))}…` : text;
+}
+
+function cleanMultilineContent(value: string | undefined, limit = Number.MAX_SAFE_INTEGER): string {
+  if (!value) return '';
+  const text = redactSensitive(value.replace(/\r\n?/g, '\n').replace(/[\x00-\x09\x0b-\x1f\x7f]/g, ' '))
+    .split('\n')
+    .map(line => line.trimEnd())
+    .join('\n')
+    .trim();
+  return text.length > limit ? `${text.slice(0, Math.max(1, limit - 1))}…` : text;
+}
+
+function formatLocalTime(value: string | undefined): string {
+  if (!value) return '未知';
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return cleanField(value, '未知', 40);
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(ms));
+  const pick = (type: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === type)?.value ?? '00';
+  const hour = pick('hour') === '24' ? '00' : pick('hour');
+  return `${pick('year')}-${pick('month')}-${pick('day')} ${hour}:${pick('minute')}:${pick('second')}`;
 }
 
 function fitUtf8(text: string, maxBytes: number): string {
@@ -158,37 +200,56 @@ function runtimeLabel(kind: WeComRuntimeKind): string {
   return labels[kind];
 }
 
-/** 仅输出必要摘要，不包含代码、Diff、对话推理、密钥或本机可访问性不明的链接。 */
+function eventStatusMeta(type: WeComEventType): { heading: string; label: string; color: 'info' | 'warning' } {
+  switch (type) {
+    case 'session.completed': return { heading: '### 精工Agent 会话完成通知', label: '已完成', color: 'info' };
+    case 'session.error': return { heading: '### 精工Agent 会话异常通知', label: '异常终止', color: 'warning' };
+    case 'session.failed': return { heading: '### 精工Agent 会话异常通知', label: '执行失败', color: 'warning' };
+    case 'session.interrupted': return { heading: '### 精工Agent 会话中断通知', label: '已中断', color: 'warning' };
+    case 'session.cancelled': return { heading: '### 精工Agent 会话取消通知', label: '已取消', color: 'warning' };
+  }
+}
+
+/** 参考 Antigravity 会话完成通知卡片格式，仅输出必要摘要并脱敏凭据和本机路径。 */
 export function renderWeComMessage(event: WeComTerminalEvent): string {
-  const title = cleanField(event.title, '未命名任务');
+  const meta = eventStatusMeta(event.eventType);
+  const timestamp = formatLocalTime(event.occurredAt);
   const workspace = cleanField(event.workspaceName, '未指定');
-  const repos = (event.repositorySummaries ?? []).map(repo => cleanField(repo.name, '未命名仓库', 80)).slice(0, 8).join('、') || '未指定';
-  const timestamp = cleanField(event.occurredAt, '未知', 40);
-  const error = cleanField(event.errorSummary ?? event.summary, '请打开精工Agent检查任务详情。', 240);
+  const sessionId = cleanField(event.platformSessionId, '', 64).slice(0, 8);
+  const runtime = runtimeLabel(event.runtimeKind);
+  const model = event.model ? cleanField(event.model, '', 80) : '';
+  const instruction = cleanField(event.lastUserInput ?? event.title, '（无）', 120);
+  const replySummary = event.replySummary ? cleanField(event.replySummary, '', 200) : '';
   const failed = event.eventType !== 'session.completed';
-  const lines = failed
-    ? [
-      '【精工Agent】任务执行异常',
-      `任务：${title}`,
-      `Runtime：${runtimeLabel(event.runtimeKind)}`,
-      `工作区：${workspace}`,
-      `失败阶段：${cleanField(event.failedStage, '未知')}`,
-      `错误摘要：${error}`,
-      `未提交修改：${event.hasUncommittedChanges === undefined ? '未知' : event.hasUncommittedChanges ? '是' : '否'}`,
-      `发生时间：${timestamp}`,
-      '请打开精工Agent检查任务详情。',
-    ]
-    : [
-      '【精工Agent】任务已完成',
-      `任务：${title}`,
-      `Runtime：${runtimeLabel(event.runtimeKind)}`,
-      `工作区：${workspace}`,
-      `仓库：${repos}`,
-      `修改文件：${Number.isInteger(event.changedFileCount) && event.changedFileCount! >= 0 ? event.changedFileCount : '未知'}`,
-      `测试：${cleanField(event.testSummary, '未执行')}`,
-      `耗时：${formatDuration(event.durationMs)}`,
-      `完成时间：${timestamp}`,
-    ];
+  const repos = (event.repositorySummaries ?? []).map(repo => cleanField(repo.name, '未命名仓库', 80)).slice(0, 8).join('、');
+  const hasChangedFiles = Number.isInteger(event.changedFileCount) && event.changedFileCount! >= 0;
+  const testSummary = event.testSummary && event.testSummary !== '未执行或未采集' ? cleanField(event.testSummary, '', 80) : '';
+
+  const lines = [
+    meta.heading,
+    `> **状态**：<font color="${meta.color}">${meta.label}</font>`,
+    `> **时间**：${timestamp}`,
+    `> **工作区**：\`${workspace}\``,
+    `> **Runtime**：${model ? `${runtime}（\`${model}\`）` : runtime}`,
+  ];
+  if (sessionId) lines.push(`> **会话 ID**：\`${sessionId}\``);
+  if (!failed && event.durationMs !== undefined && Number.isFinite(event.durationMs) && event.durationMs >= 0) {
+    lines.push(`> **耗时**：${formatDuration(event.durationMs)}`);
+  }
+  if (!failed && repos) lines.push(`> **仓库**：${repos}`);
+  if (!failed && hasChangedFiles) lines.push(`> **修改文件**：${event.changedFileCount}`);
+  if (!failed && testSummary) lines.push(`> **测试**：${testSummary}`);
+  lines.push(`> **最后指令**：${instruction}`);
+  if (failed) {
+    if (event.failedStage) lines.push(`> **失败阶段**：${cleanField(event.failedStage, '未知')}`);
+    const error = cleanField(event.errorSummary ?? event.summary, '请打开精工Agent检查任务详情。', 240);
+    lines.push(`> **错误信息**：${error}`);
+    if (event.hasUncommittedChanges !== undefined) {
+      lines.push(`> **未提交修改**：${event.hasUncommittedChanges ? '是' : '否'}`);
+    }
+  } else if (replySummary) {
+    lines.push(`> **回复摘要**：${replySummary}`);
+  }
   return fitUtf8(lines.join('\n'), MAX_MESSAGE_BYTES);
 }
 
@@ -209,6 +270,12 @@ export function createWeComTextPayload(content: string, target: Pick<WeComNotifi
     if (mobiles.length) payload.text.mentioned_mobile_list = mobiles;
   }
   return payload;
+}
+
+export function createWeComMarkdownPayload(content: string): WeComMarkdownPayload {
+  const safeContent = fitUtf8(cleanMultilineContent(content), MAX_MESSAGE_BYTES);
+  if (!safeContent) throw new Error('通知内容不能为空');
+  return { msgtype: 'markdown', markdown: { content: safeContent } };
 }
 
 export function createWeComIdempotencyKey(eventId: string, targetId: string): string {
@@ -277,7 +344,8 @@ export class WeComWebhookAdapter {
     }
     if (!secret) throw new WeComDeliveryError('CREDENTIAL_MISSING', false, '本地 Webhook 凭据不存在');
     const url = validateWebhookUrl(secret);
-    const payload = createWeComTextPayload(content, target);
+    const hasTeamMentions = target.purpose === 'team_group' && ((target.mentionedUserIds?.length ?? 0) > 0 || (target.mentionedMobiles?.length ?? 0) > 0);
+    const payload = hasTeamMentions ? createWeComTextPayload(content, target) : createWeComMarkdownPayload(content);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
     let response: Response;
