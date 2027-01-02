@@ -73,6 +73,51 @@ export function evaluateFdeGuardrail(paths: readonly string[]): FdeGuardrailSumm
   };
 }
 
+export function inferFdeEvidenceFromMessages(
+  messages: readonly string[],
+): Partial<Record<FdeEvidenceItem['key'], { status: FdeEvidenceItem['status']; detail: string }>> {
+  const result: Partial<Record<FdeEvidenceItem['key'], { status: FdeEvidenceItem['status']; detail: string }>> = {};
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const text = messages[i];
+    if (!text || text.length < 4) continue;
+    const lines = text.split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const isTableRow = line.startsWith('|') && line.endsWith('|') && !/^\|[\s:|\-]+\|$/.test(line);
+      const isSummaryLine = /编译.*接口.*数据库|三级验证|三级交付证据|①\s*静态|②\s*接口|③\s*数据库/.test(line);
+      if (!isTableRow && !isSummaryLine) continue;
+
+      const passMark = /✅|通过|已审核|未变|一致|退出码\s*0|\b0\s*错误\b/.test(line);
+      const failMark = /❌|未通过|失败|退出码\s*[1-9]|\b[1-9]\d*\s*个?错误\b/.test(line);
+      const pendingTokenMark = /待补\s*Token|缺少\s*Token|Token\s*缺失/i.test(line);
+
+      if (!result.compile && /解决方案构建|静态\/编译通过|编译通过|dotnet\s+build|npm\s+run\s+build|tsc\b|构建/i.test(line)) {
+        if (failMark) result.compile = { status: 'failed', detail: line.slice(0, 120) };
+        else if (passMark && !/待核对|未执行/.test(line)) result.compile = { status: 'passed', detail: line.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) };
+      }
+
+      if (!result.api && (/登录接口|接口实测|\b(?:GET|POST|PUT|DELETE|PATCH)\s+2\d{2}\b|\bHTTP\s+2\d{2}\b/i.test(line))) {
+        if (failMark && !passMark) result.api = { status: 'failed', detail: line.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) };
+        else if (passMark && !pendingTokenMark) result.api = { status: 'passed', detail: line.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) };
+        else if (pendingTokenMark) result.api = { status: 'pending_token', detail: line.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) };
+      }
+
+      if (!result.database && /数据库落账核对|数据库核对|落账核对|\bSELECT\b/i.test(line)) {
+        if (failMark && !passMark) result.database = { status: 'failed', detail: line.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) };
+        else if (passMark && !/待核对|未执行/.test(line)) result.database = { status: 'passed', detail: line.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120) };
+      }
+    }
+    if (!result.compile && !result.api && !result.database && /编译[、,，]?\s*接口实测[、,，]?\s*数据库落账.*(?:全部通过|均已通过)/.test(text)) {
+      result.compile = { status: 'passed', detail: '会话报告已注明编译验证通过' };
+      result.api = { status: 'passed', detail: '会话报告已注明接口实测通过' };
+      result.database = { status: 'passed', detail: '会话报告已注明数据库落账核对通过' };
+    }
+    if (result.compile && result.api && result.database) break;
+  }
+  return result;
+}
+
 export function buildFdeEvidenceChecklist(input: {
   compileStatus?: 'passed' | 'failed' | 'pending';
   compileDetail?: string;

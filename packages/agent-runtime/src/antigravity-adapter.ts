@@ -23,6 +23,44 @@ const MAX_IMAGES = 20;
 const TURN_TIMEOUT = 30 * 60 * 1000;
 const HARNESS_METADATA_ARGS = new Set(['toolaction', 'toolsummary', 'tool_action', 'tool_summary']);
 
+function unwrapProtobufValue(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length === 1) {
+    const key = keys[0];
+    if (key === 'stringValue' && typeof obj.stringValue === 'string') return obj.stringValue;
+    if (key === 'numberValue' && typeof obj.numberValue === 'number') return obj.numberValue;
+    if (key === 'boolValue' && typeof obj.boolValue === 'boolean') return obj.boolValue;
+    if (key === 'nullValue') return null;
+    if (key === 'listValue' && obj.listValue && typeof obj.listValue === 'object' && !Array.isArray(obj.listValue)) {
+      const list = (obj.listValue as Record<string, unknown>).values;
+      if (Array.isArray(list)) return list.map(unwrapProtobufValue);
+    }
+    if (key === 'structValue' && obj.structValue && typeof obj.structValue === 'object' && !Array.isArray(obj.structValue)) {
+      const fields = (obj.structValue as Record<string, unknown>).fields;
+      if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
+        return Object.fromEntries(Object.entries(fields as Record<string, unknown>).map(([k, v]) => [k, unwrapProtobufValue(v)]));
+      }
+    }
+  }
+  return value;
+}
+
+export function normalizeAntigravityToolArgs(
+  tool: { inputSchema?: unknown },
+  rawArgs: Record<string, unknown>,
+): Record<string, unknown> {
+  const schema = tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema as { properties?: Record<string, unknown> } : undefined;
+  const declared = schema?.properties && typeof schema.properties === 'object' ? new Set(Object.keys(schema.properties)) : new Set<string>();
+  let args = rawArgs;
+  const rawKeys = Object.keys(args);
+  if (rawKeys.length === 1 && rawKeys[0] === 'fields' && !declared.has('fields') && args.fields && typeof args.fields === 'object' && !Array.isArray(args.fields)) {
+    args = Object.fromEntries(Object.entries(args.fields as Record<string, unknown>).map(([k, v]) => [k, unwrapProtobufValue(v)]));
+  }
+  return stripUndeclaredHarnessArgs(tool, args);
+}
+
 function stripUndeclaredHarnessArgs(
   tool: { inputSchema?: unknown },
   args: Record<string, unknown>,
@@ -582,7 +620,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
                 return;
               }
               toolIds.add(call.id);
-              const args = stripUndeclaredHarnessArgs(matchedTool, call.args);
+              const args = normalizeAntigravityToolArgs(matchedTool, call.args);
               const request = { toolName: call.name, arguments: args, turnId, threadId, requestId: call.id, toolCallId: call.id };
               const execute = async (): Promise<Record<string, unknown>> => {
                 if (abort.signal.aborted) throw new Error('本轮已结束');

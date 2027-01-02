@@ -11,7 +11,7 @@ import { isRetiredRuntime, resolveModelRuntime, runtimeForModel } from '../packa
 import { createRuntimeManager } from '../packages/agent-runtime/src/manager';
 import { automaticAgentTaskAvailability, runtimeCapabilityMatrix } from '../packages/agent-orchestrator/src/runtime-capabilities';
 import { LocalStore } from '../packages/storage/src';
-import { ANTIGRAVITY_CAPABILITIES_VERSION, AntigravityRuntimeAdapter } from '../packages/agent-runtime/src/antigravity-adapter';
+import { ANTIGRAVITY_CAPABILITIES_VERSION, AntigravityRuntimeAdapter, normalizeAntigravityToolArgs } from '../packages/agent-runtime/src/antigravity-adapter';
 import { browserActionSchema } from '../packages/agent-runtime/src/browser-tool';
 import { antigravityCliArguments, antigravityCliEnvironment, configureAntigravityCliHome, withAntigravityCliRelayRetries } from '../packages/agent-runtime/src/antigravity-cli-adapter';
 import { ANTIGRAVITY_PREWARM_DEFAULTS, AntigravityPrewarmPool, resolveAntigravityPrewarmPolicy } from '../apps/desktop/src/main/antigravity-prewarm';
@@ -590,4 +590,43 @@ test('sidecar ToolBridge 仅剔除未声明的 toolAction/toolSummary 元数据�
   const emitted = JSON.parse(output) as Array<[string, { call: { name: string; args: Record<string, unknown> } }]>;
   assert.deepEqual(emitted[0][1].call.args, { query: '工装', badExtra: 'keep' });
   assert.deepEqual(emitted[1][1].call.args, { query: '工装', toolSummary: 'declared' });
+});
+
+test('normalizeAntigravityToolArgs 解包 protobuf Struct fields 并剔除未声明元数据参数', () => {
+  const readTool = {
+    inputSchema: {
+      type: 'object',
+      properties: { path: { type: 'string' }, offset: { type: 'integer' }, length: { type: 'integer' } },
+    },
+  };
+  assert.deepEqual(
+    normalizeAntigravityToolArgs(readTool, {
+      fields: {
+        path: { stringValue: 'Doc/a.md' },
+        offset: { numberValue: 0 },
+        length: { numberValue: 12000 },
+        toolAction: { stringValue: 'Reading' },
+        toolSummary: { stringValue: 'Read' },
+      },
+    }),
+    { path: 'Doc/a.md', offset: 0, length: 12000 },
+  );
+  assert.deepEqual(
+    normalizeAntigravityToolArgs(readTool, {
+      fields: {
+        path: 'Doc/b.md',
+        tool_action: 'Reading',
+        tool_summary: 'Read',
+        badExtra: 'keep',
+      },
+    }),
+    { path: 'Doc/b.md', badExtra: 'keep' },
+  );
+  const toolWithFields = {
+    inputSchema: { type: 'object', properties: { fields: { type: 'object' } } },
+  };
+  assert.deepEqual(
+    normalizeAntigravityToolArgs(toolWithFields, { fields: { a: 1 } }),
+    { fields: { a: 1 } },
+  );
 });

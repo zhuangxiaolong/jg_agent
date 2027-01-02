@@ -6,6 +6,7 @@ import {
   buildFdeEvidenceChecklist,
   classifyFdeFileRisk,
   evaluateFdeGuardrail,
+  inferFdeEvidenceFromMessages,
 } from '../packages/workspace/src/fde-guardrails';
 import { buildRuntimeExecutionInstructions, RUNTIME_EXECUTION_RULES_VERSION } from '../packages/agent-runtime/src/execution-instructions';
 
@@ -62,4 +63,23 @@ test('运行时执行指令注入三级交付证据门槛与 MES5/MES6 分代规
   assert.match(text, /数据库落账核对/);
   assert.doesNotMatch(text, /客户现场业务闭环/);
   assert.match(text, /MES5\/MES6 分代规范强制/);
+});
+
+test('inferFdeEvidenceFromMessages 从真实测试报告表格自动回填三级证据状态', () => {
+  const report = [
+    '测试报告',
+    '| 验证项目 | 状态 | 耗时 | 结果 |',
+    '| --- | --- | --- | --- |',
+    '| 解决方案构建 | 退出码 0 | 2.42 秒 | ✅ 0 错误，15 个警告 |',
+    '| 登录接口 | POST 200 | 2.26 秒 | ✅ 通过 |',
+    '| 查询待审核数据 | GET 200 | 277 ms | ✅ 通过 |',
+    '| 单笔审核 | POST 200 | 655 ms | ✅ 通过 |',
+    '| 审核后重新查询 | GET 200 | 37 ms | ✅ 已审核 |',
+    '| 数据库落账核对 | SELECT | 16 ms | ✅ 13 条明细，历史工时未变 |',
+    '编译、接口实测、数据库落账三级验证全部通过。',
+  ].join('\n');
+  const inferred = inferFdeEvidenceFromMessages([report]);
+  assert.equal(inferred.compile?.status, 'passed');
+  assert.equal(inferred.api?.status, 'passed');
+  assert.equal(inferred.database?.status, 'passed');
 });

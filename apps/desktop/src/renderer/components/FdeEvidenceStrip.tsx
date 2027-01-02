@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { DesktopApi, FileDiff } from '../../../../../packages/domain/src';
-import { buildFdeChangeBriefMarkdown, buildFdeEvidenceChecklist, evaluateFdeGuardrail, type FdeEvidenceItem } from '../../../../../packages/workspace/src/fde-guardrails';
+import type { AgentEvent, DesktopApi, FileDiff } from '../../../../../packages/domain/src';
+import { buildFdeChangeBriefMarkdown, buildFdeEvidenceChecklist, evaluateFdeGuardrail, inferFdeEvidenceFromMessages, type FdeEvidenceItem } from '../../../../../packages/workspace/src/fde-guardrails';
 import { Icon } from '../ui';
 
 const STATUS_CYCLE: Array<FdeEvidenceItem['status']> = ['pending', 'pending_token', 'passed', 'failed'];
@@ -18,6 +18,7 @@ export function FdeEvidenceStrip({
   repoLabel,
   branch,
   diffs,
+  sessionEvents = [],
   onNotice,
 }: {
   api: DesktopApi;
@@ -26,19 +27,30 @@ export function FdeEvidenceStrip({
   repoLabel: string;
   branch?: string;
   diffs: readonly FileDiff[];
+  sessionEvents?: readonly AgentEvent[];
   onNotice: (text: string) => void;
 }) {
   const [statuses, setStatuses] = useState<Partial<Record<FdeEvidenceItem['key'], FdeEvidenceItem['status']>>>({});
   const [details, setDetails] = useState<Partial<Record<FdeEvidenceItem['key'], string>>>({});
   const guardrail = useMemo(() => evaluateFdeGuardrail(diffs.map(d => d.path)), [diffs]);
+  const inferred = useMemo(() => {
+    const messages: string[] = [];
+    for (const ev of sessionEvents) {
+      if (ev.type === 'message' && ev.text?.trim()) messages.push(ev.text);
+    }
+    return inferFdeEvidenceFromMessages(messages);
+  }, [sessionEvents]);
+  const effectiveCompileStatus = (statuses.compile && statuses.compile !== 'pending' && statuses.compile !== 'pending_token') ? statuses.compile : (inferred.compile?.status === 'pending_token' ? 'pending' : inferred.compile?.status ?? statuses.compile);
+  const effectiveApiStatus = (statuses.api && statuses.api !== 'pending' && statuses.api !== 'pending_token') ? statuses.api : (inferred.api?.status ?? statuses.api);
+  const effectiveDbStatus = (statuses.database && statuses.database !== 'pending' && statuses.database !== 'pending_token') ? statuses.database : (inferred.database?.status === 'pending_token' ? 'pending' : inferred.database?.status ?? statuses.database);
   const evidence = useMemo(() => buildFdeEvidenceChecklist({
-    compileStatus: statuses.compile === 'pending_token' ? 'pending' : statuses.compile,
-    compileDetail: details.compile,
-    apiStatus: statuses.api,
-    apiDetail: details.api,
-    dbStatus: statuses.database === 'pending_token' ? 'pending' : statuses.database,
-    dbDetail: details.database,
-  }), [statuses, details]);
+    compileStatus: effectiveCompileStatus === 'pending_token' ? 'pending' : effectiveCompileStatus,
+    compileDetail: (statuses.compile && statuses.compile !== 'pending' && statuses.compile !== 'pending_token') ? details.compile : (inferred.compile?.detail ?? details.compile),
+    apiStatus: effectiveApiStatus,
+    apiDetail: (statuses.api && statuses.api !== 'pending' && statuses.api !== 'pending_token') ? details.api : (inferred.api?.detail ?? details.api),
+    dbStatus: effectiveDbStatus === 'pending_token' ? 'pending' : effectiveDbStatus,
+    dbDetail: (statuses.database && statuses.database !== 'pending' && statuses.database !== 'pending_token') ? details.database : (inferred.database?.detail ?? details.database),
+  }), [statuses, details, inferred, effectiveCompileStatus, effectiveApiStatus, effectiveDbStatus]);
 
   useEffect(() => {
     let active = true;

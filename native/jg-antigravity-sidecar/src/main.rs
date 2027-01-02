@@ -98,14 +98,69 @@ fn session_signature(req: &Value) -> Value {
     })
 }
 
+fn unwrap_protobuf_value(val: &Value) -> Value {
+    if let Some(obj) = val.as_object() {
+        if obj.len() == 1 {
+            if let Some(v) = obj.get("stringValue").and_then(Value::as_str) {
+                return Value::String(v.to_string());
+            }
+            if let Some(v) = obj.get("numberValue").and_then(Value::as_f64) {
+                if let Some(n) = serde_json::Number::from_f64(v) {
+                    return Value::Number(n);
+                }
+            }
+            if let Some(v) = obj.get("boolValue").and_then(Value::as_bool) {
+                return Value::Bool(v);
+            }
+            if obj.contains_key("nullValue") {
+                return Value::Null;
+            }
+            if let Some(values) = obj
+                .get("listValue")
+                .and_then(|l| l.get("values"))
+                .and_then(Value::as_array)
+            {
+                return Value::Array(values.iter().map(unwrap_protobuf_value).collect());
+            }
+            if let Some(fields) = obj
+                .get("structValue")
+                .and_then(|s| s.get("fields"))
+                .and_then(Value::as_object)
+            {
+                let mut out = Map::new();
+                for (k, v) in fields {
+                    out.insert(k.clone(), unwrap_protobuf_value(v));
+                }
+                return Value::Object(out);
+            }
+        }
+    }
+    val.clone()
+}
+
+fn unwrap_protobuf_struct(val: Value) -> Value {
+    if let Some(obj) = val.as_object() {
+        if obj.len() == 1 {
+            if let Some(fields) = obj.get("fields").and_then(Value::as_object) {
+                let mut out = Map::new();
+                for (k, v) in fields {
+                    out.insert(k.clone(), unwrap_protobuf_value(v));
+                }
+                return Value::Object(out);
+            }
+        }
+    }
+    val
+}
+
 fn extract_tool_args(tc: &Value) -> Value {
     if let Some(args) = tc.get("arguments").and_then(Value::as_object) {
-        return Value::Object(args.clone());
+        return unwrap_protobuf_struct(Value::Object(args.clone()));
     }
     if let Some(raw_json) = tc.get("argumentsJson").and_then(Value::as_str) {
         if let Ok(parsed) = serde_json::from_str::<Value>(raw_json) {
             if parsed.is_object() {
-                return parsed;
+                return unwrap_protobuf_struct(parsed);
             }
         }
     }
