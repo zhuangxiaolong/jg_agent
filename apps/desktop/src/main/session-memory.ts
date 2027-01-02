@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { Memory, MemorySettings, Session } from '../../../../packages/domain/src';
+import type { AgentEvent, Memory, MemorySettings, Session } from '../../../../packages/domain/src';
 import type { LocalStore } from '../../../../packages/storage/src';
 import { extractMemoryCandidates, memoriesConflict, normalizeMemory, normalizeMemorySettings, retrieveMemories, scanMemoryText, validateMemoryFields } from '../../../../packages/memory-engine/src';
 
-export interface MemoryCaptureOptions { enabled?: boolean; knownSecrets?: string[] }
+export interface MemoryCaptureOptions { enabled?: boolean; knownSecrets?: string[]; events?: AgentEvent[] }
 
 let latestDiagnostics: ReturnType<typeof retrieveMemories>['diagnostics'] | undefined;
 
@@ -45,7 +45,7 @@ function persistMemoryCandidates(store: LocalStore, session: Session, users: Arr
 
 export function rememberCompletedSession(store: LocalStore, session: Session, options: MemoryCaptureOptions = {}): Memory[] {
   if (session.status !== 'completed' || options.enabled === false) return [];
-  const events = store.events(session.id);
+  const events = options.events ?? store.events(session.id);
   let end = -1, previousEnd = -1;
   for (let index = events.length - 1; index >= 0; index--) if (events[index].type === 'status' && events[index].text === 'completed') { end = index; break; }
   if (end < 0) return [];
@@ -66,7 +66,7 @@ export function rememberCompletedSession(store: LocalStore, session: Session, op
 /** 供定期静默扫描使用：遍历会话内全部已完成轮次的用户消息，提取遗漏的长期记忆并自动去重。 */
 export function rememberSessionAllTurns(store: LocalStore, session: Session, options: MemoryCaptureOptions = {}): Memory[] {
   if (session.status !== 'completed' || options.enabled === false) return [];
-  const events = store.events(session.id);
+  const events = options.events ?? store.events(session.id);
   const users: Array<{ text: string; eventId: string; createdAt: string }> = [];
   let turnUsers: Array<{ text: string; eventId: string; createdAt: string }> = [];
   for (const event of events) {

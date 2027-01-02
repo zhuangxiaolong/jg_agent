@@ -431,17 +431,17 @@ export class AutoLearningService {
 
       for (const session of sessions) {
         if (this.stopped) break;
-        const events = this.options.store.events(session.id);
-        const lastEventId = events.at(-1)?.id;
+        const lastEventId = this.options.store.lastEventId(session.id);
         if (!lastEventId) continue;
         const prev = state.scannedSessions[session.id];
         if (prev?.lastEventId === lastEventId) continue;
+        const events = this.options.store.events(session.id);
 
         scannedCount += 1;
         let sessionMemories = 0;
         if (memorySettings.autoCaptureEnabled) {
           try {
-            sessionMemories = rememberSessionAllTurns(this.options.store, session, { enabled: true, knownSecrets }).length;
+            sessionMemories = rememberSessionAllTurns(this.options.store, session, { enabled: true, knownSecrets, events }).length;
             memoriesSaved += sessionMemories;
           } catch {
             console.warn(`[auto-learning] 周期扫描记忆跳过: ${session.id}`);

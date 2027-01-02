@@ -216,11 +216,16 @@ export class LocalStore {
   listSessionsByMode(mode: 'development' | 'delivery'): Session[] { return this.sessions.listSessionsByMode(mode); }
   listUntitledDevSessions(): Session[] { return this.sessions.listUntitledDevSessions(); }
   listSessionsByProject(projectId: string): Session[] { return this.sessions.listSessionsByProject(projectId); }
+  listSessionsByDeliveryProject(deliveryProjectId: string): Session[] { return this.sessions.listSessionsByDeliveryProject(deliveryProjectId); }
+  listSessionsByWorkspace(workspaceId: string): Session[] { return this.sessions.listSessionsByWorkspace(workspaceId); }
+  listSessionsByJiraKey(jiraKey: string): Session[] { return this.sessions.listSessionsByJiraKey(jiraKey); }
+  listSessionsWithoutModel(): Session[] { return this.sessions.listSessionsWithoutModel(); }
   getSession(id: string): Session | undefined { return this.sessions.getSession(id); }
   saveSession(session: Session, options: { rememberModelDefaults?: boolean } = {}): void { this.sessions.saveSession(session, options); }
   events(sessionId: string): AgentEvent[] { return this.sessions.events(sessionId); }
   firstUserPrompt(sessionId: string): string | undefined { return this.sessions.firstUserPrompt(sessionId); }
   lastEventByType(sessionId: string, type: AgentEvent['type']): AgentEvent | undefined { return this.sessions.lastEventByType(sessionId, type); }
+  lastEventId(sessionId: string): string | undefined { return this.sessions.lastEventId(sessionId); }
   upsertSessionHistoryTurn(turn: import('./repositories/session-repo').SessionHistoryTurn): void { this.sessions.upsertSessionHistoryTurn(turn); }
   countSessionHistoryTurns(sessionId?: string): number { return this.sessions.countSessionHistoryTurns(sessionId); }
   searchSessionHistoryTurns(input: Parameters<SessionRepository['searchSessionHistoryTurns']>[0]) { return this.sessions.searchSessionHistoryTurns(input); }

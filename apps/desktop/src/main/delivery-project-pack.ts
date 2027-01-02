@@ -47,7 +47,8 @@ export function registerDeliveryProjectPack(input: {
     const id = z.string().min(1).max(128).parse(value);
     const project = store.listDeliveryTaskProjects().find(item => item.id === id) ?? store.getDiagnosticLegacyProject(id);
     if (!project) throw new Error('交付项目不存在');
-    const sessions = store.listSessions().filter(item => item.deliveryProjectId === id || item.projectId === id);
+    const sessionMap = new Map([...store.listSessionsByDeliveryProject(id), ...store.listSessionsByProject(id)].map(item => [item.id, item]));
+    const sessions = [...sessionMap.values()];
     const relatedIds = new Set(sessions.map(item => item.id));
     const rows = store.listDeliveryProjectArchiveRows(id);
     const tasks = [...rows.tasks, ...sessions.map(({ id, title, alias, status, createdAt }) => ({ id, title, alias, status, createdAt }))];

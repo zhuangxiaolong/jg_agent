@@ -29,7 +29,9 @@ import type { GitConnector } from '../../../../packages/git-connector/src';
 import type { SettingsService } from './settings';
 import {
   buildReviewResultInstructions,
+  normalizeReviewRelativePath,
   parseAndVerifyReviewResultV2,
+  reviewEvidenceKey,
   type ObservedReadEvidence,
 } from './review-result-service';
 
@@ -396,8 +398,9 @@ export class CrossRuntimeReviewService {
         const endLine = typeof result.endLine === 'number' ? result.endLine : 0;
         const content = typeof result.content === 'string' ? result.content : '';
         if (!/^[a-f0-9]{64}$/i.test(hash) || startLine < 1 || endLine < startLine) return;
-        const normalized = relativePath.replaceAll('\\', '/');
-        const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+        const normalized = normalizeReviewRelativePath(relativePath);
+        if (!normalized) return;
+        const key = reviewEvidenceKey(normalized);
         const prev = observedEvidence.get(key);
         observedEvidence.set(key, {
           hash,
@@ -455,12 +458,78 @@ export class CrossRuntimeReviewService {
       try {
         await adapter.start();
         const threadId = await adapter.startSession(session.workspacePath);
+        const preloadedSections: string[] = [];
+        const preloadedFiles = new Set<string>();
+        const MAX_PRELOAD_FILES = 20;
+        const MAX_PRELOAD_FILE_CHARS = 12000;
+        const MAX_PRELOAD_TOTAL_CHARS = 48000;
+        let remainingPreloadChars = MAX_PRELOAD_TOTAL_CHARS;
+        for (const file of snapshot.changedFiles) {
+          if (preloadedSections.length >= MAX_PRELOAD_FILES || remainingPreloadChars <= 0) break;
+          if (file.status === 'D' || file.error || !file.sha256) continue;
+          const normalizedPath = normalizeReviewRelativePath(file.path);
+          if (!normalizedPath) continue;
+          try {
+            let rawContent: string | undefined;
+            let verifiedHash: string | undefined;
+            if (snapshot.scope === 'turn_tree' && snapshot.afterRef) {
+              const blob = await this.options.git.readTreeFile(session.workspacePath, snapshot.afterRef, file.path, true);
+              if (blob.exists && typeof blob.content === 'string' && blob.sha256 === file.sha256 && !blob.content.includes('\0')) {
+                rawContent = blob.content;
+                verifiedHash = blob.sha256;
+              }
+            } else {
+              const buf = await readFile(path.join(session.workspacePath, file.path));
+              const digest = createHash('sha256').update(buf).digest('hex');
+              if (digest === file.sha256 && !buf.includes(0)) {
+                rawContent = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
+                verifiedHash = digest;
+              }
+            }
+            if (rawContent === undefined || !verifiedHash) continue;
+            const budget = Math.min(MAX_PRELOAD_FILE_CHARS, remainingPreloadChars);
+            const allLines = rawContent.split('\n');
+            let loadedContent = '';
+            let endLine = 0;
+            let truncated = false;
+            for (let i = 0; i < allLines.length; i += 1) {
+              const line = allLines[i];
+              const candidate = i === 0 ? line : `${loadedContent}\n${line}`;
+              if (i > 0 && candidate.length > budget) {
+                truncated = true;
+                break;
+              }
+              loadedContent = candidate.slice(0, budget);
+              endLine = i + 1;
+              if (candidate.length > budget) {
+                truncated = true;
+                break;
+              }
+            }
+            if (endLine < 1) continue;
+            observeRead(normalizedPath, { hash: verifiedHash, startLine: 1, endLine, content: loadedContent });
+            preloadedFiles.add(reviewEvidenceKey(normalizedPath));
+            remainingPreloadChars -= loadedContent.length;
+            const numbered = loadedContent.split('\n').map((line, idx) => `${idx + 1}: ${line}`).join('\n');
+            preloadedSections.push(
+              `--- ${normalizedPath} (已校验快照 SHA-256，行 1-${endLine}${truncated ? '，后续内容请调用 read_project_file 续读' : `，共 ${allLines.length} 行`}) ---\n${numbered}`,
+            );
+          } catch {
+            // 预载失败时回退为模型按需调用 read_project_file 读取
+          }
+        }
+        const pendingReadFiles = snapshot.changedFiles
+          .filter(file => file.status !== 'D' && !file.error && !preloadedFiles.has(reviewEvidenceKey(normalizeReviewRelativePath(file.path) ?? file.path)))
+          .map(file => file.path);
         const changedList = snapshot.changedFiles.map(file => `- [${file.status}] ${file.path}${file.error ? `（读取异常：${file.error}）` : ''}`).join('\n');
         const prompt = [
           `请对以下变更进行独立只读代码审查（快照 ID：${snapshot.id}，范围：${snapshot.scope === 'turn_tree' ? '本轮固定 Git 树增量' : '当前工作区'}，指纹：${snapshot.fingerprint.slice(0, 12)}）。`,
           `原始任务目标：${userGoal.trim() || '未提供具体任务描述，请基于变更文件审查正确性、安全性、事务边界与异常处理。'}`,
           `变更文件列表（共 ${snapshot.totalChangedCount ?? snapshot.changedFiles.length} 个${snapshot.truncated ? '，列表已截断' : ''}）：\n${changedList}`,
-          '请先实际调用 read_project_file / search_project_files 读取相关文件，最后严格输出单个 ReviewResultV2 JSON 对象。',
+          ...(preloadedSections.length > 0 ? [`【平台已预载并校验的变更文件内容】\n以下文件已由平台按本轮快照 SHA-256 校验后直接提供，可直接作为审查证据；如需查看更多上下文或截断后续内容，请继续调用 read_project_file / search_project_files。\n\n${preloadedSections.join('\n\n')}`] : []),
+          pendingReadFiles.length > 0
+            ? `以下变更文件尚未预载，请先调用 read_project_file 实际读取后再输出 JSON：${pendingReadFiles.join(', ')}。最后严格输出单个 ReviewResultV2 JSON 对象。`
+            : '所有可读取变更文件已由平台按快照预载并校验；如需补充上下文可调用 read_project_file / search_project_files，最后严格输出单个 ReviewResultV2 JSON 对象。',
         ].join('\n\n');
         await adapter.sendTurn(threadId, prompt, session.workspacePath);
         if (activeEntry.cancelled) {

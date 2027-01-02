@@ -178,7 +178,7 @@ export function registerVerificationPerformanceIpc(ctx: MainIpcContext): void {
   handle('verification:list-project', async (value: unknown) => {
     const projectId = projectIdSchema.parse(value);
     if (!store.listProjects().some(item => item.id === projectId)) throw new Error('项目未授权，请重新选择');
-    const sessions = store.listSessions().filter(item => item.projectId === projectId);
+    const sessions = store.listSessionsByProject(projectId);
     const root = path.join(dataRoot, 'verification');
     const candidates: Array<{ session: Session; record: VerificationRunRecord }> = [];
     for (const session of sessions) {

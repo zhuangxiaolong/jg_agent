@@ -47,9 +47,14 @@ export class DeliveryRepository {
     for (const schedule of schedules) {
       if (schedule.lastRun?.sessionId) scheduleBySessionId.set(schedule.lastRun.sessionId, schedule);
     }
-    const candidates = this.db.rows<Session>(
-      `SELECT value FROM sessions WHERE json_extract(value, '$.workMode') = 'delivery' ORDER BY created_at DESC, rowid DESC`,
-    ).map(normalizeSession);
+    const alreadyBackfilled = Boolean(this.db.rows<{ done?: boolean }>('SELECT value FROM settings WHERE key = ?', ['legacy-scheduled-sessions-backfilled-v1'])[0]?.done);
+    const candidates = alreadyBackfilled
+      ? this.db.rows<Session>(
+          `SELECT value FROM sessions WHERE json_extract(value, '$.workMode') = 'delivery' AND (json_extract(value, '$.deliveryScheduleId') IS NOT NULL OR json_extract(value, '$.deliveryScheduleNotificationMode') IS NOT NULL) ORDER BY created_at DESC, rowid DESC`,
+        ).map(normalizeSession)
+      : this.db.rows<Session>(
+          `SELECT value FROM sessions WHERE json_extract(value, '$.workMode') = 'delivery' ORDER BY created_at DESC, rowid DESC`,
+        ).map(normalizeSession);
     const matched: Array<Pick<Session, 'id' | 'alias' | 'title' | 'createdAt' | 'deliveryProjectId' | 'runtimeKind' | 'providerId' | 'model' | 'reasoningEffort' | 'status'> & { scheduleId: string }> = [];
     const toPatch: Array<{ session: Session; scheduleId: string }> = [];
     for (const session of candidates) {
@@ -66,7 +71,7 @@ export class DeliveryRepository {
       let isScheduled = Boolean(linked);
       if (!isScheduled) {
         const firstUser = this.db.rows<{ text?: string }>(
-          `SELECT value FROM events WHERE session_id = ? AND json_extract(value, '$.type') = 'user' ORDER BY seq LIMIT 1`,
+          `SELECT json_object('text', json_extract(value, '$.text')) AS value FROM events WHERE session_id = ? AND json_extract(value, '$.type') = 'user' ORDER BY seq ASC LIMIT 1`,
           [session.id],
         )[0];
         if (typeof firstUser?.text === 'string' && /^\s*【(?:精工Agent交付)?定时任务】/.test(firstUser.text)) {
@@ -83,11 +88,14 @@ export class DeliveryRepository {
         scheduleId,
       });
     }
-    if (toPatch.length) {
+    if (toPatch.length || !alreadyBackfilled) {
       this.db.transaction(() => {
         for (const { session, scheduleId } of toPatch) {
           const patched: Session = { ...session, deliveryScheduleId: scheduleId };
           this.db.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(patched), session.id]);
+        }
+        if (!alreadyBackfilled) {
+          this.db.run('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', ['legacy-scheduled-sessions-backfilled-v1', JSON.stringify({ done: true, completedAt: new Date().toISOString() })]);
         }
       });
     }
@@ -118,8 +126,8 @@ export class DeliveryRepository {
   deleteDeliveryTaskProject(id: string): void {
     if (!this.listDeliveryTaskProjects().some(item => item.id === id)) throw new Error('交付项目不存在');
     this.db.transaction(() => {
-      const sessions = this.db.rows<Session>('SELECT value FROM sessions ORDER BY created_at DESC, rowid DESC').map(normalizeSession);
-      for (const session of sessions.filter(item => item.deliveryProjectId === id)) {
+      const sessions = this.db.rows<Session>("SELECT value FROM sessions WHERE json_extract(value, '$.deliveryProjectId') = ? ORDER BY created_at DESC, rowid DESC", [id]).map(normalizeSession);
+      for (const session of sessions) {
         const unboundSession = { ...session };
         delete unboundSession.deliveryProjectId;
         this.db.run('UPDATE sessions SET value = ? WHERE id = ?', [JSON.stringify(unboundSession), session.id]);

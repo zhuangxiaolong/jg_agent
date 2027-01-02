@@ -126,7 +126,9 @@ export function registerAllIpc(ctx: MainIpcContext): void {
     assertCleanText: text => settings.assertCleanText(text),
     evidence: store,
     verificationGate: async target => {
-      const sessions = store.listSessions().filter(item => item.projectId === target.projectId && (!target.sessionId || item.id === target.sessionId));
+      const sessions = target.sessionId
+        ? (() => { const found = store.getSession(target.sessionId); return found && found.projectId === target.projectId ? [found] : []; })()
+        : store.listSessionsByProject(target.projectId);
       const root = path.join(dataRoot, 'verification');
       const records: VerificationRunRecord[] = [];
       for (const candidate of sessions) {

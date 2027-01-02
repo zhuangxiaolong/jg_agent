@@ -9,7 +9,7 @@ import type { GitConnector } from '../../../../packages/git-connector/src';
 import type { JiraConnector } from '../../../../packages/jira-connector/src';
 import type { LocalStore } from '../../../../packages/storage/src';
 
-type DeliveryStore = Pick<LocalStore, 'listSessions' | 'listAgentTasks' | 'listTaskEvidence' | 'listTaskPlans' | 'listTaskPlanSteps' | 'listImpactReports' | 'listReviewRuns' | 'listReviewFindings' | 'listDeliveryPackages' | 'saveDeliveryPackage' | 'listJiraWritebackRecords' | 'saveJiraWritebackRecord' | 'getJira'>;
+type DeliveryStore = Pick<LocalStore, 'getSession' | 'listSessions' | 'listAgentTasks' | 'listTaskEvidence' | 'listTaskPlans' | 'listTaskPlanSteps' | 'listImpactReports' | 'listReviewRuns' | 'listReviewFindings' | 'listDeliveryPackages' | 'saveDeliveryPackage' | 'listJiraWritebackRecords' | 'saveJiraWritebackRecord' | 'getJira'>;
 export interface DeliveryIpcDependencies {
   handle: (channel: string, fn: (...args: any[]) => any) => void;
   store: DeliveryStore;
@@ -52,7 +52,7 @@ export function registerDeliveryIpc(deps: DeliveryIpcDependencies): void {
   handle('delivery:preview', async (value: unknown): Promise<DeliveryPreview> => {
     const input = requestSchema.parse(value) as DeliveryRequest;
     const project = deps.project(input.projectId);
-    const session = input.sessionId ? store.listSessions().find(item => item.id === input.sessionId) : undefined;
+    const session = input.sessionId ? store.getSession(input.sessionId) : undefined;
     if (input.sessionId && (!session || session.projectId !== project.id)) throw new Error('所选会话不属于当前项目');
     const taskId = input.taskId ?? session?.id ?? project.id;
     let tasks = store.listAgentTasks(input.sessionId).filter(task => task.projectId === project.id || (session && task.sessionId === session.id));

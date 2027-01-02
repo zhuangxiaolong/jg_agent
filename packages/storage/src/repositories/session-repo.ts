@@ -40,7 +40,7 @@ export class SessionRepository {
     const updated = { ...current, name: name.trim() };
     this.db.transaction(() => {
       this.db.run('UPDATE projects SET value = ? WHERE id = ?', [JSON.stringify(updated), id]);
-      for (const session of this.listSessions().filter(item => item.projectId === id)) {
+      for (const session of this.listSessionsByProject(id)) {
         const prefix = `${session.jiraIssue ? session.jiraIssue.key + ' · ' : ''}${current.name} · `;
         const suffix = session.title.startsWith(prefix) ? session.title.slice(prefix.length) : '';
         if (session.titleSource !== 'content' && (suffix === '会话' || /^会话 \d{4}\/\d{2}\/\d{2} \d{2}:\d{2}$/.test(suffix))) {
@@ -63,7 +63,7 @@ export class SessionRepository {
   deleteProject(id: string): void {
     if (!this.listProjects().some(item => item.id === id)) throw new Error('本地项目不存在');
     this.db.transaction(() => {
-      for (const session of this.listSessions().filter(item => item.projectId === id)) {
+      for (const session of this.listSessionsByProject(id)) {
         const unboundSession = { ...session };
         delete unboundSession.projectId;
         this.db.run('UPDATE sessions SET project_id = NULL, value = ? WHERE id = ?', [JSON.stringify(unboundSession), session.id]);
@@ -94,6 +94,22 @@ export class SessionRepository {
 
   listSessionsByProject(projectId: string): Session[] {
     return this.db.rows<Session>('SELECT value FROM sessions WHERE project_id = ? ORDER BY created_at DESC, rowid DESC', [projectId]).map(normalizeSession);
+  }
+
+  listSessionsByDeliveryProject(deliveryProjectId: string): Session[] {
+    return this.db.rows<Session>("SELECT value FROM sessions WHERE json_extract(value, '$.deliveryProjectId') = ? ORDER BY created_at DESC, rowid DESC", [deliveryProjectId]).map(normalizeSession);
+  }
+
+  listSessionsByWorkspace(workspaceId: string): Session[] {
+    return this.db.rows<Session>("SELECT value FROM sessions WHERE json_extract(value, '$.workspaceId') = ? ORDER BY created_at DESC, rowid DESC", [workspaceId]).map(normalizeSession);
+  }
+
+  listSessionsByJiraKey(jiraKey: string): Session[] {
+    return this.db.rows<Session>("SELECT value FROM sessions WHERE json_extract(value, '$.jiraIssue.key') = ? ORDER BY created_at DESC, rowid DESC", [jiraKey]).map(normalizeSession);
+  }
+
+  listSessionsWithoutModel(): Session[] {
+    return this.db.rows<Session>("SELECT value FROM sessions WHERE COALESCE(json_extract(value, '$.providerId'), '') = '' AND COALESCE(json_extract(value, '$.model'), '') = '' ORDER BY created_at DESC, rowid DESC").map(normalizeSession);
   }
 
   getSession(id: string): Session | undefined {
@@ -198,6 +214,11 @@ export class SessionRepository {
       "SELECT value FROM events WHERE session_id = ? AND json_extract(value, '$.type') = ? ORDER BY seq DESC LIMIT 1",
       [sessionId, type],
     )[0];
+  }
+
+  lastEventId(sessionId: string): string | undefined {
+    const row = this.db.records<{ id: string }>('SELECT id FROM events WHERE session_id = ? ORDER BY seq DESC LIMIT 1', [sessionId])[0];
+    return row?.id;
   }
 
   upsertSessionHistoryTurn(turn: SessionHistoryTurn): void {
@@ -359,7 +380,7 @@ export class SessionRepository {
 
   deleteWorkspace(id: string): void {
     if (!/^[a-f0-9-]{36}$/i.test(id)) throw new Error('Workspace 标识无效');
-    const sessions = this.listSessions().filter(session => session.workspaceId === id);
+    const sessions = this.listSessionsByWorkspace(id);
     this.db.transaction(() => {
       for (const session of sessions) {
         const detached = { ...session };

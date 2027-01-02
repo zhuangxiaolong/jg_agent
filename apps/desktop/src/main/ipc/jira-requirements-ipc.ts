@@ -144,7 +144,7 @@ export function registerJiraRequirementsIpc(ctx: MainIpcContext): void {
       try {
         issue = checkedJiraIssue(await connector.getIssue(input.key, input.projectKey));
         store.saveJiraIssue(scope, issue);
-        for (const session of store.listSessions().filter(item => item.jiraIssue?.key === input.key)) {
+        for (const session of store.listSessionsByJiraKey(input.key)) {
           saveSessionJiraIssue(session, { ...issue, attachments: issue.attachments.map(item => { const cached = session.jiraIssue!.attachments.find(old => old.id === item.id); return cached?.localImage ? { ...item, localImage: cached.localImage } : item; }) });
         }
       } catch { return { message: message + '详情刷新失败，请手动刷新任务。' }; }

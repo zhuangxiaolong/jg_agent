@@ -324,24 +324,42 @@ export class AgentTaskRunner {
 
   private schedule(): void {
     if (this.closing) return;
-    for (const session of this.options.store.listSessions()) {
-      if (this.cancellingSessions.has(session.id)) continue;
-      const graph = this.options.store.listAgentTasks(session.id);
-      if (!graph.length) continue;
+    const allTasks = this.options.store.listAgentTasks();
+    if (!allTasks.length) return;
+    const tasksBySession = new Map<string, AgentTask[]>();
+    for (const task of allTasks) {
+      const list = tasksBySession.get(task.sessionId);
+      if (list) list.push(task);
+      else tasksBySession.set(task.sessionId, [task]);
+    }
+    const reconciledTasks: AgentTask[] = [];
+    for (const [sessionId, graph] of tasksBySession) {
+      if (this.cancellingSessions.has(sessionId)) {
+        reconciledTasks.push(...graph);
+        continue;
+      }
       const reconciled = reconcileTaskStates(graph);
-      if (JSON.stringify(reconciled) !== JSON.stringify(graph)) this.options.store.saveAgentTasksForSession(session.id, reconciled);
+      if (JSON.stringify(reconciled) !== JSON.stringify(graph)) {
+        this.options.store.saveAgentTasksForSession(sessionId, reconciled);
+        tasksBySession.set(sessionId, reconciled);
+        reconciledTasks.push(...reconciled);
+      } else {
+        reconciledTasks.push(...graph);
+      }
     }
     const remaining = Math.max(0, MAX_CONCURRENCY - this.activeCount);
     if (!remaining) return;
-    const blockedSessionIds = new Set(this.options.store.listSessions()
-      .filter(session => this.cancellingSessions.has(session.id) || this.options.isSessionBusy?.(session.id))
-      .map(session => session.id));
-    const pending = schedulableAgentTasks(this.options.store.listAgentTasks(), blockedSessionIds).filter(task => !this.active.has(task.id) && !this.preparing.has(task.id));
-    const bySession = new Map<string, AgentTask[]>();
-    for (const task of pending) bySession.set(task.sessionId, [...(bySession.get(task.sessionId) ?? []), task]);
-    for (const [sessionId] of bySession) {
+    const blockedSessionIds = new Set<string>();
+    for (const sessionId of tasksBySession.keys()) {
+      if (this.cancellingSessions.has(sessionId) || this.options.isSessionBusy?.(sessionId)) {
+        blockedSessionIds.add(sessionId);
+      }
+    }
+    const pending = schedulableAgentTasks(reconciledTasks, blockedSessionIds).filter(task => !this.active.has(task.id) && !this.preparing.has(task.id));
+    const pendingSessionIds = new Set(pending.map(task => task.sessionId));
+    for (const sessionId of pendingSessionIds) {
       if (this.activeCount >= MAX_CONCURRENCY) break;
-      const graph = this.options.store.listAgentTasks(sessionId);
+      const graph = tasksBySession.get(sessionId) ?? [];
       const next = nextRunnableTasks(graph, MAX_CONCURRENCY);
       for (const task of next) { if (this.activeCount >= MAX_CONCURRENCY) break; void this.execute(task.id); }
     }

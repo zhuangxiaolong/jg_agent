@@ -34,12 +34,27 @@ function isCleanText(value: unknown, maxLength: number, allowEmpty = false): val
   return value.length <= maxLength && !CONTROL_CHAR_RE.test(value);
 }
 
-function normalizeRelativePath(value: unknown): string | undefined {
+export function normalizeReviewRelativePath(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim() || value.length > 500) return undefined;
-  if (value.startsWith('/') || value.startsWith('\\') || /^[a-zA-Z]:/.test(value)) return undefined;
-  const normalized = value.replaceAll('\\', '/');
-  if (normalized.split('/').some(segment => segment === '..' || !segment)) return undefined;
-  return normalized;
+  const trimmed = value.trim().normalize('NFC');
+  if (trimmed.startsWith('/') || trimmed.startsWith('\\') || /^[a-zA-Z]:/.test(trimmed)) return undefined;
+  const rawSegments = trimmed.replaceAll('\\', '/').split('/');
+  const segments: string[] = [];
+  for (const segment of rawSegments) {
+    if (segment === '.') continue;
+    if (segment === '..' || !segment) return undefined;
+    segments.push(segment);
+  }
+  return segments.length ? segments.join('/') : undefined;
+}
+
+export function reviewEvidenceKey(normalizedPath: string): string {
+  const normalized = normalizedPath.normalize('NFC').replaceAll('\\', '/');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+function normalizeRelativePath(value: unknown): string | undefined {
+  return normalizeReviewRelativePath(value);
 }
 
 function verifyObservedRange(
@@ -58,7 +73,7 @@ function verifyObservedRange(
     if (!Number.isSafeInteger(lineStart) || (lineStart as number) < 1) return { error: `起始行号无效：${normalized}` };
     if (!Number.isSafeInteger(lineEnd) || (lineEnd as number) < (lineStart as number)) return { error: `结束行号无效：${normalized}` };
   }
-  const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  const key = reviewEvidenceKey(normalized);
   const trusted = observedEvidence.get(key);
   if (!trusted) return { error: `文件未被本轮审查实际读取，无法作为可信证据：${normalized}` };
   const entry: ReviewEvidenceEntry = { path: normalized, sha256: trusted.hash };
@@ -196,16 +211,13 @@ export function parseAndVerifyReviewResultV2(
   let coverageSummary: ReviewCoverageSummary | undefined;
 
   if (options?.expectedFiles && options.expectedFiles.length > 0) {
-    const coveredKeys = new Set(coverage.map(item => {
-      const normalized = item.path.replaceAll('\\', '/');
-      return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-    }));
+    const coveredKeys = new Set(coverage.map(item => reviewEvidenceKey(item.path)));
     const missingFiles: string[] = [];
     const unreadableFiles: string[] = [];
     let coveredCount = 0;
     for (const file of options.expectedFiles) {
-      const normalized = file.path.replaceAll('\\', '/');
-      const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+      const normalized = file.path.normalize('NFC').replaceAll('\\', '/');
+      const key = reviewEvidenceKey(normalized);
       if (file.error || (file.status !== 'D' && !file.sha256)) {
         unreadableFiles.push(normalized);
         continue;

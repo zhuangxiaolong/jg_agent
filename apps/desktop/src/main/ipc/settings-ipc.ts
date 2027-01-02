@@ -15,7 +15,7 @@ export function registerSettingsIpc(ctx: MainIpcContext): void {
     const profile = settings.saveProfile({ baseUrl: input.baseUrl, apiKey: input.apiKey, id: 'legacy-default', name: '默认中转站', models: [input.model] });
     const provider = { baseUrl: profile.baseUrl, model: input.model, hasKey: profile.hasKey };
     store.saveProvider(provider);
-    for (const session of store.listSessions().filter(item => !item.providerId && !item.model)) {
+    for (const session of store.listSessionsWithoutModel()) {
       store.saveSession({ ...session, providerId: profile.id, model: input.model });
     }
     await runtimes.closeAll();
@@ -43,7 +43,7 @@ export function registerSettingsIpc(ctx: MainIpcContext): void {
   });
   handle('settings:provider-save', (value: unknown) => {
     const profile = settings.saveProfile(value);
-    for (const session of store.listSessions().filter(item => !item.providerId && !item.model)) {
+    for (const session of store.listSessionsWithoutModel()) {
       store.saveSession({ ...session, providerId: profile.id, model: profile.defaultModel || profile.models[0], ...(profile.defaultReasoningEffort ? { reasoningEffort: profile.defaultReasoningEffort } : {}) });
     }
     return profile;

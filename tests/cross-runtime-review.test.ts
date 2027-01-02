@@ -311,3 +311,68 @@ test('CR-02 & CR-04: turnTrees 模式同时绑定工具与预算网关并固定�
   assert.equal(run.result?.coverageSummary?.coveredCount, 1);
   assert.equal(run.result?.coverageSummary?.expectedCount, 1);
 });
+
+test('CR-06: 路径归一化支持 ./ 前缀与中文路径，且平台预载快照内容可作为可信证据', async () => {
+  const mdPath = 'Doc/接口说明/SfcsWorkAccounting_Audit报工核算审核.md';
+  const mdContent = '# 报工核算审核\n\n## 接口说明\n- POST /api/audit';
+  const mdHash = createHash('sha256').update(mdContent, 'utf8').digest('hex');
+  const evidence = makeEvidence(mdPath, mdContent);
+  const normalized = parseAndVerifyReviewResultV2(
+    JSON.stringify({
+      schemaVersion: 2,
+      outcome: 'completed',
+      summary: '文档检查通过',
+      coverage: [{ path: `./${mdPath}`, lineStart: 1, lineEnd: 4 }],
+      findings: [],
+      unresolved: [],
+    }),
+    evidence,
+    'snap-md-1',
+    { expectedFiles: [{ path: mdPath, status: 'A', sha256: mdHash }] },
+  );
+  assert.equal(normalized.error, undefined);
+  assert.equal(normalized.result?.outcome, 'completed');
+  assert.equal(normalized.result?.coverage[0].path, mdPath);
+
+  let capturedPrompt = '';
+  const { service } = makeFakeService({
+    listTreeDiffFiles: async () => [{ path: mdPath, status: 'A' }],
+    readTreeFile: async () => ({ exists: true, content: mdContent, sha256: mdHash }),
+    runtimeFactory: () => {
+      let listener: ((event: any) => void) | undefined;
+      return {
+        version: 'mock-1',
+        capabilitiesVersion: '1',
+        onEvent: (fn: (event: any) => void) => { listener = fn; return () => { listener = undefined; }; },
+        checkRuntime: async () => ({ kind: 'codex', available: true, compatible: true, version: 'mock-1', capabilitiesVersion: '1', detail: '' }),
+        start: async () => undefined,
+        startSession: async () => 't-md',
+        resumeSession: async () => 't-md',
+        sendTurn: async (_threadId: string, prompt: string) => {
+          capturedPrompt = prompt;
+          // 模拟模型直接基于平台预载的已校验快照内容输出审查结论（未再额外调用 read_project_file）
+          listener?.({
+            threadId: 't-md',
+            type: 'message',
+            text: JSON.stringify({
+              schemaVersion: 2,
+              outcome: 'completed',
+              summary: '报工核算审核文档完整',
+              coverage: [{ path: mdPath, lineStart: 1, lineEnd: 4 }],
+              findings: [],
+              unresolved: [],
+            }),
+          });
+        },
+        close: async () => undefined,
+      } as any;
+    },
+  });
+
+  const run = await service.runReview(TEST_SESSION, '审核接口文档', undefined, { before: 'a'.repeat(40), after: 'b'.repeat(40) });
+  assert.equal(run.error, undefined);
+  assert.equal(run.status, 'completed');
+  assert.match(capturedPrompt, /平台已预载并校验的变更文件内容/);
+  assert.equal(run.result?.coverage[0].sha256, mdHash);
+  assert.equal(run.result?.coverageSummary?.coveredCount, 1);
+});

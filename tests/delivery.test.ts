@@ -74,7 +74,7 @@ function setup(root: string) {
   const mutations: Array<{ kind: string; key: string; content: string }> = [];
   let currentIssue = structuredClone(issue); let scope = 'synthetic-account-scope'; let offline = false; let target = ''; let fingerprint = 'synthetic-diff'; let mutationError = '';
   const store: DeliveryIpcDependencies['store'] = {
-    listSessions: () => [], listAgentTasks: () => [], listTaskEvidence: () => [], listTaskPlans: () => [], listTaskPlanSteps: () => [], listImpactReports: () => [], listReviewRuns: () => [], listReviewFindings: () => [],
+    getSession: () => undefined, listSessions: () => [], listAgentTasks: () => [], listTaskEvidence: () => [], listTaskPlans: () => [], listTaskPlanSteps: () => [], listImpactReports: () => [], listReviewRuns: () => [], listReviewFindings: () => [],
     listDeliveryPackages: taskId => packages.filter(item => !taskId || item.taskId === taskId), saveDeliveryPackage: value => { const index = packages.findIndex(item => item.id === value.id); if (index >= 0) packages[index] = structuredClone(value); else packages.unshift(structuredClone(value)); },
     listJiraWritebackRecords: key => records.filter(item => !key || item.jiraKey === key), saveJiraWritebackRecord: value => { const index = records.findIndex(item => item.id === value.id); if (index >= 0) records[index] = structuredClone(value); else records.unshift(structuredClone(value)); },
     getJira: () => ({ baseUrl: 'https://jira.example.invalid', account: '合成执行账号', hasPassword: true }),
