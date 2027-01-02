@@ -118,9 +118,10 @@ function CodeBlock({ code, language }: { code: string; language: string }) {
   return <div className="markdown-code"><div className="markdown-code-toolbar"><span>{language || '代码'}</span><button type="button" className="markdown-code-copy" aria-label="复制代码" title="复制代码" data-copy-status={status} onClick={() => void copy()}><Icon name={status === 'copied' ? 'check' : 'copy'} /><span role="status" aria-live="polite">{status === 'copied' ? '已复制' : status === 'failed' ? '复制失败，请重试' : '复制'}</span></button></div><pre className="markdown-code-content"><code data-language={language || undefined}>{code}</code></pre></div>;
 }
 
-function inline(value: string, keyPrefix: string, onFilePath?: (path: string) => void, onFileContextMenu?: FileContextHandler, jiraIssue?: JiraIssue, sessionId?: string): ReactNode[] {
+function inline(value: string, keyPrefix: string, onFilePath?: (path: string) => void, onFileContextMenu?: FileContextHandler, jiraIssue?: JiraIssue, sessionId?: string, depth = 0, insideLink = false): ReactNode[] {
+  if (!value || depth > 4) return [value];
   const output: ReactNode[] = [];
-  const pattern = /(!\[[^\]]*\]\((?:<[^>]+>|[^)\s]+)\)|\[!badge:[^\]\r\n]+\]|![^!\r\n]+!|\[[^\]]+\]\((?:<[^>]+>|[^)\s]+)\)|\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*|https?:\/\/[^\s<>]+|(?:[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]+|(?:\.\.?\/)?(?:[\w.@+-]+\/)+[\w.@+-]+(?:\.[\w.@+-]+)?))/g;
+  const pattern = /(!\[[^\]]*\]\((?:<[^>]+>|[^)\s]+)\)|\[!badge:[^\]\r\n]+\]|![^!\r\n]+!|\[[^\]]+\]\((?:<[^>]+>|[^)\s]+)\)|\*\*(?:(?!\*\*).)+\*\*|`[^`]+`|\*[^*]+\*|https?:\/\/[^\s<>]+|(?:[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n]+\\)*[^\\/:*?"<>|\r\n]+|(?:\.\.?\/)?(?:[\w.@+-]+\/)+[\w.@+-]+(?:\.[\w.@+-]+)?))/g;
   let cursor = 0;
   for (const match of value.matchAll(pattern)) {
     const index = match.index ?? 0;
@@ -130,7 +131,7 @@ function inline(value: string, keyPrefix: string, onFilePath?: (path: string) =>
     const badgeToken = /^\[!badge:([^\]\r\n]+)\]$/.exec(token);
     const jiraImage = /^!([^!]+)!$/.exec(token);
     const markdownLink = /^\[([^\]]+)\]\((?:<([^>]+)>|([^\s)]+))\)$/.exec(token);
-    if (markdownImage) {
+    if (markdownImage && !insideLink) {
       let target = markdownImage[2] ?? markdownImage[3] ?? '';
       if (!/^file:\/\//i.test(target)) {
         try { target = decodeURI(target); } catch { /* 保留原始路径 */ }
@@ -151,11 +152,11 @@ function inline(value: string, keyPrefix: string, onFilePath?: (path: string) =>
       const label = (sep > 0 ? raw.slice(sep + 1) : raw).trim();
       output.push(label ? <SemanticBadge key={`${keyPrefix}-${index}`} label={label} tone={normalizeBadgeTone(tone, label)} /> : token);
     }
-    else if (jiraImage) {
+    else if (jiraImage && !insideLink) {
       const attachment = jiraImageAttachment(token, jiraIssue);
       output.push(jiraIssue && attachment && sessionId ? <JiraInlineImagePreview key={`${keyPrefix}-${index}`} issueKey={jiraIssue.key} attachment={attachment} sessionId={sessionId} /> : token);
     }
-    else if (markdownLink) {
+    else if (markdownLink && !insideLink) {
       let target = markdownLink[2] ?? markdownLink[3] ?? '';
       if (!/^file:\/\//i.test(target)) {
         try { target = decodeURI(target); } catch { /* 保留原始目标，避免无效编码破坏整条消息。 */ }
@@ -163,22 +164,31 @@ function inline(value: string, keyPrefix: string, onFilePath?: (path: string) =>
       const localPath = /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(target);
       const href = localPath ? `file:///${encodeURI(target.replaceAll('\\', '/').replace(/^\/+/, ''))}` : target;
       const fileTarget = localFileTarget(target);
+      const label = inline(markdownLink[1], `${keyPrefix}-${index}-l`, undefined, undefined, jiraIssue, sessionId, depth + 1, true);
       output.push(fileTarget && onFilePath
-        ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(fileTarget)} onContextMenu={event => showFileContextMenu(event, fileTarget, onFileContextMenu)} title="使用默认软件打开，右键显示文件操作">{markdownLink[1]}</button>
-        : <a key={`${keyPrefix}-${index}`} href={href} target="_blank" rel="noreferrer" onContextMenu={fileTarget ? event => showFileContextMenu(event, fileTarget, onFileContextMenu) : undefined}>{markdownLink[1]}</a>);
+        ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(fileTarget)} onContextMenu={event => showFileContextMenu(event, fileTarget, onFileContextMenu)} title="使用默认软件打开，右键显示文件操作">{label}</button>
+        : <a key={`${keyPrefix}-${index}`} href={href} target="_blank" rel="noreferrer" onContextMenu={fileTarget ? event => showFileContextMenu(event, fileTarget, onFileContextMenu) : undefined}>{label}</a>);
     }
-    else if (token.startsWith('**')) output.push(<strong key={`${keyPrefix}-${index}`}>{token.slice(2, -2)}</strong>);
+    else if (token.startsWith('**')) output.push(<strong key={`${keyPrefix}-${index}`}>{inline(token.slice(2, -2), `${keyPrefix}-${index}-b`, onFilePath, onFileContextMenu, jiraIssue, sessionId, depth + 1, insideLink)}</strong>);
     else if (token.startsWith('`')) {
       const code = token.slice(1, -1);
-      const isPath = isInlineFilePath(code);
-      output.push(isPath && onFilePath ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(code)} onContextMenu={event => showFileContextMenu(event, code, onFileContextMenu)} title="使用默认软件打开，右键显示文件操作">{code}</button> : <code className={isPath ? 'markdown-path' : undefined} key={`${keyPrefix}-${index}`}>{code}</code>);
+      const isPath = !insideLink && isInlineFilePath(code);
+      output.push(isPath && onFilePath ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(code)} onContextMenu={event => showFileContextMenu(event, code, onFileContextMenu)} title="使用默认软件打开，右键显示文件操作">{code}</button> : <code className={isInlineFilePath(code) ? 'markdown-path' : undefined} key={`${keyPrefix}-${index}`}>{code}</code>);
     }
-    else if (token.startsWith('*')) output.push(<em key={`${keyPrefix}-${index}`}>{token.slice(1, -1)}</em>);
+    else if (token.startsWith('*')) output.push(<em key={`${keyPrefix}-${index}`}>{inline(token.slice(1, -1), `${keyPrefix}-${index}-i`, onFilePath, onFileContextMenu, jiraIssue, sessionId, depth + 1, insideLink)}</em>);
     else if (/^https?:\/\//i.test(token)) {
-      const href = token.replace(/[),.;，。；]+$/, '');
-      output.push(<a key={`${keyPrefix}-${index}`} href={href} target="_blank" rel="noreferrer">{href}</a>);
-      if (href.length < token.length) output.push(token.slice(href.length));
-    } else output.push(onFilePath ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(token)} onContextMenu={event => showFileContextMenu(event, token, onFileContextMenu)} title="使用默认软件打开，右键显示文件操作">{token}</button> : <code className="markdown-path" key={`${keyPrefix}-${index}`}>{token}</code>);
+      if (insideLink) {
+        output.push(token);
+      } else {
+        const href = token.replace(/[),.;，。；]+$/, '');
+        output.push(<a key={`${keyPrefix}-${index}`} href={href} target="_blank" rel="noreferrer">{href}</a>);
+        if (href.length < token.length) output.push(token.slice(href.length));
+      }
+    } else if (insideLink) {
+      output.push(token);
+    } else {
+      output.push(onFilePath ? <button type="button" className="markdown-path markdown-path-link" key={`${keyPrefix}-${index}`} onClick={() => onFilePath(token)} onContextMenu={event => showFileContextMenu(event, token, onFileContextMenu)} title="使用默认软件打开，右键显示文件操作">{token}</button> : <code className="markdown-path" key={`${keyPrefix}-${index}`}>{token}</code>);
+    }
     cursor = index + token.length;
   }
   if (cursor < value.length) output.push(value.slice(cursor));

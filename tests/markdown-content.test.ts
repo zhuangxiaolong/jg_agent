@@ -186,3 +186,20 @@ test('语义徽章、Callout 提示框与本地/外链 Markdown 图片安全渲�
   assert.match(html, /href="https:\/\/example\.invalid\/pic\.png"/);
   assert.doesNotMatch(html, /<img[^>]+https:\/\/example\.invalid/);
 });
+
+test('加粗或斜体包裹的 Markdown 文件链接应递归渲染为可点击超链接', () => {
+  const html = renderToStaticMarkup(createElement(MarkdownContent, {
+    text: [
+      '**[点击查看《精工 Agent 市场竞品调研与功能优化建议 V1.0》](docs/精工Agent_市场竞品调研与功能优化建议_2027-01-02.md)**',
+      '',
+      '*[斜体文档链接](docs/guide.md)*',
+      '',
+      '[**加粗文本链接**](docs/bold.md)',
+    ].join('\n'),
+    onFilePath: () => undefined,
+  }));
+  assert.match(html, /<strong><button type="button" class="markdown-path markdown-path-link"[^>]*>点击查看《精工 Agent 市场竞品调研与功能优化建议 V1\.0》<\/button><\/strong>/);
+  assert.match(html, /<em><button type="button" class="markdown-path markdown-path-link"[^>]*>斜体文档链接<\/button><\/em>/);
+  assert.match(html, /<button type="button" class="markdown-path markdown-path-link"[^>]*><strong>加粗文本链接<\/strong><\/button>/);
+  assert.doesNotMatch(html, /\]\(docs\//);
+});
