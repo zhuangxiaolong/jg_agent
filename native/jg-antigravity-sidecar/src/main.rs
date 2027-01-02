@@ -25,7 +25,7 @@ use uuid::Uuid;
 const MAX_LINE: usize = 1024 * 1024;
 const THOUGHT_HEARTBEAT_SECS: f64 = 15.0;
 const STEP_STATUS_MIN_INTERVAL_SECS: f64 = 5.0;
-const HARNESS_METADATA_ARGS: &[&str] = &["toolAction", "toolSummary"];
+const HARNESS_METADATA_ARGS: &[&str] = &["toolaction", "toolsummary", "tool_action", "tool_summary"];
 
 fn emit(event: &str, payload: Value) -> Result<(), String> {
     let mut obj = Map::new();
@@ -463,7 +463,8 @@ impl Session {
                     let mut out = Map::new();
                     for (k, v) in map {
                         let is_declared = declared.map(|d| d.contains(&k)).unwrap_or(false);
-                        if is_declared || !HARNESS_METADATA_ARGS.contains(&k.as_str()) {
+                        let lower = k.to_ascii_lowercase();
+                        if is_declared || !HARNESS_METADATA_ARGS.contains(&lower.as_str()) {
                             out.insert(k, v);
                         }
                     }

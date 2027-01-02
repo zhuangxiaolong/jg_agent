@@ -68,7 +68,8 @@ export class ProjectReadBroker {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('项目文件工具参数必须为对象');
     const args = input as Record<string, unknown>;
     const allowedKeys = tool === 'list_project_files' ? ['path', 'limit', 'recursive'] : tool === 'search_project_files' ? ['query', 'path', 'filePattern', 'limit'] : tool === 'read_project_file' ? ['path', 'offset', 'length', 'startLine', 'endLine', 'expectedHash'] : tool === 'write_project_file' ? ['path', 'content', 'expectedHash'] : tool === 'delete_project_file' ? ['path', 'expectedHash'] : ['path'];
-    if (Object.keys(args).some((key) => !allowedKeys.includes(key))) throw new Error('项目文件工具包含未知参数');
+    const unknownKeys = Object.keys(args).filter((key) => !allowedKeys.includes(key));
+    if (unknownKeys.length > 0) throw new Error(`项目文件工具包含未知参数：${unknownKeys.join(', ')}`);
     if (tool === 'search_project_files') return this.searchFiles(args);
     if (typeof args.path !== 'string') throw new Error('项目文件工具需要相对路径');
     if (tool === 'list_project_files') return this.listFiles(args.path, args.limit, args.recursive);

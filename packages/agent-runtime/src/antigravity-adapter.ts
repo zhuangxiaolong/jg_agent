@@ -21,7 +21,7 @@ const MAX_LINE_BYTES = 1024 * 1024;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGES = 20;
 const TURN_TIMEOUT = 30 * 60 * 1000;
-const HARNESS_METADATA_ARGS = new Set(['toolAction', 'toolSummary']);
+const HARNESS_METADATA_ARGS = new Set(['toolaction', 'toolsummary', 'tool_action', 'tool_summary']);
 
 function stripUndeclaredHarnessArgs(
   tool: { inputSchema?: unknown },
@@ -30,10 +30,10 @@ function stripUndeclaredHarnessArgs(
   const schema = tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema as { properties?: Record<string, unknown> } : undefined;
   const declared = schema?.properties && typeof schema.properties === 'object' ? new Set(Object.keys(schema.properties)) : new Set<string>();
   const keys = Object.keys(args);
-  if (!keys.some(key => HARNESS_METADATA_ARGS.has(key) && !declared.has(key))) return args;
+  if (!keys.some(key => HARNESS_METADATA_ARGS.has(key.toLowerCase()) && !declared.has(key))) return args;
   const cleaned: Record<string, unknown> = {};
   for (const key of keys) {
-    if (declared.has(key) || !HARNESS_METADATA_ARGS.has(key)) cleaned[key] = args[key];
+    if (declared.has(key) || !HARNESS_METADATA_ARGS.has(key.toLowerCase())) cleaned[key] = args[key];
   }
   return cleaned;
 }

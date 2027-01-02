@@ -23,7 +23,10 @@ export class DictionaryBroker {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('字典工具参数必须为对象');
     const args = input as Record<string, unknown>;
     const allowed = tool === 'search_dictionary' ? ['query', 'documentId', 'offset', 'limit'] : ['documentId', 'offset', 'length'];
-    if (!['search_dictionary', 'read_dictionary'].includes(tool) || Object.keys(args).some(key => !allowed.includes(key))) throw new Error('未知字典工具或参数');
+    const unknownKeys = Object.keys(args).filter(key => !allowed.includes(key));
+    if (!['search_dictionary', 'read_dictionary'].includes(tool) || unknownKeys.length > 0) {
+      throw new Error(`未知字典工具或参数：${tool}${unknownKeys.length > 0 ? `（${unknownKeys.join(', ')}）` : ''}`);
+    }
     if (args.documentId !== undefined && typeof args.documentId !== 'string') throw new Error('无效字典标识');
     if (tool === 'read_dictionary') return this.read(args);
     return this.search(args);
