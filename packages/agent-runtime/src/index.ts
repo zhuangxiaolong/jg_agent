@@ -214,6 +214,8 @@ export function buildDeveloperInstructions(options: Pick<RuntimeOptions, 'develo
   return combined;
 }
 
+const runtimeVersionCache = new Map<string, { fingerprint: string; health: RuntimeHealth }>();
+
 export class CodexRuntime {
   private child?: ChildProcessWithoutNullStreams;
   private readonly emitter = new EventEmitter();
@@ -266,6 +268,7 @@ export class CodexRuntime {
     this.options.memoryTools = options.memoryTools;
     this.options.onTurnStarted = options.onTurnStarted;
     this.options.executionRulesVersion = options.executionRulesVersion;
+    this.options.reasoningEffort = options.reasoningEffort;
     this.options.onLifecycle = options.onLifecycle;
     this.options.maxParallelDictionaryReads = options.maxParallelDictionaryReads;
     this.readonlyToolConcurrency = new ReadonlyToolConcurrency(options.maxParallelDictionaryReads ?? 1);
@@ -283,17 +286,35 @@ export class CodexRuntime {
   }
 
   async checkRuntime(): Promise<RuntimeHealth> {
+    const expected = this.options.runtimeVersion ?? CODEX_RUNTIME_VERSION;
+    const label = this.options.runtimeDisplayName ?? 'Codex Runtime';
+    const cacheKey = `${path.resolve(this.options.executable).toLowerCase()}|${expected}|${label}`;
+    let fingerprint: string | undefined;
+    try {
+      const stat = await lstat(this.options.executable);
+      if (stat.isFile() && !stat.isSymbolicLink()) {
+        fingerprint = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+        const cached = runtimeVersionCache.get(cacheKey);
+        if (cached && cached.fingerprint === fingerprint) return { ...cached.health };
+      }
+    } catch {
+      runtimeVersionCache.delete(cacheKey);
+    }
     try {
       const result = await new Promise<string>((resolve, reject) => {
         execFile(this.options.executable, ['--version'], { windowsHide: true, timeout: 10000, env: runtimeEnvironment(this.options.home), maxBuffer: 8192 }, (error, stdout) => error ? reject(error) : resolve(stdout.trim()));
       });
-      const expected = this.options.runtimeVersion ?? CODEX_RUNTIME_VERSION;
       const version = result.replace(/^(?:codex-cli|jinggong-runtime(?:-cli)?)\s+/, '');
       const compatible = version === expected;
-      const label = this.options.runtimeDisplayName ?? 'Codex Runtime';
-      return { available: true, version, compatible, detail: compatible ? `固定${label}可用；工作区内读写和命令执行自动执行` : `需要固定版本 ${expected}，禁止未经验证的协议版本` };
+      const health: RuntimeHealth = { available: true, version, compatible, detail: compatible ? `固定${label}可用；工作区内读写和命令执行自动执行` : `需要固定版本 ${expected}，禁止未经验证的协议版本` };
+      if (fingerprint) {
+        if (runtimeVersionCache.size >= 16) runtimeVersionCache.delete(runtimeVersionCache.keys().next().value!);
+        runtimeVersionCache.set(cacheKey, { fingerprint, health });
+      }
+      return health;
     } catch {
-      return { available: false, version: '', compatible: false, detail: `${this.options.runtimeDisplayName ?? 'Codex Runtime'} 不可用，请修复或重新安装应用运行时` };
+      runtimeVersionCache.delete(cacheKey);
+      return { available: false, version: '', compatible: false, detail: `${label} 不可用，请修复或重新安装应用运行时` };
     }
   }
 

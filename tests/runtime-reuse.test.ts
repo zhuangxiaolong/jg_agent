@@ -15,9 +15,10 @@ test('Codex 复用摘要核对所有静态配置和权限，只允许同能力�
     const key = await codexRuntimeReuseKey(options, cwd, readAccess);
     assert.match(key, /^[a-f0-9]{64}$/);
     assert.equal(await codexRuntimeReuseKey({ ...options, beforeWrite: async () => undefined }, cwd, readAccess), key);
+    assert.equal(await codexRuntimeReuseKey({ ...options, reasoningEffort: 'high' }, cwd, readAccess), key);
     const changes: Partial<RuntimeOptions>[] = [
       { runtimeAccess: 'confirm' }, { delegationMode: 'native' }, { apiKey: 'new-synthetic-key' }, { model: 'other-model' }, { baseUrl: 'https://other.invalid/v1' },
-      { reasoningEffort: 'high' }, { developerInstructions: '新的开发要求' }, { shellToolEnabled: false },
+      { developerInstructions: '新的开发要求' }, { shellToolEnabled: false },
       { home: path.join(root, 'other-home') }, { pluginsEnabled: true }, { beforeWrite: undefined },
       { authorizedDirectories: () => ({ mode: 'full', directories: [] }) }, { browser: async () => ({ text: '合成结果' }) },
       { dictionaries: [{ id: 'dict', name: '字典', content: '新字典', digest: 'changed', kind: 'dictionary', system: '通用', enabled: true, createdAt: '2026-11-13T00:00:00Z' }] },

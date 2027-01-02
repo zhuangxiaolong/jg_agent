@@ -21,13 +21,15 @@ function normalizedPath(value: string): string {
 async function codexIdentity(options: RuntimeOptions, cwd: string, includeTurnContext: boolean): Promise<unknown> {
   const info = await lstat(options.executable);
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('Codex Runtime 入口必须是普通文件');
-  const dictionaries = includeTurnContext ? (options.dictionaries ?? []).map(item => ({ id: item.id, name: item.name, kind: item.kind, system: item.system, enabled: item.enabled, digest: item.digest, content: item.content })) : undefined;
+  // 仅使用字典元数据与摘要参与复用指纹，避免每次计算对大体积字典正文重复序列化与哈希。
+  const dictionaries = includeTurnContext ? (options.dictionaries ?? []).map(item => ({ id: item.id, name: item.name, kind: item.kind, system: item.system, enabled: item.enabled, digest: item.digest })) : undefined;
   const relevantEnv = Object.fromEntries(RELEVANT_ENVIRONMENT.map(name => [name, process.env[name] ?? null]));
   return stableValue({
     runtimeKind: 'codex', runtimeVersion: options.runtimeVersion ?? CODEX_RUNTIME_VERSION,
     binaryIdentity: { path: normalizedPath(options.executable), dev: info.dev, ino: info.ino, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs },
     home: normalizedPath(options.home), cwd: normalizedPath(cwd), baseUrl: options.baseUrl, model: options.model, apiKey: options.apiKey ?? null,
-    reasoningEffort: options.reasoningEffort ?? null, expectedUserAgentPrefix: options.expectedUserAgentPrefix ?? null,
+    // turn/start 会按轮显式传入 effort，切换思考强度无需销毁重启热进程。
+    expectedUserAgentPrefix: options.expectedUserAgentPrefix ?? null,
     runtimeAccess: options.runtimeAccess ?? 'full',
     delegationMode: options.delegationMode ?? 'off',
     shellToolEnabled: options.shellToolEnabled ?? true, pluginsEnabled: options.pluginsEnabled ?? false, rpcTimeoutMs: options.rpcTimeoutMs ?? null,

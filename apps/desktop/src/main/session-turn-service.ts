@@ -227,6 +227,7 @@ function isCliHealthCommand(args: string[]): boolean {
 
 export class SessionTurnService {
   private readonly pendingSessionSteers = new Map<string, Set<Promise<unknown>>>();
+  private codexMemorySyncScheduled = false;
 
   constructor(private readonly deps: SessionTurnServiceDeps) {}
 
@@ -673,9 +674,13 @@ export class SessionTurnService {
     const taskInstruction = developmentMode && session.jiraIssue ? '\n' + jiraExecutionInstructions(session.jiraIssue) : '';
     const memorySettings = normalizeMemorySettings(store.getMemorySettings());
     const knownSecrets = settings.memorySecrets();
-    if (memorySettings.codexMemoryInjectionEnabled) {
-      try { syncCodexMemories(store, { knownSecrets }); }
-      catch { console.warn('[codex-memory] 单向只读同步跳过'); }
+    if (memorySettings.codexMemoryInjectionEnabled && !this.codexMemorySyncScheduled) {
+      this.codexMemorySyncScheduled = true;
+      setImmediate(() => {
+        this.codexMemorySyncScheduled = false;
+        try { syncCodexMemories(store, { knownSecrets }); }
+        catch { console.warn('[codex-memory] 单向只读同步跳过'); }
+      });
     }
     const codexMemoryContext = '';
     const profileContext = userProfileContext(store.getPreferences().userProfile, knownSecrets);

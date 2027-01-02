@@ -6,7 +6,7 @@ import { CodexAppServerPrewarm } from '../apps/desktop/src/main/codex-app-server
 
 function options(): RuntimeOptions { return { executable: 'codex', home: 'home', baseUrl: 'https://relay.example/v1', model: 'model' }; }
 
-test('App Server 预热按会话和进程配置去重，切换时回收并记录初始化阶段', async () => {
+test('App Server 预热按进程配置跨会话复用并记录初始化阶段', async () => {
   let starts = 0, closes = 0;
   const prewarm = new CodexAppServerPrewarm({
     processKey: async runtimeOptions => runtimeOptions.model,
@@ -24,19 +24,20 @@ test('App Server 预热按会话和进程配置去重，切换时回收并记录
   await prewarm.selectSession('session-one');
   await Promise.all([prewarm.warm(runtimeOptions, 'workspace', 'session-one'), prewarm.warm(runtimeOptions, 'workspace', 'session-one')]);
   assert.equal(starts, 1);
-  assert.equal(await prewarm.take(runtimeOptions, 'workspace', 'another-session'), undefined);
-  const result = await prewarm.take(runtimeOptions, 'workspace', 'session-one');
+  // 相同进程配置的预热实例允许跨会话直接命中，无需重复冷启动。
+  const result = await prewarm.take(runtimeOptions, 'workspace', 'another-session');
   assert.ok(result);
   assert.deepEqual(result.spans.map(span => span.stage), ['runtime.spawn', 'runtime.initialize']);
   assert.ok(result.spans.every(span => span.durationMs >= 0));
+  assert.equal(await prewarm.take(runtimeOptions, 'workspace', 'session-one'), undefined);
   await prewarm.selectSession('session-two');
-  assert.equal(closes, 0);
   await prewarm.warm(runtimeOptions, 'workspace', 'session-two');
   await prewarm.selectSession('session-three');
-  assert.equal(closes, 1);
+  assert.equal(closes, 0);
   await prewarm.warm(runtimeOptions, 'workspace', 'session-three');
+  assert.equal(starts, 2);
   await prewarm.updatePolicy({ enabled: false, idleTtlMs: 300000, maxIdleInstances: 3 });
-  assert.equal(closes, 2);
+  assert.equal(closes, 1);
   assert.equal(await prewarm.take(runtimeOptions, 'workspace', 'session-three'), undefined);
   await prewarm.close();
 });

@@ -35,8 +35,8 @@ export class CodexAppServerPrewarm {
 
   async selectSession(sessionId: string): Promise<void> {
     this.selectedSessionId = sessionId;
-    const obsolete = [...this.candidates.entries()].filter(([, candidate]) => candidate.sessionId !== sessionId);
-    await Promise.allSettled(obsolete.map(([key, candidate]) => this.dispose(key, candidate)));
+    // 预热进程不创建 Thread 也不携带会话上下文，按 processKey 共享复用，交由 TTL 与 maxIdleInstances 淘汰。
+    await this.expireAndTrim();
   }
 
   async updatePolicy(policy: CodexPrewarmPolicy): Promise<void> {
@@ -51,11 +51,13 @@ export class CodexAppServerPrewarm {
     if (this.closed || !this.policy.enabled) return;
     let key: string;
     try { key = await this.processKey(options, cwd); } catch { return; }
-    if (this.closed || !this.policy.enabled || this.selectedSessionId !== sessionId) return;
-    const obsolete = [...this.candidates.entries()].filter(([candidateKey, candidate]) => candidateKey !== key || candidate.sessionId !== sessionId);
-    await Promise.allSettled(obsolete.map(([candidateKey, candidate]) => this.dispose(candidateKey, candidate)));
+    if (this.closed || !this.policy.enabled) return;
     const existing = this.candidates.get(key);
-    if (existing) { existing.sessionId = sessionId; return; }
+    if (existing) {
+      existing.sessionId = sessionId;
+      existing.createdAt = performance.now();
+      return;
+    }
     const starts = new Map<'runtime.spawn' | 'runtime.initialize', number>();
     const spans: CodexPrewarmSpan[] = [];
     const optionsWithLifecycle: RuntimeOptions = {
@@ -89,9 +91,8 @@ export class CodexAppServerPrewarm {
     if (this.closed || !this.policy.enabled) return;
     let key: string;
     try { key = await this.processKey(options, cwd); } catch { return; }
-    if (this.selectedSessionId !== sessionId) return;
     const candidate = this.candidates.get(key);
-    if (!candidate || candidate.sessionId !== sessionId) return;
+    if (!candidate) return;
     try { await candidate.promise; } catch { return; }
     if (this.closed || !this.policy.enabled || candidate.disposed || this.candidates.get(key) !== candidate) return;
     if (candidate.readyAt !== undefined && performance.now() - candidate.readyAt >= this.policy.idleTtlMs) {
