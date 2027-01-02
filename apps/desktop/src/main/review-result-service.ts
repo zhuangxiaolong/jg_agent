@@ -1,11 +1,13 @@
 import { createHash } from 'node:crypto';
 import type {
   ReviewCoverageEntry,
+  ReviewCoverageSummary,
   ReviewEvidenceEntry,
   ReviewFindingSeverity,
   ReviewFindingV2,
   ReviewOutcome,
   ReviewResultV2,
+  ReviewSnapshotFile,
 } from '../../../../packages/domain/src';
 
 export interface ObservedReadEvidence {
@@ -91,10 +93,18 @@ function extractJsonObject(text: string): string {
  * - 零问题通过（outcome=completed 且 findings=[]）必须具备至少一条真实已读 coverage 证据。
  * - 每条 finding 由平台绑定真实 SHA-256、excerptHash 及稳定 ID。
  */
+export interface ReviewVerificationOptions {
+  /** 应审文件清单（来自平台快照）；提供后强制计算覆盖率与未覆盖文件 */ 
+  expectedFiles?: readonly ReviewSnapshotFile[];
+  /** 是否存在快照截断或不可读文件 */
+  snapshotTruncated?: boolean;
+}
+
 export function parseAndVerifyReviewResultV2(
   text: string,
   observedEvidence: ReadonlyMap<string, ObservedReadEvidence>,
   snapshotId: string,
+  options?: ReviewVerificationOptions,
 ): ReviewParseResult {
   let value: unknown;
   try {
@@ -181,18 +191,64 @@ export function parseAndVerifyReviewResultV2(
     });
   }
 
-  if (outcome === 'completed' && coverage.length === 0) {
+  const unresolved = [...(input.unresolved as string[])];
+  let finalOutcome: ReviewOutcome = outcome;
+  let coverageSummary: ReviewCoverageSummary | undefined;
+
+  if (options?.expectedFiles && options.expectedFiles.length > 0) {
+    const coveredKeys = new Set(coverage.map(item => {
+      const normalized = item.path.replaceAll('\\', '/');
+      return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+    }));
+    const missingFiles: string[] = [];
+    const unreadableFiles: string[] = [];
+    let coveredCount = 0;
+    for (const file of options.expectedFiles) {
+      const normalized = file.path.replaceAll('\\', '/');
+      const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+      if (file.error || (file.status !== 'D' && !file.sha256)) {
+        unreadableFiles.push(normalized);
+        continue;
+      }
+      if (coveredKeys.has(key) || (file.status === 'D' && file.beforeSha256)) {
+        coveredCount += 1;
+      } else {
+        missingFiles.push(normalized);
+      }
+    }
+    coverageSummary = {
+      expectedCount: options.expectedFiles.length,
+      coveredCount,
+      missingFiles,
+      unreadableFiles,
+    };
+    if (finalOutcome === 'completed' && (missingFiles.length > 0 || unreadableFiles.length > 0 || options.snapshotTruncated)) {
+      finalOutcome = 'partial';
+      if (missingFiles.length > 0) {
+        unresolved.push(`仍有 ${missingFiles.length}/${options.expectedFiles.length} 个变更文件未被本轮审查实际读取覆盖：${missingFiles.slice(0, 10).join(', ')}${missingFiles.length > 10 ? ' 等' : ''}`);
+      }
+      if (unreadableFiles.length > 0) {
+        unresolved.push(`有 ${unreadableFiles.length} 个变更文件未能读取快照证据：${unreadableFiles.slice(0, 10).join(', ')}${unreadableFiles.length > 10 ? ' 等' : ''}`);
+      }
+      if (options.snapshotTruncated) {
+        unresolved.push('本次变更数量超过单次审查上限，存在未展开文件');
+      }
+    }
+  }
+
+  if (finalOutcome === 'completed' && coverage.length === 0) {
     return { error: '完整审查（outcome=completed）必须提供至少一条实际已读的 coverage 证据' };
   }
 
   return {
     result: {
       schemaVersion: 2,
-      outcome,
+      outcome: finalOutcome,
       summary: input.summary.trim(),
       coverage,
+      ...(coverageSummary ? { coverageSummary } : {}),
       findings,
-      unresolved: input.unresolved as string[],
+      unresolved,
     },
   };
 }

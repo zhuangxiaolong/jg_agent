@@ -525,6 +525,23 @@ export class GitConnector {
     return files;
   }
 
+  /** 读取指定 Git 树对象中的文件内容（用于跨 Runtime 独立审查固定版本取证）。 */
+  async readTreeFile(workspacePath: string, treeRef: string, filePath: string, allowProjectRoot = false): Promise<{ exists: boolean; content?: string; truncated?: boolean; sha256?: string; binary?: boolean }> {
+    if (!/^[a-f0-9]{40,64}$/.test(treeRef)) throw new Error('Git 快照引用无效');
+    const normalized = filePath.replaceAll('\\', '/');
+    if (!normalized || normalized.startsWith('/') || normalized.split('/').some(seg => seg === '..' || !seg)) {
+      throw new Error('文件路径无效');
+    }
+    const workspace = await this.workspace(workspacePath, allowProjectRoot);
+    const result = await this.run(workspace, ['show', `${treeRef}:${normalized}`], { allowMissing: true, maxBytes: MAX_DIFF_BYTES, allowTruncate: true });
+    if (result.code !== 0) return { exists: false };
+    const raw = Buffer.from(result.text, 'utf8');
+    const binary = raw.includes(0);
+    const sha256 = createHash('sha256').update(raw).digest('hex');
+    if (binary) return { exists: true, binary: true, sha256, truncated: result.truncated };
+    return { exists: true, content: result.text, sha256, truncated: result.truncated };
+  }
+
   async listCommitFiles(workspacePath: string, hash: string, allowProjectRoot = false): Promise<{ path: string; status: string }[]> {
     if (!/^[a-f0-9]{40,64}$/.test(hash)) throw new Error('会话提交标识无效');
     const workspace = await this.workspace(workspacePath, allowProjectRoot);

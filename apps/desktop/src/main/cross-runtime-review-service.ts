@@ -55,7 +55,7 @@ export interface ResolvedReviewExecution {
 }
 
 export class CrossRuntimeReviewService {
-  private readonly activeRuns = new Map<string, { adapter: RuntimeAdapter; cancelled: boolean }>();
+  private readonly activeRuns = new Map<string, { adapter?: RuntimeAdapter; cancelled: boolean; modelCalls: number }>();
 
   constructor(private readonly options: CrossRuntimeReviewServiceOptions) {}
 
@@ -140,25 +140,86 @@ export class CrossRuntimeReviewService {
   }
 
   /**
-   * 采集当前工作区的变更文件指纹快照（用于审查前后检测 stale）。
+   * 采集本轮树快照或当前工作区的变更文件指纹快照（区分 Git 失败、无变更与截断）。
+   * 严禁吞掉 Git 读取异常，避免将读取失败误报为“无变更已完成”。
    */
-  async captureSnapshot(session: Session): Promise<CrossRuntimeReviewSnapshot> {
+  async captureSnapshot(
+    session: Session,
+    turnTrees?: { before: string; after: string },
+  ): Promise<CrossRuntimeReviewSnapshot> {
     if (!session.workspacePath) throw new Error('当前会话未绑定工作区，无法采集审查快照');
-    const diffs = await this.options.git.diff(session.workspacePath, true).catch(() => []);
     const changedFiles: ReviewSnapshotFile[] = [];
     const hashParts: string[] = [];
-    for (const file of diffs) {
-      const normalized = file.path.replaceAll('\\', '/');
-      let sha256: string | undefined;
-      try {
-        const content = await readFile(path.join(session.workspacePath, file.path));
-        sha256 = createHash('sha256').update(content).digest('hex');
-      } catch {
-        sha256 = undefined;
+    let truncated = false;
+    let totalChangedCount = 0;
+
+    if (turnTrees) {
+      const entries = await this.options.git.listTreeDiffFiles(session.workspacePath, turnTrees.before, turnTrees.after, true);
+      totalChangedCount = entries.length;
+      const maxEntries = 500;
+      if (entries.length > maxEntries) truncated = true;
+      for (const entry of entries.slice(0, maxEntries)) {
+        const normalized = entry.path.replaceAll('\\', '/');
+        let sha256: string | undefined;
+        let beforeSha256: string | undefined;
+        let fileError: string | undefined;
+        let fileTruncated = false;
+        try {
+          if (entry.status !== 'D') {
+            const afterBlob = await this.options.git.readTreeFile(session.workspacePath, turnTrees.after, entry.path, true);
+            if (afterBlob.exists) {
+              sha256 = afterBlob.sha256;
+              fileTruncated = Boolean(afterBlob.truncated);
+            } else {
+              fileError = '快照中未找到变更后文件内容';
+            }
+          }
+          if (entry.status === 'D' || entry.status === 'M') {
+            const beforeBlob = await this.options.git.readTreeFile(session.workspacePath, turnTrees.before, entry.path, true);
+            if (beforeBlob.exists) beforeSha256 = beforeBlob.sha256;
+          }
+        } catch (error) {
+          fileError = error instanceof Error ? error.message : String(error);
+        }
+        changedFiles.push({
+          path: normalized,
+          status: entry.status,
+          ...(sha256 ? { sha256 } : {}),
+          ...(beforeSha256 ? { beforeSha256 } : {}),
+          ...(fileError ? { error: fileError } : {}),
+          ...(fileTruncated ? { truncated: true } : {}),
+        });
+        hashParts.push(`${entry.status}:${normalized}:${sha256 ?? beforeSha256 ?? (fileError ? 'error' : 'missing')}`);
       }
-      changedFiles.push({ path: normalized, status: file.status, ...(sha256 ? { sha256 } : {}) });
-      hashParts.push(`${file.status}:${normalized}:${sha256 ?? 'missing'}`);
+    } else {
+      const diffs = await this.options.git.diff(session.workspacePath, true);
+      for (const file of diffs) {
+        if (file.status === '!' || file.path === '（其余变更未展开）') {
+          truncated = true;
+          continue;
+        }
+        totalChangedCount += 1;
+        const normalized = file.path.replaceAll('\\', '/');
+        let sha256: string | undefined;
+        let fileError: string | undefined;
+        if (file.status !== 'D') {
+          try {
+            const content = await readFile(path.join(session.workspacePath, file.path));
+            sha256 = createHash('sha256').update(content).digest('hex');
+          } catch (error) {
+            fileError = error instanceof Error ? error.message : String(error);
+          }
+        }
+        changedFiles.push({
+          path: normalized,
+          status: file.status,
+          ...(sha256 ? { sha256 } : {}),
+          ...(fileError ? { error: fileError } : {}),
+        });
+        hashParts.push(`${file.status}:${normalized}:${sha256 ?? (fileError ? 'error' : 'deleted')}`);
+      }
     }
+
     hashParts.sort();
     const fingerprint = createHash('sha256').update(hashParts.join('\n'), 'utf8').digest('hex');
     return {
@@ -167,6 +228,10 @@ export class CrossRuntimeReviewService {
       projectId: session.projectId,
       workspacePath: session.workspacePath,
       fingerprint,
+      scope: turnTrees ? 'turn_tree' : 'workspace',
+      ...(turnTrees ? { beforeRef: turnTrees.before, afterRef: turnTrees.after } : {}),
+      totalChangedCount,
+      ...(truncated ? { truncated: true } : {}),
       changedFiles,
       capturedAt: new Date().toISOString(),
     };
@@ -176,170 +241,60 @@ export class CrossRuntimeReviewService {
     const active = this.activeRuns.get(sessionId);
     if (!active) return;
     active.cancelled = true;
-    await active.adapter.close().catch(() => undefined);
-    this.activeRuns.delete(sessionId);
+    if (active.adapter) {
+      await active.adapter.close().catch(() => undefined);
+    }
+    if (this.activeRuns.get(sessionId) === active) {
+      this.activeRuns.delete(sessionId);
+    }
   }
 
   /**
    * 启动一次 P0 独立只读审查（不自动修改代码，不运行命令）。
    */
-  async runReview(session: Session, userGoal: string, configOverride?: Partial<CrossRuntimeReviewConfig>): Promise<CrossRuntimeReviewRun> {
+  async runReview(
+    session: Session,
+    userGoal: string,
+    configOverride?: Partial<CrossRuntimeReviewConfig>,
+    turnTrees?: { before: string; after: string },
+  ): Promise<CrossRuntimeReviewRun> {
     if (this.activeRuns.has(session.id)) throw new Error('当前会话已有正在运行的独立审查');
     if (!session.workspacePath) throw new Error('当前会话未绑定工作区，无法执行代码审查');
-    const startedAt = new Date().toISOString();
-    const startMs = Date.now();
-    const snapshot = await this.captureSnapshot(session);
-    let execution: ResolvedReviewExecution;
-    try {
-      execution = this.resolveExecution(session, configOverride);
-    } catch (error) {
-      const blocked: CrossRuntimeReviewRun = {
-        id: `rev-${randomUUID().slice(0, 12)}`,
-        sessionId: session.id,
-        projectId: session.projectId,
-        status: 'blocked',
-        providerId: configOverride?.providerId ?? this.getConfig().providerId,
-        runtimeKind: configOverride?.runtimeKind ?? this.getConfig().runtimeKind ?? 'codex',
-        model: configOverride?.model ?? this.getConfig().model,
-        sameAsDeveloper: false,
-        snapshot,
-        error: error instanceof Error ? error.message : String(error),
-        startedAt,
-        finishedAt: new Date().toISOString(),
-        durationMs: Date.now() - startMs,
-      };
-      this.persist(blocked);
-      return blocked;
-    }
-
-    const run: CrossRuntimeReviewRun = {
-      id: `rev-${randomUUID().slice(0, 12)}`,
-      sessionId: session.id,
-      projectId: session.projectId,
-      status: 'running',
-      providerId: execution.providerId,
-      runtimeKind: execution.runtimeKind,
-      model: execution.model,
-      sameAsDeveloper: execution.sameAsDeveloper,
-      snapshot,
-      startedAt,
-    };
-    this.persist(run);
-
-    if (snapshot.changedFiles.length === 0) {
-      const done: CrossRuntimeReviewRun = {
-        ...run,
-        status: 'completed',
-        result: {
-          schemaVersion: 2,
-          outcome: 'completed',
-          summary: '工作区当前无变更文件，跳过独立审查。',
-          coverage: [],
-          findings: [],
-          unresolved: [],
-        },
-        finishedAt: new Date().toISOString(),
-        durationMs: Date.now() - startMs,
-      };
-      this.persist(done);
-      return done;
-    }
-
-    const documents = applicableDocuments(this.options.store.listDocuments(), session);
-    const rulesText = documents.map(doc => `【规范：${doc.name}】\n${doc.content}`).join('\n\n');
-    const instructions = `${rulesText ? `${rulesText}\n\n` : ''}${buildReviewResultInstructions()}`;
-    const observedEvidence = new Map<string, ObservedReadEvidence>();
-    const observeRead = (relativePath: string, result: Record<string, unknown>) => {
-      const hash = typeof result.hash === 'string' ? result.hash : '';
-      const startLine = typeof result.startLine === 'number' ? result.startLine : 0;
-      const endLine = typeof result.endLine === 'number' ? result.endLine : 0;
-      const content = typeof result.content === 'string' ? result.content : '';
-      if (!/^[a-f0-9]{64}$/i.test(hash) || startLine < 1 || endLine < startLine) return;
-      const normalized = relativePath.replaceAll('\\', '/');
-      const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
-      const prev = observedEvidence.get(key);
-      observedEvidence.set(key, {
-        hash,
-        segments: [...(prev?.hash === hash ? prev.segments : []), { startLine, endLine, content }],
-      });
-    };
-
-    const allowedTools = new Set(['list_project_files', 'search_project_files', 'read_project_file', 'search_dictionary', 'read_dictionary']);
-    const toolGateway: NonNullable<RuntimeOptions['toolGateway']> = async (request, operation) => {
-      if (!allowedTools.has(request.toolName)) {
-        throw new Error(`只读审查模式禁止调用工具：${request.toolName}`);
-      }
-      const result = await operation();
-      if (request.toolName === 'read_project_file' && typeof result.path === 'string') {
-        observeRead(result.path, result);
-      }
-      return result;
-    };
-
-    const runtimeOptions: RuntimeOptions = {
-      executable: this.options.codexExecutable,
-      home: path.join(this.options.dataRoot, 'runtime', 'cross-reviews', run.id),
-      baseUrl: execution.baseUrl,
-      model: execution.model,
-      apiKey: execution.apiKey,
-      runtimeAccess: 'confirm',
-      shellToolEnabled: false,
-      delegationMode: 'off',
-      developerInstructions: instructions,
-      dictionaries: documents.filter(doc => doc.kind === 'dictionary'),
-      executionMode: 'controlled_analysis',
-      toolGateway,
-    };
-
-    const adapter = this.createAdapter(execution.runtimeKind, execution.baseUrl, execution.model, execution.apiKey, instructions, runtimeOptions, session);
-    const activeEntry = { adapter, cancelled: false };
+    // 在第一次 await 之前同步占位，防止自动触发/手动点击/重复终态事件并发重入
+    const activeEntry: { adapter?: RuntimeAdapter; cancelled: boolean; modelCalls: number } = { cancelled: false, modelCalls: 0 };
     this.activeRuns.set(session.id, activeEntry);
 
-    let lastAssistantMessage = '';
-    const collectedDeltas: string[] = [];
-    const unsubscribe = adapter.onEvent(event => {
-      if (event.type === 'message' && event.text.trim()) lastAssistantMessage = event.text;
-      if (event.type === 'delta' && event.text) collectedDeltas.push(event.text);
-    });
+    const startedAt = new Date().toISOString();
+    const startMs = Date.now();
+    const emptySnapshot: CrossRuntimeReviewSnapshot = {
+      id: `snap-${randomUUID().slice(0, 12)}`,
+      sessionId: session.id,
+      projectId: session.projectId,
+      workspacePath: session.workspacePath,
+      fingerprint: '',
+      scope: turnTrees ? 'turn_tree' : 'workspace',
+      changedFiles: [],
+      capturedAt: startedAt,
+    };
 
+    let unsubscribe: (() => void) | undefined;
     try {
-      await adapter.start();
-      const threadId = await adapter.startSession(session.workspacePath);
-      const changedList = snapshot.changedFiles.map(file => `- [${file.status}] ${file.path}`).join('\n');
-      const prompt = [
-        `请对当前工作区以下变更进行独立只读代码审查（快照 ID：${snapshot.id}，指纹：${snapshot.fingerprint.slice(0, 12)}）。`,
-        `原始任务目标：${userGoal.trim() || '未提供具体任务描述，请基于变更文件审查正确性、安全性、事务边界与异常处理。'}`,
-        `变更文件列表：\n${changedList}`,
-        '请先实际调用 read_project_file / search_project_files 读取相关文件，最后严格输出单个 ReviewResultV2 JSON 对象。',
-      ].join('\n\n');
-      await adapter.sendTurn(threadId, prompt, session.workspacePath);
-      if (activeEntry.cancelled) {
-        const cancelled: CrossRuntimeReviewRun = { ...run, status: 'cancelled', finishedAt: new Date().toISOString(), durationMs: Date.now() - startMs };
-        this.persist(cancelled);
-        return cancelled;
-      }
-
-      // 审查完成后复核工作区指纹；若期间发生外部改动则标记 stale
-      const afterSnapshot = await this.captureSnapshot(session);
-      if (afterSnapshot.fingerprint !== snapshot.fingerprint) {
-        const stale: CrossRuntimeReviewRun = {
-          ...run,
-          status: 'stale',
-          error: '审查期间工作区文件发生变化，本轮审查结果已失效，请重新触发审查',
-          finishedAt: new Date().toISOString(),
-          durationMs: Date.now() - startMs,
-        };
-        this.persist(stale);
-        return stale;
-      }
-
-      const rawOutput = lastAssistantMessage.trim() || collectedDeltas.join('').trim();
-      const parsed = parseAndVerifyReviewResultV2(rawOutput, observedEvidence, snapshot.id);
-      if (!parsed.result) {
+      let snapshot: CrossRuntimeReviewSnapshot;
+      try {
+        snapshot = await this.captureSnapshot(session, turnTrees);
+      } catch (error) {
         const failed: CrossRuntimeReviewRun = {
-          ...run,
+          id: `rev-${randomUUID().slice(0, 12)}`,
+          sessionId: session.id,
+          projectId: session.projectId,
           status: 'failed',
-          error: parsed.error ?? '审查结果未通过结构化与证据核验',
+          providerId: configOverride?.providerId ?? this.getConfig().providerId,
+          runtimeKind: configOverride?.runtimeKind ?? this.getConfig().runtimeKind ?? 'codex',
+          model: configOverride?.model ?? this.getConfig().model,
+          sameAsDeveloper: false,
+          snapshot: emptySnapshot,
+          error: `无法采集变更快照：${error instanceof Error ? error.message : String(error)}`,
+          startedAt,
           finishedAt: new Date().toISOString(),
           durationMs: Date.now() - startMs,
         };
@@ -347,29 +302,245 @@ export class CrossRuntimeReviewService {
         return failed;
       }
 
-      const finished: CrossRuntimeReviewRun = {
-        ...run,
-        status: parsed.result.outcome,
-        result: parsed.result,
-        finishedAt: new Date().toISOString(),
-        durationMs: Date.now() - startMs,
+      if (activeEntry.cancelled) {
+        const cancelled: CrossRuntimeReviewRun = {
+          id: `rev-${randomUUID().slice(0, 12)}`,
+          sessionId: session.id,
+          projectId: session.projectId,
+          status: 'cancelled',
+          providerId: configOverride?.providerId ?? this.getConfig().providerId,
+          runtimeKind: configOverride?.runtimeKind ?? this.getConfig().runtimeKind ?? 'codex',
+          model: configOverride?.model ?? this.getConfig().model,
+          sameAsDeveloper: false,
+          snapshot,
+          startedAt,
+          finishedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+        };
+        this.persist(cancelled);
+        return cancelled;
+      }
+
+      if (snapshot.changedFiles.length === 0 && !snapshot.truncated) {
+        const skipped: CrossRuntimeReviewRun = {
+          id: `rev-${randomUUID().slice(0, 12)}`,
+          sessionId: session.id,
+          projectId: session.projectId,
+          status: 'skipped',
+          providerId: configOverride?.providerId ?? this.getConfig().providerId,
+          runtimeKind: configOverride?.runtimeKind ?? this.getConfig().runtimeKind ?? 'codex',
+          model: configOverride?.model ?? this.getConfig().model,
+          sameAsDeveloper: false,
+          snapshot,
+          result: {
+            schemaVersion: 2,
+            outcome: 'completed',
+            summary: '本轮无有效变更文件，已跳过独立审查（未调用审查模型）。',
+            coverage: [],
+            coverageSummary: { expectedCount: 0, coveredCount: 0, missingFiles: [], unreadableFiles: [] },
+            findings: [],
+            unresolved: [],
+          },
+          startedAt,
+          finishedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+        };
+        this.persist(skipped);
+        return skipped;
+      }
+
+      let execution: ResolvedReviewExecution;
+      try {
+        execution = this.resolveExecution(session, configOverride);
+      } catch (error) {
+        const blocked: CrossRuntimeReviewRun = {
+          id: `rev-${randomUUID().slice(0, 12)}`,
+          sessionId: session.id,
+          projectId: session.projectId,
+          status: 'blocked',
+          providerId: configOverride?.providerId ?? this.getConfig().providerId,
+          runtimeKind: configOverride?.runtimeKind ?? this.getConfig().runtimeKind ?? 'codex',
+          model: configOverride?.model ?? this.getConfig().model,
+          sameAsDeveloper: false,
+          snapshot,
+          error: error instanceof Error ? error.message : String(error),
+          startedAt,
+          finishedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+        };
+        this.persist(blocked);
+        return blocked;
+      }
+
+      const run: CrossRuntimeReviewRun = {
+        id: `rev-${randomUUID().slice(0, 12)}`,
+        sessionId: session.id,
+        projectId: session.projectId,
+        status: 'running',
+        providerId: execution.providerId,
+        runtimeKind: execution.runtimeKind,
+        model: execution.model,
+        sameAsDeveloper: execution.sameAsDeveloper,
+        snapshot,
+        startedAt,
       };
-      this.persist(finished);
-      return finished;
-    } catch (error) {
-      const failed: CrossRuntimeReviewRun = {
-        ...run,
-        status: activeEntry.cancelled ? 'cancelled' : 'failed',
-        error: activeEntry.cancelled ? undefined : (error instanceof Error ? error.message : String(error)),
-        finishedAt: new Date().toISOString(),
-        durationMs: Date.now() - startMs,
+      this.persist(run);
+
+      const documents = applicableDocuments(this.options.store.listDocuments(), session);
+      const rulesText = documents.map(doc => `【规范：${doc.name}】\n${doc.content}`).join('\n\n');
+      const instructions = `${rulesText ? `${rulesText}\n\n` : ''}${buildReviewResultInstructions()}`;
+      const observedEvidence = new Map<string, ObservedReadEvidence>();
+      const observeRead = (relativePath: string, result: Record<string, unknown>) => {
+        const hash = typeof result.hash === 'string' ? result.hash : '';
+        const startLine = typeof result.startLine === 'number' ? result.startLine : 0;
+        const endLine = typeof result.endLine === 'number' ? result.endLine : 0;
+        const content = typeof result.content === 'string' ? result.content : '';
+        if (!/^[a-f0-9]{64}$/i.test(hash) || startLine < 1 || endLine < startLine) return;
+        const normalized = relativePath.replaceAll('\\', '/');
+        const key = process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+        const prev = observedEvidence.get(key);
+        observedEvidence.set(key, {
+          hash,
+          segments: [...(prev?.hash === hash ? prev.segments : []), { startLine, endLine, content }],
+        });
       };
-      this.persist(failed);
-      return failed;
+
+      const allowedTools = new Set(['list_project_files', 'search_project_files', 'read_project_file', 'search_dictionary', 'read_dictionary']);
+      const maxModelCalls = 40;
+      const toolGateway: NonNullable<RuntimeOptions['toolGateway']> = async (request, operation) => {
+        if (activeEntry.cancelled) throw new Error('独立审查已取消');
+        if (!allowedTools.has(request.toolName)) {
+          throw new Error(`只读审查模式禁止调用工具：${request.toolName}`);
+        }
+        const result = await operation();
+        if (request.toolName === 'read_project_file' && typeof result.path === 'string') {
+          observeRead(result.path, result);
+        }
+        return result;
+      };
+      const modelRequestGateway: NonNullable<RuntimeOptions['modelRequestGateway']> = () => {
+        if (activeEntry.cancelled) throw new Error('独立审查已取消，停止发送模型请求');
+        if (activeEntry.modelCalls >= maxModelCalls) {
+          throw new Error(`独立审查已达到单次模型请求预算上限（${maxModelCalls} 次）`);
+        }
+        activeEntry.modelCalls += 1;
+      };
+
+      const runtimeOptions: RuntimeOptions = {
+        executable: this.options.codexExecutable,
+        home: path.join(this.options.dataRoot, 'runtime', 'cross-reviews', run.id),
+        baseUrl: execution.baseUrl,
+        model: execution.model,
+        apiKey: execution.apiKey,
+        runtimeAccess: 'confirm',
+        shellToolEnabled: false,
+        delegationMode: 'off',
+        developerInstructions: instructions,
+        dictionaries: documents.filter(doc => doc.kind === 'dictionary'),
+        executionMode: 'controlled_analysis',
+        toolGateway,
+        modelRequestGateway,
+      };
+
+      const adapter = this.createAdapter(execution.runtimeKind, execution.baseUrl, execution.model, execution.apiKey, instructions, runtimeOptions, session);
+      activeEntry.adapter = adapter;
+
+      let lastAssistantMessage = '';
+      const collectedDeltas: string[] = [];
+      unsubscribe = adapter.onEvent(event => {
+        if (event.type === 'message' && event.text.trim()) lastAssistantMessage = event.text;
+        if (event.type === 'delta' && event.text) collectedDeltas.push(event.text);
+      });
+
+      try {
+        await adapter.start();
+        const threadId = await adapter.startSession(session.workspacePath);
+        const changedList = snapshot.changedFiles.map(file => `- [${file.status}] ${file.path}${file.error ? `（读取异常：${file.error}）` : ''}`).join('\n');
+        const prompt = [
+          `请对以下变更进行独立只读代码审查（快照 ID：${snapshot.id}，范围：${snapshot.scope === 'turn_tree' ? '本轮固定 Git 树增量' : '当前工作区'}，指纹：${snapshot.fingerprint.slice(0, 12)}）。`,
+          `原始任务目标：${userGoal.trim() || '未提供具体任务描述，请基于变更文件审查正确性、安全性、事务边界与异常处理。'}`,
+          `变更文件列表（共 ${snapshot.totalChangedCount ?? snapshot.changedFiles.length} 个${snapshot.truncated ? '，列表已截断' : ''}）：\n${changedList}`,
+          '请先实际调用 read_project_file / search_project_files 读取相关文件，最后严格输出单个 ReviewResultV2 JSON 对象。',
+        ].join('\n\n');
+        await adapter.sendTurn(threadId, prompt, session.workspacePath);
+        if (activeEntry.cancelled) {
+          const cancelled: CrossRuntimeReviewRun = { ...run, status: 'cancelled', finishedAt: new Date().toISOString(), durationMs: Date.now() - startMs };
+          this.persist(cancelled);
+          return cancelled;
+        }
+
+        // 审查完成后复核快照；复核失败或指纹变化均不采信旧结果
+        let afterSnapshot: CrossRuntimeReviewSnapshot;
+        try {
+          afterSnapshot = await this.captureSnapshot(session, turnTrees);
+        } catch (error) {
+          const failed: CrossRuntimeReviewRun = {
+            ...run,
+            status: 'failed',
+            error: `审查完成后复核快照失败：${error instanceof Error ? error.message : String(error)}`,
+            finishedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+          };
+          this.persist(failed);
+          return failed;
+        }
+        if (afterSnapshot.fingerprint !== snapshot.fingerprint) {
+          const stale: CrossRuntimeReviewRun = {
+            ...run,
+            status: 'stale',
+            error: '审查期间变更快照发生变化，本轮审查结果已失效，请重新触发审查',
+            finishedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+          };
+          this.persist(stale);
+          return stale;
+        }
+
+        const rawOutput = lastAssistantMessage.trim() || collectedDeltas.join('').trim();
+        const parsed = parseAndVerifyReviewResultV2(rawOutput, observedEvidence, snapshot.id, {
+          expectedFiles: snapshot.changedFiles,
+          snapshotTruncated: snapshot.truncated,
+        });
+        if (!parsed.result) {
+          const failed: CrossRuntimeReviewRun = {
+            ...run,
+            status: 'failed',
+            error: parsed.error ?? '审查结果未通过结构化与证据核验',
+            finishedAt: new Date().toISOString(),
+            durationMs: Date.now() - startMs,
+          };
+          this.persist(failed);
+          return failed;
+        }
+
+        const finished: CrossRuntimeReviewRun = {
+          ...run,
+          status: parsed.result.outcome,
+          result: parsed.result,
+          finishedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+        };
+        this.persist(finished);
+        return finished;
+      } catch (error) {
+        const failed: CrossRuntimeReviewRun = {
+          ...run,
+          status: activeEntry.cancelled ? 'cancelled' : 'failed',
+          error: activeEntry.cancelled ? undefined : (error instanceof Error ? error.message : String(error)),
+          finishedAt: new Date().toISOString(),
+          durationMs: Date.now() - startMs,
+        };
+        this.persist(failed);
+        return failed;
+      }
     } finally {
-      unsubscribe();
-      this.activeRuns.delete(session.id);
-      await adapter.close().catch(() => undefined);
+      unsubscribe?.();
+      if (this.activeRuns.get(session.id) === activeEntry) {
+        this.activeRuns.delete(session.id);
+      }
+      if (activeEntry.adapter) {
+        await activeEntry.adapter.close().catch(() => undefined);
+      }
     }
   }
 

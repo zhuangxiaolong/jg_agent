@@ -196,6 +196,14 @@ export class SessionGitService {
   async diff(session: Session) {
     return (await this.prepareCommit(session)).diffs;
   }
+  /** 返回本会话最近一次已记录的变更快照树引用（用于跨 Runtime 独立审查固定本轮增量）。 */
+  async latestChange(session: Session): Promise<SessionGitChange | undefined> {
+    if (!session.projectId) return undefined;
+    const record = await this.readRecordFile(this.filename(session));
+    if (!record || record.version !== 1 || path.resolve(record.workspace).toLowerCase() !== this.key(session)) return undefined;
+    const last = record.changes.at(-1);
+    return last ? { ...last } : undefined;
+  }
   async state(session: Session): Promise<GitState> {
     const diffs = await this.diff(session), record = await this.load(session);
     const state = await this.git.state(session.workspacePath, true);

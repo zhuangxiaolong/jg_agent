@@ -564,6 +564,27 @@ html[data-theme="light"] { --git-added: #21864f; --git-modified: #805d08; --git-
 .markdown-path-link { border:0; padding:0; background:transparent; color:var(--accent); cursor:pointer; text-decoration:underline; font:inherit; }
 .git-session-changes-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px 4px; color: var(--text-primary); }
 .git-session-changes-heading span { color: var(--text-muted); font-size: 12px; font-weight: 500; }
+.cross-review-strip { margin: 8px 16px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2, var(--surface-0)); font-size: 12px; }
+.cross-review-strip.unreviewed { border-color: #d97706; background: rgba(217, 119, 6, 0.08); }
+.cross-review-strip.warn { border-color: #d97706; background: rgba(217, 119, 6, 0.12); }
+.cross-review-strip.reviewed { border-color: #0b7a3b; background: rgba(11, 122, 59, 0.08); }
+.cross-review-strip.running { border-color: var(--accent); background: var(--accent-bg); }
+.cross-review-strip-main { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cross-review-strip-meta { flex: 1 1 auto; min-width: 120px; color: var(--text-secondary); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cross-review-strip-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.cross-review-strip-actions .secondary-button { padding: 2px 8px; font-size: 11px; }
+.review-status-marker { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.review-status-marker.unreviewed { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
+.review-status-marker.warn { background: #ffedd5; color: #9a3412; border: 1px solid #f97316; }
+.review-status-marker.reviewed { background: #dcfce7; color: #166534; border: 1px solid #22c55e; }
+.review-status-marker.running { background: var(--accent-bg); color: var(--text); border: 1px solid var(--accent); }
+.cross-review-strip-detail { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--text-secondary); display: flex; flex-direction: column; gap: 6px; }
+.cross-review-strip-detail p { margin: 0; line-height: 1.45; }
+.cross-review-error { color: #b91c1c; }
+.cross-review-missing { color: #9a3412; }
+.cross-review-findings { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; }
+.cross-review-findings li { display: flex; flex-direction: column; gap: 2px; }
+.cross-review-findings span { font-size: 11px; color: var(--text-muted); }
 .diff-content, #git-panel > .inspector-empty { flex: var(--git-diff-flex, 3 1 0); min-height: 100px; overflow: auto; }
 .dock-layout #git-panel > .inspector-empty { padding-block: 0; }
 .git-changes-resize-handle { flex: 0 0 9px; width: 100%; padding: 0; display: grid; place-items: center; background: transparent; cursor: ns-resize; touch-action: none; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }

@@ -41,6 +41,7 @@ import { syncCodexMemories } from './codex-memory';
 import { buildMemoryToolInstructions, createMemoryToolProvider } from './memory-tools';
 import type { ComputerManager } from './computer';
 import type { DesktopContextEngine } from './context-engine-ipc';
+import type { CrossRuntimeReviewService } from './cross-runtime-review-service';
 import { dictionaryContextCandidates, memoryContextCandidates, operationManualContextCandidates, userProfileContext } from './context-sources';
 import { attachmentPrompt, conversationImages, type ConversationAttachmentStore, type PendingConversationAttachment } from './conversation-attachments';
 import { resolveDeliveryScheduleProvider } from './delivery-schedules';
@@ -100,6 +101,7 @@ export interface SessionTurnServiceDeps {
   getOperationManualLibrary: () => OperationManualLibrary | undefined;
   getPerformanceService: () => DesktopPerformanceService | undefined;
   getUsageTracker?: () => UsageTracker | undefined;
+  getCrossRuntimeReviewService?: () => CrossRuntimeReviewService | undefined;
   getAgentTaskRunner: () => AgentTaskRunner | undefined;
   getCodexAppServerPrewarm: () => CodexAppServerPrewarm | undefined;
   getAntigravityPrewarm?: () => AntigravityPrewarmPool | undefined;
@@ -1042,6 +1044,31 @@ export class SessionTurnService {
               `- 构建证据：${buildResult?.evidenceDirectory ?? '未生成'}`,
             ].join('\n');
             this.deps.emit(current.id, 'message', `${changeSummary}\n\n### 构建门禁：${state}\n\n${detail}${passed ? '' : '\n\n请修复构建问题并重新执行构建；在构建成功前，本轮修改不算通过。'}`);
+            const reviewService = this.deps.getCrossRuntimeReviewService?.();
+            const reviewConfig = reviewService?.getConfig();
+            if (reviewService && reviewConfig?.enabled) {
+              if (!reviewService.isRunning(current.id)) {
+                const latestChange = await this.deps.getSessionGit().latestChange(current).catch(() => undefined);
+                const turnGoal = store.events(current.id).filter(item => item.type === 'user').at(-1)?.text ?? '';
+                this.deps.emit(current.id, 'message', `### 独立复查标记：审查中\n\n已自动触发跨 Runtime 独立只读复查（模型：${reviewConfig.model || '未指定'}，不阻断 Git 提交）。`);
+                void reviewService.runReview(current, turnGoal, undefined, latestChange ? { before: latestChange.before, after: latestChange.after } : undefined).then(reviewRun => {
+                  const badge = reviewRun.status === 'completed'
+                    ? (reviewRun.result?.findings.length ? `已复查（发现 ${reviewRun.result.findings.length} 项）` : '已复查（无发现）')
+                    : reviewRun.status === 'skipped' ? '已跳过（无变更）'
+                    : reviewRun.status === 'partial' ? '部分复查（存在未覆盖文件）'
+                    : reviewRun.status === 'blocked' ? '未复查（审查阻塞）'
+                    : reviewRun.status === 'stale' ? '已过期（快照变化）'
+                    : reviewRun.status === 'cancelled' ? '未复查（已取消）'
+                    : '未复查（审查失败）';
+                  const detailText = reviewRun.error ? `\n\n说明：${reviewRun.error}` : reviewRun.result?.summary ? `\n\n结论：${reviewRun.result.summary}` : '';
+                  this.deps.emit(current.id, 'message', `### 独立复查标记：${badge}\n\n- 模型：${reviewRun.runtimeKind} / ${reviewRun.model}${reviewRun.sameAsDeveloper ? '（同模型复核）' : ''}${reviewRun.result?.coverageSummary ? `\n- 覆盖：${reviewRun.result.coverageSummary.coveredCount}/${reviewRun.result.coverageSummary.expectedCount} 个变更文件` : ''}${detailText}\n\n提示：复查状态仅作明显标记，不会阻断 Git 提交。`);
+                }).catch(error => {
+                  this.deps.emit(current.id, 'message', `### 独立复查标记：未复查（启动失败）\n\n原因：${error instanceof Error ? error.message : String(error)}`);
+                });
+              }
+            } else {
+              this.deps.emit(current.id, 'message', '### 独立复查标记：未复查\n\n当前未启用跨 Runtime 独立代码审查（不阻断 Git 提交，可在右侧 Git 面板或“通用设置”中发起/启用）。');
+            }
           }
         } catch { this.deps.emit(current.id, 'message', '### 代码变更核验\n\n当前工作区暂不可读，未能核验实际文件变更。'); }
       }

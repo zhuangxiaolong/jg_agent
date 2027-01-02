@@ -3,6 +3,7 @@ import type { AgentEvent, AgentTask, AgentTaskEvent, Bootstrap, DesktopApi, File
 import { AgentTasksPanel } from '../AgentTasksPanel';
 import { engineVersion } from '../branding';
 import { ContextInspector } from '../ContextInspector';
+import { CrossRuntimeReviewStrip } from '../CrossRuntimeReviewSettings';
 import { DiffPreview } from '../DiffPreview';
 import { GitChangesResizeHandle } from '../GitChangesResizeHandle';
 import { GitPanel } from '../GitPanel';
@@ -139,7 +140,7 @@ export function RightInspectorDock(props: RightInspectorDockProps) {
       <GitChangesResizeHandle height={gitDiffHeight} onResize={setGitDiffHeight} />
       {sessionProject && <FdeEvidenceStrip api={api} sessionId={session?.id} title={session?.title || sessionProject.name} repoLabel={sessionProject.name} branch={session?.branch || sessionProject.branch} diffs={diffs} onNotice={setNotice} />}
       <div className="inspector-footnote"><Icon name="branch" /><span>{session ? '仅展示本次会话任务产生的代码修改' : '选择会话后查看 Git 状态'}</span></div>
-      <div className="git-panel-unified"><div className="git-session-changes-heading"><strong>本次会话代码变更</strong><span>{diffs.length} 个文件</span></div>{sessionProject && !projectBindingChanged ? <GitPanel key={`${sessionId}-${sessionProject.id}-${session?.workspacePath}-${session?.system}`} sessionId={sessionId} project={sessionProject} workspacePath={session?.workspacePath} baseBranch={session?.baseBranch} jiraUrl={session?.jiraIssue?.url} running={running} onChanged={async () => { await onRefresh(); await onRefreshDiff(sessionId); }} /> : !session && project ? <ProjectGitPanel key={`project-${project.id}`} project={project} disabled={false} onChanged={async () => { await onRefresh(); }} /> : null}</div>
+      <div className="git-panel-unified">{sessionProject && session && <CrossRuntimeReviewStrip api={api} sessionId={session.id} hasChanges={diffs.length > 0} onError={setError} />}<div className="git-session-changes-heading"><strong>本次会话代码变更</strong><span>{diffs.length} 个文件</span></div>{sessionProject && !projectBindingChanged ? <GitPanel key={`${sessionId}-${sessionProject.id}-${session?.workspacePath}-${session?.system}`} sessionId={sessionId} project={sessionProject} workspacePath={session?.workspacePath} baseBranch={session?.baseBranch} jiraUrl={session?.jiraIssue?.url} running={running} onChanged={async () => { await onRefresh(); await onRefreshDiff(sessionId); }} /> : !session && project ? <ProjectGitPanel key={`project-${project.id}`} project={project} disabled={false} onChanged={async () => { await onRefresh(); }} /> : null}</div>
     </div>
     <div id="files-panel" className="inspector-panel" role="region" aria-labelledby="files-panel-tab" hidden={currentInspector !== 'files'}>{currentInspector === 'files' && layout.rightVisible && !browserOpen && !showSettings && ((project || sessionProject) ? <ProjectFilesPanel project={project || sessionProject!} sessionId={sessionProject ? sessionId : undefined} initialPath={filePreviewPath} onError={reason => setError(message(reason))} /> : <div className="inspector-empty"><strong>选择项目查看文件</strong></div>)}</div>
     <div id="context-panel" className="inspector-panel" role="region" aria-labelledby="context-panel-tab" hidden={currentInspector !== 'context'}>

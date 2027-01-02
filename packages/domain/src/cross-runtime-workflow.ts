@@ -11,7 +11,7 @@ export const CROSS_RUNTIME_REVIEW_RUNTIMES: readonly CrossRuntimeReviewRuntime[]
 
 export type ReviewFindingSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';
 export type ReviewOutcome = 'completed' | 'partial' | 'blocked' | 'failed';
-export type ReviewRunStatus = 'running' | 'completed' | 'partial' | 'blocked' | 'failed' | 'stale' | 'cancelled';
+export type ReviewRunStatus = 'running' | 'completed' | 'partial' | 'blocked' | 'failed' | 'stale' | 'cancelled' | 'skipped';
 
 export interface CrossRuntimeReviewConfig {
   /** 是否启用独立只读审查 */
@@ -59,11 +59,19 @@ export interface ReviewFindingV2 {
   verification?: string;
 }
 
+export interface ReviewCoverageSummary {
+  expectedCount: number;
+  coveredCount: number;
+  missingFiles: string[];
+  unreadableFiles: string[];
+}
+
 export interface ReviewResultV2 {
   schemaVersion: 2;
   outcome: ReviewOutcome;
   summary: string;
   coverage: ReviewCoverageEntry[];
+  coverageSummary?: ReviewCoverageSummary;
   findings: ReviewFindingV2[];
   unresolved: string[];
 }
@@ -72,7 +80,12 @@ export interface ReviewSnapshotFile {
   path: string;
   status: string;
   sha256?: string;
+  beforeSha256?: string;
+  error?: string;
+  truncated?: boolean;
 }
+
+export type ReviewSnapshotScope = 'turn_tree' | 'workspace';
 
 export interface CrossRuntimeReviewSnapshot {
   id: string;
@@ -80,6 +93,11 @@ export interface CrossRuntimeReviewSnapshot {
   projectId?: string;
   workspacePath: string;
   fingerprint: string;
+  scope?: ReviewSnapshotScope;
+  beforeRef?: string;
+  afterRef?: string;
+  totalChangedCount?: number;
+  truncated?: boolean;
   changedFiles: ReviewSnapshotFile[];
   capturedAt: string;
 }

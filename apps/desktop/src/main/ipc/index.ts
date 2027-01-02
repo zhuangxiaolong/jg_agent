@@ -65,7 +65,7 @@ export function registerAllIpc(ctx: MainIpcContext): void {
     },
   });
   registerExpertCollaborationIpc({ handle, store, runner: agentTaskRunner!, session: sessionById, settings, checkRuntime });
-  const crossRuntimeReviewService = new CrossRuntimeReviewService({
+  const crossRuntimeReviewService = ctx.crossRuntimeReviewService ?? new CrossRuntimeReviewService({
     store,
     settings,
     git,

@@ -33,6 +33,7 @@ import { ensureBundledOperationManuals } from './bundled-operation-manuals';
 import { CodexAppServerPrewarm } from './codex-app-server-prewarm';
 import { ComputerManager } from './computer';
 import { DesktopContextEngine } from './context-engine-ipc';
+import { CrossRuntimeReviewService } from './cross-runtime-review-service';
 import { ConversationAttachmentStore } from './conversation-attachments';
 import { DpapiCredentialVault } from './credentials';
 import { migrateLegacyDataRoot, migrateLegacyWindowsShortcut } from './data-migration';
@@ -108,7 +109,7 @@ if (!primaryInstance) app.quit();
 
 let window: BrowserWindow, store: LocalStore, git: GitConnector, sessionGit: SessionGitService, settings: SettingsService;
 let wecomNotifications: WeComDesktopNotificationService, workspaceService: WorkspaceService, pluginManager: PluginManagerService;
-let images: JiraImageStore, contextEngine: DesktopContextEngine, turnService: SessionTurnService;
+let images: JiraImageStore, contextEngine: DesktopContextEngine, turnService: SessionTurnService, crossRuntimeReviewService: CrossRuntimeReviewService;
 let tray: Tray | undefined, runtimePrewarm: RuntimePrewarmService | undefined, codexAppServerPrewarm: CodexAppServerPrewarm | undefined, antigravityPrewarm: AntigravityPrewarmPool | undefined;
 let agentTaskRunner: AgentTaskRunner | undefined, deliverySchedules: DeliverySchedules | undefined, autoLearningService: AutoLearningService | undefined;
 let performanceService: DesktopPerformanceService | undefined, usageTracker: UsageTracker | undefined, operationManualLibrary: OperationManualLibrary | undefined, knowledgeEngine: KnowledgeEngine | undefined;
@@ -514,12 +515,22 @@ if (primaryInstance) app.whenReady().then(async () => {
   wecomNotifications = new WeComDesktopNotificationService({ listTargets: () => settings.wecomTargetsForDelivery(), credentials: { getSecret: async reference => settings.readWeComCredential(reference) ?? null }, deliveries: wecomDeliveries });
   await wecomNotifications.recoverInterruptedDeliveries();
   try { store.cleanupWeComDeliveries(); } catch { console.warn('[wecom] 通知历史清理失败，应用继续启动'); }
+  crossRuntimeReviewService = new CrossRuntimeReviewService({
+    store,
+    settings,
+    git,
+    dataRoot,
+    codexExecutable: executable,
+    claudeExecutable,
+    antigravitySdkRoot,
+    onRunUpdated: run => { if (window && !window.isDestroyed()) window.webContents.send('cross-review:updated', run); },
+  });
   turnService = new SessionTurnService({
     dataRoot, executable, jinggongExecutable, claudeExecutable, antigravitySdkRoot, fetchForSession,
     getWindow: () => window, getStore: () => store, getSettings: () => settings, getGit: () => git, getSessionGit: () => sessionGit,
     getBrowsers: () => browsers, getComputer: () => computer, getWorkspaceService: () => workspaceService, getPluginManager: () => pluginManager,
     getImages: () => images, getContextEngine: () => contextEngine, getOperationManualLibrary: () => operationManualLibrary,
-    getPerformanceService: () => performanceService, getUsageTracker: () => usageTracker, getAgentTaskRunner: () => agentTaskRunner, getCodexAppServerPrewarm: () => codexAppServerPrewarm,
+    getPerformanceService: () => performanceService, getUsageTracker: () => usageTracker, getAgentTaskRunner: () => agentTaskRunner, getCodexAppServerPrewarm: () => codexAppServerPrewarm, getCrossRuntimeReviewService: () => crossRuntimeReviewService,
     getAntigravityPrewarm: () => antigravityPrewarm, getRuntimePrewarm: () => runtimePrewarm, runs, runtimes, followups, attachments, verificationService, creating, activeVerifications,
     verificationStarting, liveApprovals, runtimeEventBuffers, quickChatControllers, terminalSessions, terminalOutcomes,
     isQuitting: () => quitting, isShutdownStarted: () => shutdownStarted, agentStartBlocked, clean, assertSessionIdle, sessionById,
@@ -645,6 +656,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     clearPendingConversationAttachments: sid => attachments.clear(sid),
     removeConversationAttachments: session => attachments.removeForSession(session),
     removeEmptyConversationWorkspace,
+    crossRuntimeReviewService,
     emitToRenderer: (channel, payload) => { if (window && !window.isDestroyed()) window.webContents.send(channel, payload); },
     onMemorySettingsChanged: () => { autoLearningService?.reschedule(false); },
     syncCodexMemories: () => syncCodexMemories(store, { knownSecrets: settings.memorySecrets(), force: true }),

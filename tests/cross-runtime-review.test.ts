@@ -10,6 +10,8 @@ import {
   parseAndVerifyReviewResultV2,
   type ObservedReadEvidence,
 } from '../apps/desktop/src/main/review-result-service';
+import { CrossRuntimeReviewService } from '../apps/desktop/src/main/cross-runtime-review-service';
+import type { CrossRuntimeReviewRun, Session } from '../packages/domain/src';
 
 function makeEvidence(filePath: string, content: string): Map<string, ObservedReadEvidence> {
   const hash = createHash('sha256').update(content, 'utf8').digest('hex');
@@ -136,4 +138,176 @@ test('parseAndVerifyReviewResultV2 核验 finding 证据并拒绝未读取文件
   assert.equal(valid.result?.findings.length, 1);
   assert.match(valid.result?.findings[0].id ?? '', /^F-[a-f0-9]{10}$/);
   assert.equal(valid.result?.findings[0].evidence[0].excerptHash?.length, 64);
+});
+
+test('CR-05: 应审文件未全部覆盖时降级为 partial 并输出覆盖缺口', () => {
+  const evidence = makeEvidence('src/a.ts', 'export const a = 1;\nexport const b = 2;');
+  const partial = parseAndVerifyReviewResultV2(
+    JSON.stringify({
+      schemaVersion: 2,
+      outcome: 'completed',
+      summary: '只看了 a.ts',
+      coverage: [{ path: 'src/a.ts', lineStart: 1, lineEnd: 2 }],
+      findings: [],
+      unresolved: [],
+    }),
+    evidence,
+    'snap-cov',
+    {
+      expectedFiles: [
+        { path: 'src/a.ts', status: 'M', sha256: '1'.repeat(64) },
+        { path: 'src/b.ts', status: 'M', sha256: '2'.repeat(64) },
+      ],
+    },
+  );
+  assert.equal(partial.error, undefined);
+  assert.equal(partial.result?.outcome, 'partial');
+  assert.equal(partial.result?.coverageSummary?.coveredCount, 1);
+  assert.equal(partial.result?.coverageSummary?.expectedCount, 2);
+  assert.deepEqual(partial.result?.coverageSummary?.missingFiles, ['src/b.ts']);
+
+  const full = parseAndVerifyReviewResultV2(
+    JSON.stringify({
+      schemaVersion: 2,
+      outcome: 'completed',
+      summary: '全部覆盖',
+      coverage: [{ path: 'src/a.ts', lineStart: 1, lineEnd: 2 }],
+      findings: [],
+      unresolved: [],
+    }),
+    evidence,
+    'snap-cov-2',
+    {
+      expectedFiles: [{ path: 'src/a.ts', status: 'M', sha256: '1'.repeat(64) }],
+    },
+  );
+  assert.equal(full.result?.outcome, 'completed');
+  assert.equal(full.result?.coverageSummary?.missingFiles.length, 0);
+});
+
+function makeFakeService(overrides: {
+  gitDiff?: () => Promise<Array<{ path: string; status: string; diff: string }>>;
+  listTreeDiffFiles?: () => Promise<Array<{ path: string; status: string }>>;
+  readTreeFile?: () => Promise<{ exists: boolean; content?: string; sha256?: string }>;
+  runtimeFactory?: ConstructorParameters<typeof CrossRuntimeReviewService>[0]['runtimeFactory'];
+}) {
+  const saved: CrossRuntimeReviewRun[] = [];
+  const config = normalizeCrossRuntimeReviewConfig({
+    enabled: true,
+    providerId: 'relay-codex',
+    runtimeKind: 'codex',
+    model: 'gpt-5-codex',
+  });
+  const store = {
+    getCrossRuntimeReviewConfig: () => config,
+    saveCrossRuntimeReviewConfig: (value: typeof config) => value,
+    getCrossRuntimeReviewRuns: () => saved,
+    saveCrossRuntimeReviewRun: (run: CrossRuntimeReviewRun) => { saved.unshift(run); },
+    getAntigravitySettings: () => ({ antigravity_sdk: true }),
+    listDocuments: () => [],
+  } as any;
+  const settings = {
+    profiles: () => [{ id: 'relay-codex', name: 'Codex Relay', baseUrl: 'https://relay.example.com/v1', hasKey: true, models: ['gpt-5-codex'] }],
+    credential: () => ({ read: () => 'sk-test' }),
+    assertCleanValue: (v: unknown) => v,
+  } as any;
+  const git = {
+    diff: overrides.gitDiff ?? (async () => []),
+    listTreeDiffFiles: overrides.listTreeDiffFiles ?? (async () => []),
+    readTreeFile: overrides.readTreeFile ?? (async () => ({ exists: true, content: 'const x = 1;', sha256: createHash('sha256').update('const x = 1;').digest('hex') })),
+  } as any;
+  const service = new CrossRuntimeReviewService({
+    store,
+    settings,
+    git,
+    dataRoot: 'd:/tmp-review-test',
+    codexExecutable: 'codex.exe',
+    runtimeFactory: overrides.runtimeFactory,
+  });
+  return { service, saved };
+}
+
+const TEST_SESSION: Session = {
+  id: 'sess-review-1',
+  projectId: 'proj-1',
+  workspacePath: process.cwd(),
+  title: 'Test',
+  providerId: 'relay-codex',
+  model: 'gpt-5-codex',
+  runtimeKind: 'codex',
+  status: 'completed',
+  reasoningEffort: 'medium',
+  createdAt: new Date().toISOString(),
+  updatedAt: new Date().toISOString(),
+} as Session;
+
+test('CR-03: Git 失败返回 failed，真正无变更返回 skipped 且不调用模型', async () => {
+  let modelCalled = 0;
+  const failing = makeFakeService({
+    gitDiff: async () => { throw new Error('git unavailable'); },
+    runtimeFactory: () => { modelCalled += 1; throw new Error('should not be called'); },
+  });
+  const failRun = await failing.service.runReview(TEST_SESSION, 'check');
+  assert.equal(failRun.status, 'failed');
+  assert.match(failRun.error ?? '', /git unavailable/);
+  assert.equal(modelCalled, 0);
+
+  const empty = makeFakeService({
+    gitDiff: async () => [],
+    runtimeFactory: () => { modelCalled += 1; throw new Error('should not be called'); },
+  });
+  const skipRun = await empty.service.runReview(TEST_SESSION, 'check');
+  assert.equal(skipRun.status, 'skipped');
+  assert.equal(modelCalled, 0);
+});
+
+test('CR-02 & CR-04: turnTrees 模式同时绑定工具与预算网关并固定版本读取', async () => {
+  let capturedOptions: any;
+  const fileContent = 'export const ok = true;';
+  const fileHash = createHash('sha256').update(fileContent, 'utf8').digest('hex');
+  const { service } = makeFakeService({
+    listTreeDiffFiles: async () => [{ path: 'src/ok.ts', status: 'M' }],
+    readTreeFile: async () => ({ exists: true, content: fileContent, sha256: fileHash }),
+    runtimeFactory: (_kind, options) => {
+      capturedOptions = options;
+      let listener: ((event: any) => void) | undefined;
+      return {
+        version: 'mock-1',
+        capabilitiesVersion: '1',
+        onEvent: (fn: (event: any) => void) => { listener = fn; return () => { listener = undefined; }; },
+        checkRuntime: async () => ({ kind: 'codex', available: true, compatible: true, version: 'mock-1', capabilitiesVersion: '1', detail: '' }),
+        start: async () => undefined,
+        startSession: async () => 't-1',
+        resumeSession: async () => 't-1',
+        sendTurn: async () => {
+          await options.modelRequestGateway!({ threadId: 't-1', turnId: 'turn-1', requestId: 'req-1' });
+          await options.toolGateway!(
+            { threadId: 't-1', turnId: 'turn-1', requestId: 'req-1', toolName: 'read_project_file', arguments: { path: 'src/ok.ts' } },
+            async () => ({ path: 'src/ok.ts', hash: fileHash, startLine: 1, endLine: 1, content: fileContent }),
+          );
+          listener?.({
+            threadId: 't-1',
+            type: 'message',
+            text: JSON.stringify({
+              schemaVersion: 2,
+              outcome: 'completed',
+              summary: '核查通过',
+              coverage: [{ path: 'src/ok.ts', lineStart: 1, lineEnd: 1 }],
+              findings: [],
+              unresolved: [],
+            }),
+          });
+        },
+        close: async () => undefined,
+      } as any;
+    },
+  });
+
+  const run = await service.runReview(TEST_SESSION, '审查改动', undefined, { before: 'a'.repeat(40), after: 'b'.repeat(40) });
+  assert.equal(typeof capturedOptions?.toolGateway, 'function');
+  assert.equal(typeof capturedOptions?.modelRequestGateway, 'function');
+  assert.equal(run.snapshot.scope, 'turn_tree');
+  assert.equal(run.status, 'completed');
+  assert.equal(run.result?.coverageSummary?.coveredCount, 1);
+  assert.equal(run.result?.coverageSummary?.expectedCount, 1);
 });

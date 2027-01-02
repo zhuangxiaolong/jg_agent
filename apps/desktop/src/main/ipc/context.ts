@@ -13,6 +13,7 @@ import type { BrowserManager } from '../browser';
 import type { CodexAppServerPrewarm } from '../codex-app-server-prewarm';
 import type { ComputerManager } from '../computer';
 import type { DesktopContextEngine } from '../context-engine-ipc';
+import type { CrossRuntimeReviewService } from '../cross-runtime-review-service';
 import type { JiraImageStore } from '../jira-images';
 import type { JiraTestImages } from '../jira-workflow';
 import type { KnowledgeEngine } from '../knowledge-engine';
@@ -58,6 +59,7 @@ export interface MainIpcContext {
   runtimes: SessionRuntimes;
   followups: SessionFollowups;
   contextEngine: DesktopContextEngine;
+  crossRuntimeReviewService?: CrossRuntimeReviewService;
   knowledgeEngine?: KnowledgeEngine;
   operationManualLibrary?: OperationManualLibrary;
   performanceService?: DesktopPerformanceService;
