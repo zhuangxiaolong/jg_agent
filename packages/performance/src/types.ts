@@ -68,7 +68,7 @@ export interface ContextBuildStats {
   estimatedTokens: number; tokenMeasurement: 'estimated'; budgetTokens: number; requiredOverBudget: boolean;
   contextSizeChars?: number; requiredChars?: number; retrievedChars?: number;
   requiredEstimatedTokens?: number; optionalEstimatedTokens?: number; sourceCounts?: Partial<Record<ContextSourceType, number>>;
-  selected?: ContextSourceSummary[]; excluded?: ContextExcludedSummary[]; contextHash?: string; retrievalDurationMs?: number; buildDurationMs?: number; cacheLookupDurationMs?: number;
+  selected?: ContextSourceSummary[]; excluded?: ContextExcludedSummary[]; contextHash?: string; stablePrefixHash?: string; volatileSuffixHash?: string; stablePrefixEstimatedTokens?: number; volatileSuffixEstimatedTokens?: number; stablePrefixCacheStatus?: 'initial' | 'hit' | 'miss'; retrievalDurationMs?: number; buildDurationMs?: number; cacheLookupDurationMs?: number;
   cacheStatus?: 'hit' | 'miss' | 'disabled';
 }
 export interface ContextBundle { text: string; fragments: ContextFragment[]; stats: ContextBuildStats }

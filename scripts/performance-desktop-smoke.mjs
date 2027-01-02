@@ -118,7 +118,7 @@ try {
   const defaults = await page.evaluate(() => window.jinggong.performance.reset());
   assert.equal(defaults.enabled, true);
   assert.equal(defaults.workspaceIndexEnabled, true);
-  assert.equal(defaults.maxParallelReadOperations, 3);
+  assert.equal(defaults.maxParallelReadOperations, 6);
   assert.equal(defaults.retainDays, 30);
   assert.equal(defaults.contextBudgetTokens, 6000);
   checks.push('关闭总开关后索引/新遥测停用，重建受阻；恢复默认策略正常');

@@ -59,7 +59,7 @@ async function checkedRoot(requested: string): Promise<string> {
   }
   return realpath(requested);
 }
-async function checkedFile(root: string, relative: string): Promise<IndexedFile | undefined> {
+async function checkedFile(root: string, relative: string, byHash?: Map<string, { symbols: string[]; searchBloom: string }>): Promise<IndexedFile | undefined> {
   const absolute = path.join(root, relative); if (!inside(root, absolute)) return;
   let cursor = root;
   const parts = relative.split('/');
@@ -76,8 +76,13 @@ async function checkedFile(root: string, relative: string): Promise<IndexedFile 
     if (bytesRead > MAX_FILE_BYTES || bytesRead !== info.size || after.size !== info.size || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) return;
     const buffer = bytes.subarray(0, bytesRead); if (buffer.includes(0)) return;
     let text: string; try { text = new TextDecoder('utf-8', { fatal: true }).decode(buffer); } catch { return; }
-    const symbols = [...text.matchAll(/\b(?:class|interface|function|enum|type|def|struct|namespace|const|let|var|public|private|protected)\s+([A-Za-z_$][\w$]{1,100})/g)].slice(0, 200).map(match => match[1]);
-    return { path: relative, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, hash: createHash('sha256').update(buffer).digest('hex'), text, symbols, searchBloom: searchBloom(text) };
+    const hash = createHash('sha256').update(buffer).digest('hex');
+    // 内容哈希命中（如切换 Git 分支/工作树/mtime 变更但内容未变）时直接复用符号与 Bloom Filter。
+    const cachedByHash = byHash?.get(hash);
+    const symbols = cachedByHash ? cachedByHash.symbols : [...text.matchAll(/\b(?:class|interface|function|enum|type|def|struct|namespace|const|let|var|public|private|protected)\s+([A-Za-z_$][\w$]{1,100})/g)].slice(0, 200).map(match => match[1]);
+    const bloom = cachedByHash ? cachedByHash.searchBloom : searchBloom(text);
+    if (byHash && !cachedByHash && byHash.size < MAX_FILES) byHash.set(hash, { symbols, searchBloom: bloom });
+    return { path: relative, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, hash, text, symbols, searchBloom: bloom };
   } finally { await handle.close(); }
 }
 async function gitFiles(root: string): Promise<string[]> {
@@ -114,6 +119,12 @@ export class WorkspaceIndexService {
     try {
       const root = await checkedRoot(entry.identity.root);
       if (!entry.files.size && !force) await this.loadMetadata(entry);
+      const byHash = new Map<string, { symbols: string[]; searchBloom: string }>();
+      if (!force) {
+        for (const existing of entry.files.values()) {
+          if (!byHash.has(existing.hash)) byHash.set(existing.hash, { symbols: existing.symbols, searchBloom: existing.searchBloom });
+        }
+      }
       const filenames = await gitFiles(root); const next = new Map<string, IndexedFile>();
       let parsedFiles = 0, reusedFiles = 0, skippedFiles = 0, failures = 0, totalBytes = 0;
       for (const filename of filenames) {
@@ -128,8 +139,11 @@ export class WorkspaceIndexService {
           for (const part of relative.split('/')) { cursor = path.join(cursor, part); if ((await lstat(cursor)).isSymbolicLink()) { safe = false; break; } }
           if (!safe || !inside(root, await realpath(absolute))) { skippedFiles++; continue; }
           if (!force && previous && previous.size === info.size && previous.mtimeMs === info.mtimeMs && previous.ctimeMs === info.ctimeMs) { next.set(relative, previous); reusedFiles++; totalBytes += previous.size; continue; }
-          const file = await checkedFile(root, relative); if (!file) { skippedFiles++; continue; }
-          next.set(relative, file); parsedFiles++; totalBytes += file.size;
+          const file = await checkedFile(root, relative, force ? undefined : byHash); if (!file) { skippedFiles++; continue; }
+          next.set(relative, file);
+          if (byHash.has(file.hash) && previous?.hash === file.hash) reusedFiles++;
+          else parsedFiles++;
+          totalBytes += file.size;
         } catch { failures++; }
       }
       const deletedFiles = [...entry.files.keys()].filter(filename => !next.has(filename)).length;
@@ -173,6 +187,39 @@ export class WorkspaceIndexService {
       } catch { entry.files.delete(cached.path); }
     }
     return fragments;
+  }
+  /** 基于已有内存/磁盘索引生成极简符号地图（零额外磁盘 I/O），供首轮上下文预取压缩探索轮次。 */
+  buildRepoMap(input: WorkspaceIndexIdentity, query: string, options: { maxFiles?: number; maxSymbolsPerFile?: number; maxChars?: number } = {}): string {
+    const entry = this.indexes.get(this.key(input));
+    if (!entry || entry.status.state !== 'ready' || !entry.files.size) return '';
+    const terms = [...new Set((query.match(/[A-Za-z_$][\w.$-]{2,}|[\u4e00-\u9fff]{2,8}/g) ?? []).map(term => term.toLowerCase()))].slice(0, 24);
+    const maxFiles = Math.max(1, Math.min(20, options.maxFiles ?? 12));
+    const maxSymbols = Math.max(1, Math.min(12, options.maxSymbolsPerFile ?? 8));
+    const maxChars = Math.max(200, Math.min(2400, options.maxChars ?? 1200));
+    const scored: Array<{ path: string; symbols: string[]; score: number }> = [];
+    for (const file of entry.files.values()) {
+      if (!file.symbols.length) continue;
+      const lowerPath = file.path.toLowerCase();
+      let score = 0;
+      for (const term of terms) {
+        if (lowerPath.includes(term)) score += 4;
+        if (file.symbols.some(sym => sym.toLowerCase().includes(term))) score += 2;
+      }
+      if (terms.length === 0 || score > 0) scored.push({ path: file.path, symbols: file.symbols, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+    const lines: string[] = [];
+    let used = 0;
+    for (const item of scored.slice(0, maxFiles)) {
+      const matchedSymbols = terms.length
+        ? [...item.symbols].sort((a, b) => Number(terms.some(t => b.toLowerCase().includes(t))) - Number(terms.some(t => a.toLowerCase().includes(t))))
+        : item.symbols;
+      const line = `${item.path}: ${matchedSymbols.slice(0, maxSymbols).join(', ')}`;
+      if (used + line.length + 1 > maxChars) break;
+      lines.push(line);
+      used += line.length + 1;
+    }
+    return lines.join('\n');
   }
   rebuild(input: WorkspaceIndexIdentity): Promise<WorkspaceIndexStatus> { return this.ensureFresh(input, { force: true }); }
   async watch(input: WorkspaceIndexIdentity, onChange?: (status: WorkspaceIndexStatus) => void): Promise<() => void> {

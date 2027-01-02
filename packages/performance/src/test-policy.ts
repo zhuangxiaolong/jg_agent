@@ -65,7 +65,7 @@ export function inferProjectVerificationCommands(input: {
         name: isTestProject ? `定向测试 ${path.basename(csproj)}` : `定向构建 ${path.basename(csproj)}`,
         level: 'targeted',
         executable: 'dotnet',
-        args: isTestProject ? ['test', csproj, '--no-restore'] : ['build', csproj, '--no-restore'],
+        args: isTestProject ? ['test', csproj, '--no-restore', '--nologo'] : ['build', csproj, '--no-restore', '--nologo', '-v', 'm'],
         workingDirectory: root,
         timeoutMs: 10 * 60 * 1000,
         requiresNetwork: false,
@@ -153,12 +153,14 @@ export function inferProjectVerificationCommands(input: {
 }
 
 /** 只推荐登记命令，执行继续交给现有 VerificationRunService 采集真实证据。 */
-export function recommendTests(input: { commands: RegisteredTestCommand[]; changedFiles: string[]; fullRequested?: boolean; multiRepository?: boolean }): TestPlan {
+export function recommendTests(input: { commands: RegisteredTestCommand[]; changedFiles: string[]; fullRequested?: boolean; multiRepository?: boolean; fastVerify?: boolean }): TestPlan {
   const documentationOnly = input.changedFiles.length > 0 && input.changedFiles.every(file => /\.(?:md|txt)$/i.test(file));
+  const hasTargeted = input.commands.some(command => command.enabled && command.level === 'targeted' && (!command.changedPathPrefixes?.length || input.changedFiles.some(file => command.changedPathPrefixes!.some(prefix => file.startsWith(prefix)))));
   const entries = input.commands.map(command => {
     const relevant = !command.changedPathPrefixes?.length || input.changedFiles.some(file => command.changedPathPrefixes!.some(prefix => file.startsWith(prefix)));
-    let selected = command.enabled && (relevant || command.level === 'full' && input.fullRequested === true) && (['smoke', 'targeted', 'unit', 'build'].includes(command.level) || command.level === 'integration' && input.multiRepository === true || command.level === 'full' && input.fullRequested === true);
-    let reason = selected ? command.level === 'full' ? '用户明确要求全量测试' : command.level === 'build' ? '变更后需要构建验证' : '与变更范围相关，先执行快速验证' : !command.enabled ? '登记命令已禁用' : !relevant ? '变更路径不属于该模块' : '当前策略未选择该测试层级';
+    const skipBuildForFastVerify = input.fastVerify === true && !input.fullRequested && hasTargeted && command.level === 'build';
+    let selected = command.enabled && !skipBuildForFastVerify && (relevant || command.level === 'full' && input.fullRequested === true) && (['smoke', 'targeted', 'unit', 'build'].includes(command.level) || command.level === 'integration' && input.multiRepository === true || command.level === 'full' && input.fullRequested === true);
+    let reason = selected ? command.level === 'full' ? '用户明确要求全量测试' : command.level === 'build' ? '变更后需要构建验证' : '与变更范围相关，先执行快速验证' : skipBuildForFastVerify ? '开发期快速校验模式：已选中定向项目校验，全量构建留至交付前执行' : !command.enabled ? '登记命令已禁用' : !relevant ? '变更路径不属于该模块' : '当前策略未选择该测试层级';
     if (documentationOnly && command.level !== 'smoke' && !(command.level === 'full' && input.fullRequested)) { selected = false; reason = '仅文档改动，保留用户明确要求的 full，其余代码测试未执行'; }
     const requiresApproval = command.requiresDatabase || command.requiresNetwork || command.sideEffectLevel === 'external' || command.level === 'full';
     if (selected && requiresApproval) reason += '；须通过既有平台审批/验证入口执行';

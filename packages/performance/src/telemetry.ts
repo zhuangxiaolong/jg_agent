@@ -11,7 +11,7 @@ export function defaultPerformanceSettings(): PerformanceSettings {
     unifiedContextEnabled: true, retrievalCacheEnabled: true, contextExplainabilityEnabled: true,
     contextSources: { memory: true, session_history: true, project_fact: true, project_decision: true, skill_metadata: true, skill_body: true, dictionary: true, operation_manual: true, project_resource: true, workspace_code: true, task_evidence: true },
     maxSkillContexts: 3, maxMemoryItems: 20, maxProjectAssertions: 10,
-    maxParallelReadOperations: 3, retainDays: 30, contextBudgetTokens: 6000, testStrategy: 'recommend', version: 1,
+    maxParallelReadOperations: 6, retainDays: 30, contextBudgetTokens: 6000, testStrategy: 'recommend', version: 1,
     runtimeReuseEnabled: true, runtimeReuseIdleTtlMs: 5 * 60 * 1000, runtimeReuseMaxIdleInstances: 3,
     updatedAt: new Date().toISOString(), runtimeOverrides: {}, workspaceOverrides: {} };
 }
@@ -117,7 +117,7 @@ export class PerformanceTelemetry {
     const allowed = ['enabled', 'telemetryEnabled', 'workspaceIndexEnabled', 'contextOptimizationEnabled', 'safeParallelEnabled', 'unifiedContextEnabled', 'retrievalCacheEnabled', 'contextExplainabilityEnabled', 'contextSources', 'maxSkillContexts', 'maxMemoryItems', 'maxProjectAssertions', 'maxParallelReadOperations', 'retainDays', 'contextBudgetTokens', 'runtimeReuseEnabled', 'runtimeReuseIdleTtlMs', 'runtimeReuseMaxIdleInstances', 'testStrategy', 'runtimeOverrides', 'workspaceOverrides'];
     if (!patch || typeof patch !== 'object' || Object.keys(patch).some(key => !allowed.includes(key))) throw new Error('性能设置字段无效');
     for (const key of ['enabled', 'telemetryEnabled', 'workspaceIndexEnabled', 'contextOptimizationEnabled', 'safeParallelEnabled', 'unifiedContextEnabled', 'retrievalCacheEnabled', 'contextExplainabilityEnabled', 'runtimeReuseEnabled'] as const) if (patch[key] !== undefined && typeof patch[key] !== 'boolean') throw new Error('性能开关无效');
-    for (const [key, minimum, maximum] of [['maxParallelReadOperations', 1, 3], ['retainDays', 1, 365], ['contextBudgetTokens', 256, 1000000], ['runtimeReuseIdleTtlMs', 1000, 3600000], ['runtimeReuseMaxIdleInstances', 1, 10], ['maxSkillContexts', 0, 10], ['maxMemoryItems', 0, 50], ['maxProjectAssertions', 0, 50]] as const) {
+    for (const [key, minimum, maximum] of [['maxParallelReadOperations', 1, 8], ['retainDays', 1, 365], ['contextBudgetTokens', 256, 1000000], ['runtimeReuseIdleTtlMs', 1000, 3600000], ['runtimeReuseMaxIdleInstances', 1, 10], ['maxSkillContexts', 0, 10], ['maxMemoryItems', 0, 50], ['maxProjectAssertions', 0, 50]] as const) {
       const value = patch[key]; if (value !== undefined && (!Number.isInteger(value) || value < minimum || value > maximum)) throw new Error(`性能设置 ${key} 超出范围`);
     }
     if (patch.contextSources !== undefined) {

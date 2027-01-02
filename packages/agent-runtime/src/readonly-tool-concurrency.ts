@@ -4,8 +4,8 @@ interface Pending<T> { turnId: string; execute: () => Promise<T>; resolve: (valu
 export class ReadonlyToolConcurrency {
   private readonly queue: Pending<unknown>[] = [];
   private active = 0;
-  constructor(private readonly maxParallel = 3) {
-    if (!Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > 3) throw new Error('只读工具并发上限必须为 1 至 3');
+  constructor(private readonly maxParallel = 6) {
+    if (!Number.isInteger(maxParallel) || maxParallel < 1 || maxParallel > 8) throw new Error('只读工具并发上限必须为 1 至 8');
   }
   run<T>(turnId: string, execute: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (signal?.aborted) return Promise.reject(new Error('只读工具调用已取消'));

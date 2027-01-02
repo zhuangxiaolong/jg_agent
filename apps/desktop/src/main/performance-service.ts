@@ -16,6 +16,7 @@ export class DesktopPerformanceService {
   private readonly prompts = new Map<string, string>();
   private readonly turnVersions = new Map<string, number>();
   private readonly contextBundles = new Map<string, { sessionId: string; bundle: ContextBundle }>();
+  private readonly lastStablePrefixHash = new Map<string, string>();
   private scheduler?: SafeParallelScheduler;
   private readonly watchers = new Map<string, () => void>();
   private generation = 0;
@@ -113,7 +114,9 @@ export class DesktopPerformanceService {
       } else fragments = await retrieve();
       const retrievalDurationMs = Math.max(0, performance.now() - retrievalStarted);
       this.telemetry.endSpan(retrievalSpan, 'completed', { itemCount: options.candidates.length + fragments.length });
-      const candidates: ContextCandidate[] = [...options.candidates, ...fragments.map(fragment => ({ id: `code:${fragment.repositoryId}:${fragment.path}:${fragment.startLine}-${fragment.endLine}`, sourceType: 'workspace_code' as const, sourceId: `${fragment.repositoryId}:${fragment.path}`, scope: 'workspace' as const, workspaceId: fragment.workspaceId, contentHash: fragment.hash, trust: 'untrusted_project_data' as const, status: 'active' as const, title: `${fragment.path}:${fragment.startLine}-${fragment.endLine}`, text: fragment.text, relevanceScore: fragment.score, reasons: ['工作区索引关键词命中'], path: fragment.path, startLine: fragment.startLine, endLine: fragment.endLine, indexVersion: fragment.indexVersion, fragment }))];
+      const repoMap = settings.workspaceIndexEnabled && session.projectId ? this.index.buildRepoMap(identity, options.query, { maxFiles: 12, maxSymbolsPerFile: 8, maxChars: 1200 }) : '';
+      const repoMapCandidates: ContextCandidate[] = repoMap ? [{ id: `repomap:${identity.repositoryId}:${this.index.status(identity).version}`, sourceType: 'workspace_code' as const, sourceId: `repomap:${identity.repositoryId}`, scope: 'workspace' as const, workspaceId: identity.workspaceId, contentHash: createHash('sha256').update(repoMap).digest('hex'), trust: 'untrusted_project_data' as const, status: 'active' as const, title: '工作区符号地图（首轮预取）', text: repoMap, relevanceScore: 100, reasons: ['首轮精准上下文预取，减少重复搜索轮次'] }] : [];
+      const candidates: ContextCandidate[] = [...options.candidates, ...repoMapCandidates, ...fragments.map(fragment => ({ id: `code:${fragment.repositoryId}:${fragment.path}:${fragment.startLine}-${fragment.endLine}`, sourceType: 'workspace_code' as const, sourceId: `${fragment.repositoryId}:${fragment.path}`, scope: 'workspace' as const, workspaceId: fragment.workspaceId, contentHash: fragment.hash, trust: 'untrusted_project_data' as const, status: 'active' as const, title: `${fragment.path}:${fragment.startLine}-${fragment.endLine}`, text: fragment.text, relevanceScore: fragment.score, reasons: ['工作区索引关键词命中'], path: fragment.path, startLine: fragment.startLine, endLine: fragment.endLine, indexVersion: fragment.indexVersion, fragment }))];
       const plannedSpan = stage('context.budget_allocate', 'rank_and_filter_context_candidates');
       const allocationStarted = performance.now();
       const planned = this.planner.plan({ sessionId: session.id, projectId: session.projectId, workspaceId: identity.workspaceId, systemType: options.systemType, query: options.query }, candidates, settings);
@@ -147,6 +150,11 @@ export class DesktopPerformanceService {
         }
       }
       if ((this.turnVersions.get(session.id) ?? 0) !== turnVersion) return options.fallbackText();
+      if (bundle.stats.stablePrefixHash) {
+        const previous = this.lastStablePrefixHash.get(session.id);
+        bundle.stats.stablePrefixCacheStatus = !previous ? 'initial' : previous === bundle.stats.stablePrefixHash ? 'hit' : 'miss';
+        this.lastStablePrefixHash.set(session.id, bundle.stats.stablePrefixHash);
+      }
       this.telemetry.setContextStats(traceId, this.safeStats(bundle.stats, settings.contextExplainabilityEnabled));
       return bundle.text;
     } catch {

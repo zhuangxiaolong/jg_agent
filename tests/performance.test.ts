@@ -236,4 +236,33 @@ test('测试分级只建议登记命令，full要求不被路径或文档策略�
   assert.deepEqual(plan.entries.filter(item => item.selected).map(item => item.command.level), ['targeted', 'build', 'full']); assert.ok(plan.entries.every(item => item.status === 'not_run')); assert.equal(plan.entries.at(-1)!.requiresApproval, true);
   const docs = recommendTests({ commands: [full, base], changedFiles: ['README.md'], fullRequested: true }); assert.equal(docs.entries.find(item => item.command.level === 'full')!.selected, true); assert.equal(docs.entries.find(item => item.command.level === 'targeted')!.selected, false);
   assert.equal(recommendTests({ commands: [], changedFiles: ['src/a.ts'], fullRequested: true }).missingFull, true);
+  const fastPlan = recommendTests({ commands: [full, base, { ...base, id: 'build', level: 'build' }], changedFiles: ['src/widget.ts'], fastVerify: true });
+  assert.deepEqual(fastPlan.entries.filter(item => item.selected).map(item => item.command.level), ['targeted']);
+});
+test('稳定前缀分层固定顺序，易变代码片段变化不击穿稳定前缀 Hash', () => {
+  const optimizer = new ContextOptimizer();
+  const fact = contextCandidate({ id: 'fact:1', sourceType: 'project_fact', sourceId: 'f1', title: '事实1', text: 'Oracle 兼容要求' });
+  const dict = contextCandidate({ id: 'dict:1', sourceType: 'dictionary', sourceId: 'd1', scope: 'workspace', title: '字典1', text: 'SFCS_WO 表' });
+  const first = optimizer.build({ requiredText: 'REQUIRED', candidates: [fact, dict], fragments: [fragment({ path: 'src/a.ts', text: 'code v1', hash: '1'.repeat(64) })], budgetTokens: 2000 });
+  const second = optimizer.build({ requiredText: 'REQUIRED', candidates: [dict, fact], fragments: [fragment({ path: 'src/b.ts', text: 'code v2', hash: '2'.repeat(64) })], budgetTokens: 2000 });
+  assert.equal(first.stats.stablePrefixHash, second.stats.stablePrefixHash);
+  assert.notEqual(first.stats.volatileSuffixHash, second.stats.volatileSuffixHash);
+  assert.ok(first.text.indexOf('SFCS_WO 表') < first.text.indexOf('Oracle 兼容要求'));
+});
+test('工作区索引支持精简符号地图预取（零额外磁盘 I/O）', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'jg-performance-repomap-'));
+  try {
+    execFileSync('git', ['init', '--quiet', root], { windowsHide: true });
+    await mkdir(path.join(root, 'src'));
+    await writeFile(path.join(root, 'src', 'WoController.ts'), 'export class WoController { submitWo() {} }');
+    await writeFile(path.join(root, 'src', 'Other.ts'), 'export class OtherHelper { run() {} }');
+    const identity = { workspaceId: 'w', repositoryId: 'r', worktreeId: 't', root };
+    const service = new WorkspaceIndexService();
+    await service.ensureFresh(identity);
+    const repoMap = service.buildRepoMap(identity, 'WoController');
+    assert.ok(repoMap.includes('src/WoController.ts'));
+    assert.ok(repoMap.includes('WoController'));
+    assert.ok(!repoMap.includes('OtherHelper'));
+    service.close();
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

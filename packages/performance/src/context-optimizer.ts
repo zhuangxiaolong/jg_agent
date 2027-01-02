@@ -22,6 +22,20 @@ function tokenCap(sourceType: ContextSourceType, budgetTokens: number): number {
   return Math.max(64, Math.floor(budgetTokens * ratio[sourceType]));
 }
 
+const STABLE_PREFIX_ORDER: Partial<Record<ContextSourceType, number>> = {
+  dictionary: 1,
+  operation_manual: 2,
+  skill_metadata: 3,
+  skill_body: 4,
+  project_fact: 5,
+  project_decision: 6,
+  memory: 7,
+};
+
+function isStablePrefixSource(sourceType: ContextSourceType): boolean {
+  return STABLE_PREFIX_ORDER[sourceType] !== undefined;
+}
+
 export class ContextOptimizer {
   private readonly cache = new Map<string, string>();
   build(input: { requiredText: string; fragments?: ContextFragment[]; candidates?: ContextCandidate[]; excluded?: ContextExcludedSummary[]; budgetTokens: number; cacheEnabled?: boolean }): ContextBundle {
@@ -29,7 +43,8 @@ export class ContextOptimizer {
     const requiredEstimatedTokens = estimateContextTokens(input.requiredText);
     const stats: ContextBuildStats = { sourceCount: 0, fragmentCount: 0, deduplicatedCount: 0, trimmedCount: 0, cacheHits: 0, estimatedTokens: requiredEstimatedTokens, requiredEstimatedTokens, optionalEstimatedTokens: 0, tokenMeasurement: 'estimated', budgetTokens: input.budgetTokens, requiredOverBudget: requiredEstimatedTokens > input.budgetTokens, sourceCounts: {}, selected: [], excluded: (input.excluded ?? []).slice(0, 120).map(item => ({ ...item, title: item.title.slice(0, 120), reason: item.reason.slice(0, 160) })) };
     const candidates = [...(input.candidates ?? []), ...(input.fragments ?? []).map(toCandidate)].sort((left, right) => (right.relevanceScore ?? 0) - (left.relevanceScore ?? 0) || left.id.localeCompare(right.id));
-    const pieces = [input.requiredText];
+    const stableEntries: Array<{ candidate: ContextCandidate; rendered: string; tokens: number }> = [];
+    const volatileEntries: Array<{ candidate: ContextCandidate; rendered: string; tokens: number }> = [];
     const selectedFragments: ContextFragment[] = [];
     const sources = new Set<string>();
     const exact = new Set<string>();
@@ -65,7 +80,9 @@ export class ContextOptimizer {
         stats.excluded!.push({ sourceType: candidate.sourceType, sourceId: candidate.sourceId, title: candidate.title.slice(0, 120), reason: '全局上下文预算不足' });
         continue;
       }
-      pieces.push(rendered); exact.add(exactKey); categoryUsage.set(candidate.sourceType, categoryUsed + candidateTokens); stats.estimatedTokens += candidateTokens; stats.optionalEstimatedTokens! += candidateTokens;
+      if (isStablePrefixSource(candidate.sourceType)) stableEntries.push({ candidate, rendered, tokens: candidateTokens });
+      else volatileEntries.push({ candidate, rendered, tokens: candidateTokens });
+      exact.add(exactKey); categoryUsage.set(candidate.sourceType, categoryUsed + candidateTokens); stats.estimatedTokens += candidateTokens; stats.optionalEstimatedTokens! += candidateTokens;
       stats.retrievedChars = (stats.retrievedChars ?? 0) + candidate.text.length;
       stats.sourceCounts![candidate.sourceType] = (stats.sourceCounts![candidate.sourceType] ?? 0) + 1;
       const reason = candidate.reasons?.join('；') || (candidate.explicit ? '用户显式选择' : '当前任务相关');
@@ -73,10 +90,19 @@ export class ContextOptimizer {
       sources.add(source);
       if (candidate.fragment) { selectedFragments.push(candidate.fragment); rangeList.push([candidate.startLine!, candidate.endLine!]); ranges.set(source, rangeList); }
     }
-    stats.sourceCount = sources.size; stats.fragmentCount = selectedFragments.length; stats.requiredChars = input.requiredText.length; stats.contextSizeChars = pieces.join('').length;
+    // 稳定前缀按固定来源类型与标识排序，避免相关性分数抖动击穿云端 KV/Prompt Cache。
+    stableEntries.sort((a, b) => (STABLE_PREFIX_ORDER[a.candidate.sourceType] ?? 99) - (STABLE_PREFIX_ORDER[b.candidate.sourceType] ?? 99) || a.candidate.sourceId.localeCompare(b.candidate.sourceId) || a.candidate.contentHash.localeCompare(b.candidate.contentHash));
+    const stableText = [input.requiredText, ...stableEntries.map(entry => entry.rendered)].join('');
+    const volatileText = volatileEntries.map(entry => entry.rendered).join('');
+    const text = stableText + volatileText;
+    stats.sourceCount = sources.size; stats.fragmentCount = selectedFragments.length; stats.requiredChars = input.requiredText.length; stats.contextSizeChars = text.length;
+    stats.stablePrefixEstimatedTokens = requiredEstimatedTokens + stableEntries.reduce((sum, entry) => sum + entry.tokens, 0);
+    stats.volatileSuffixEstimatedTokens = volatileEntries.reduce((sum, entry) => sum + entry.tokens, 0);
+    stats.stablePrefixHash = createHash('sha256').update(stableText).digest('hex');
+    stats.volatileSuffixHash = createHash('sha256').update(volatileText).digest('hex');
     stats.excluded = stats.excluded!.slice(0, 120);
     stats.selected = stats.selected!.slice(0, 80);
-    const text = pieces.join(''); stats.contextHash = createHash('sha256').update(text).digest('hex');
+    stats.contextHash = createHash('sha256').update(text).digest('hex');
     return { text, fragments: selectedFragments, stats };
   }
   clear(): void { this.cache.clear(); }
