@@ -8,6 +8,7 @@ import {
   createWeComIdempotencyKey,
   createWeComTextPayload,
   renderWeComMessage,
+  resolveWeComTurnSummary,
   resolveWeComTargets,
   type WeComNotificationTarget,
   type WeComDeliveryRecord,
@@ -33,9 +34,12 @@ test('成功与失败消息采用 Markdown 卡片格式并脱敏控制字符、�
   assert.match(success, /^### 精工Agent 会话完成通知\n/);
   assert.match(success, /<font color="info">已完成<\/font>/);
   assert.match(success, /时间\*\*：2026-11-09 09:02:03/);
+  assert.match(success, /项目\*\*：`\[本机路径已省略\]`/);
+  assert.match(success, /会话名称\*\*：改造 系统/);
   assert.match(success, /会话 ID\*\*：`0ba03a2e`/);
   assert.match(success, /最后指令\*\*：改造 系统/);
   assert.match(success, /回复摘要\*\*：已完成接口调整并通过测试。/);
+  assert.doesNotMatch(success, /工作区\*\*：/);
   assert.match(success, /Claude Agent SDK（`claude-sonnet-4-6`）/);
   assert.match(success, /耗时\*\*：1 分 5 秒/);
   assert.doesNotMatch(success, /D:\\secret/);
@@ -44,6 +48,30 @@ test('成功与失败消息采用 Markdown 卡片格式并脱敏控制字符、�
   assert.match(failed, /<font color="warning">异常终止<\/font>/);
   assert.match(failed, /错误信息\*\*：.*已脱敏/);
   assert.doesNotMatch(failed, /secret|real/);
+  assert.match(failed, /项目\*\*：`未关联项目`/);
+  assert.match(failed, /会话名称\*\*：任务/);
+  assert.doesNotMatch(failed, /回复摘要\*\*：/);
+});
+
+test('当前轮次摘要提取兼容 message 与流式 delta，且不会串用历史轮次回复', () => {
+  const streamed = resolveWeComTurnSummary([
+    { type: 'user', text: '旧问题', createdAt: '2026-11-09T01:00:00Z' },
+    { type: 'message', text: '旧回复', createdAt: '2026-11-09T01:00:10Z' },
+    { type: 'status', text: 'completed', createdAt: '2026-11-09T01:00:11Z' },
+    { type: 'user', text: '继续工作', createdAt: '2026-11-09T01:01:00Z' },
+    { type: 'delta', text: '已完成', createdAt: '2026-11-09T01:01:05Z' },
+    { type: 'delta', text: '构建与测试。', createdAt: '2026-11-09T01:01:06Z' },
+  ]);
+  assert.equal(streamed.lastUserInput, '继续工作');
+  assert.equal(streamed.lastUserCreatedAt, '2026-11-09T01:01:00Z');
+  assert.equal(streamed.replySummary, '已完成构建与测试。');
+
+  const withMessage = resolveWeComTurnSummary([
+    { type: 'user', text: '检查接口', createdAt: '2026-11-09T01:02:00Z' },
+    { type: 'delta', text: '思考中', createdAt: '2026-11-09T01:02:01Z' },
+    { type: 'message', text: '接口验证通过。', createdAt: '2026-11-09T01:02:05Z' },
+  ]);
+  assert.equal(withMessage.replySummary, '接口验证通过。');
 });
 
 test('文本消息仅允许团队目标配置@，拒绝 @all 和非法成员值', () => {

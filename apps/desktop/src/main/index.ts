@@ -21,6 +21,7 @@ import { JiraConnector } from '../../../../packages/jira-connector/src';
 import { applicableDocuments, evaluateRequirements } from '../../../../packages/policy/src';
 import { createDefaultRequirementAdmission, hashRequirementSnapshot } from '../../../../packages/requirements/src';
 import { jiraSnapshot, LocalStore } from '../../../../packages/storage/src';
+import { resolveWeComTurnSummary } from '../../../../packages/wecom-notification/src';
 import { WeComDesktopNotificationService, type WeComDeliveryRepository } from '../../../../packages/wecom-notification/src/desktop-service';
 import { WorkspaceService } from '../../../../packages/workspace/src';
 import { AgentTaskRunner } from './agent-tasks';
@@ -355,26 +356,32 @@ function emit(sessionId: string, type: AgentEvent['type'], text: string, request
     const sessionEvents = store.events(sessionId);
     const failedRunHasError = text === 'failed' && sessionEvents[sessionEvents.length - 2]?.type === 'error';
     const eventType = terminalOverride ?? (text === 'completed' ? 'session.completed' : text === 'failed' ? failedRunHasError ? 'session.error' : 'session.failed' : 'session.interrupted');
-    const project = store.listProjects().find(item => item.id === statusSession.projectId);
-    const lastUserEvent = [...sessionEvents].reverse().find(item => item.type === 'user');
-    const lastMessageEvent = [...sessionEvents].reverse().find(item => item.type === 'message');
-    const lastErrorEvent = [...sessionEvents].reverse().find(item => item.type === 'error');
-    const elapsedMs = lastUserEvent ? Date.parse(event.createdAt) - Date.parse(lastUserEvent.createdAt) : NaN;
+    const isDeliveryMode = statusSession.workMode === 'delivery';
+    const devProject = statusSession.projectId ? store.listProjects().find(item => item.id === statusSession.projectId) : undefined;
+    const deliveryProject = statusSession.deliveryProjectId ? store.listDeliveryTaskProjects().find(item => item.id === statusSession.deliveryProjectId) : undefined;
+    const resolvedProject = isDeliveryMode ? (deliveryProject ?? devProject) : (devProject ?? deliveryProject);
+    const workspaceFallback = !resolvedProject && statusSession.workspaceId
+      ? store.getWorkspace<{ id: string; name?: string }>(statusSession.workspaceId)?.name?.trim()
+      : undefined;
+    const projectName = resolvedProject?.name?.trim() || workspaceFallback || '未关联项目';
+    const turnSummary = resolveWeComTurnSummary(sessionEvents);
+    const elapsedMs = turnSummary.lastUserCreatedAt ? Date.parse(event.createdAt) - Date.parse(turnSummary.lastUserCreatedAt) : NaN;
     const durationMs = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? elapsedMs : undefined;
     void wecomNotifications.notifyTerminal({
       eventId: event.id,
       platformSessionId: statusSession.id,
-      workspaceId: statusSession.projectId,
-      workspaceName: project?.name ?? '未命名工作区',
+      workspaceId: isDeliveryMode ? statusSession.deliveryProjectId : statusSession.projectId,
+      workspaceName: projectName,
+      projectName,
       runtimeKind: statusSession.runtimeKind ?? 'codex',
       model: statusSession.model,
       eventType,
       occurredAt: event.createdAt,
       title: statusSession.alias || statusSession.title,
-      lastUserInput: lastUserEvent?.text || statusSession.alias || statusSession.title,
-      replySummary: eventType === 'session.completed' ? lastMessageEvent?.text : undefined,
+      lastUserInput: turnSummary.lastUserInput || statusSession.alias || statusSession.title,
+      replySummary: eventType === 'session.completed' ? turnSummary.replySummary : undefined,
       durationMs,
-      errorSummary: eventType === 'session.completed' ? undefined : (lastErrorEvent?.text || '任务未能正常完成，请在应用内查看会话详情。'),
+      errorSummary: eventType === 'session.completed' ? undefined : (turnSummary.lastError || '任务未能正常完成，请在应用内查看会话详情。'),
     }).catch(() => { console.warn('[wecom] 通知处理失败，未影响会话结果'); });
   }
   if (!window.isDestroyed()) window.webContents.send('agent:event', suppressNotification ? { ...event, suppressNotification: true } : event);

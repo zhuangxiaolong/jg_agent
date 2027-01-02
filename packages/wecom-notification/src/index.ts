@@ -28,6 +28,7 @@ export interface WeComTerminalEvent {
   platformSessionId: string;
   workspaceId?: string;
   workspaceName?: string;
+  projectName?: string;
   runtimeKind: WeComRuntimeKind;
   model?: string;
   eventType: WeComEventType;
@@ -211,15 +212,73 @@ function eventStatusMeta(type: WeComEventType): { heading: string; label: string
 }
 
 /** 参考 Antigravity 会话完成通知卡片格式，仅输出必要摘要并脱敏凭据和本机路径。 */
+export interface WeComTurnSnapshotEvent {
+  type: string;
+  text: string;
+  createdAt: string;
+  requestId?: number | string;
+}
+
+/** 从会话事件流中提取当前轮次的最后指令、回复摘要（兼容 message 与流式 delta）及错误信息。 */
+export function resolveWeComTurnSummary(events: readonly WeComTurnSnapshotEvent[]): {
+  lastUserInput?: string;
+  lastUserCreatedAt?: string;
+  replySummary?: string;
+  lastError?: string;
+} {
+  const queued = new Map<string, { text: string; createdAt: string }>();
+  let lastUserInput: string | undefined;
+  let lastUserCreatedAt: string | undefined;
+  let lastMessage = '';
+  let deltas: string[] = [];
+  let lastError = '';
+  for (const item of events) {
+    if (item.type === 'user' && typeof item.requestId === 'string' && item.requestId.startsWith('queued-turn:')) {
+      queued.set(item.requestId, { text: item.text, createdAt: item.createdAt });
+      continue;
+    }
+    if (item.type === 'user') {
+      lastUserInput = item.text;
+      lastUserCreatedAt = item.createdAt;
+      lastMessage = '';
+      deltas = [];
+      lastError = '';
+    } else if (item.type === 'status' && item.text === '开始执行排队补充任务。' && typeof item.requestId === 'string') {
+      const queuedItem = queued.get(item.requestId);
+      if (queuedItem) {
+        lastUserInput = queuedItem.text;
+        lastUserCreatedAt = queuedItem.createdAt;
+        lastMessage = '';
+        deltas = [];
+        lastError = '';
+      }
+    } else if (item.type === 'message' && item.text.trim()) {
+      lastMessage = item.text.trim();
+    } else if (item.type === 'delta' && item.text) {
+      deltas.push(item.text);
+    } else if (item.type === 'error' && item.text.trim()) {
+      lastError = item.text.trim();
+    }
+  }
+  const streamed = deltas.join('').trim();
+  return {
+    lastUserInput,
+    lastUserCreatedAt,
+    replySummary: lastMessage || streamed || undefined,
+    lastError: lastError || undefined,
+  };
+}
+
 export function renderWeComMessage(event: WeComTerminalEvent): string {
   const meta = eventStatusMeta(event.eventType);
   const timestamp = formatLocalTime(event.occurredAt);
-  const workspace = cleanField(event.workspaceName, '未指定');
+  const project = cleanField(event.projectName ?? event.workspaceName, '未关联项目');
+  const sessionTitle = cleanField(event.title, '未命名会话', 120);
   const sessionId = cleanField(event.platformSessionId, '', 64).slice(0, 8);
   const runtime = runtimeLabel(event.runtimeKind);
   const model = event.model ? cleanField(event.model, '', 80) : '';
   const instruction = cleanField(event.lastUserInput ?? event.title, '（无）', 120);
-  const replySummary = event.replySummary ? cleanField(event.replySummary, '', 200) : '';
+  const replySummary = cleanField(event.replySummary, '（无）', 200);
   const failed = event.eventType !== 'session.completed';
   const repos = (event.repositorySummaries ?? []).map(repo => cleanField(repo.name, '未命名仓库', 80)).slice(0, 8).join('、');
   const hasChangedFiles = Number.isInteger(event.changedFileCount) && event.changedFileCount! >= 0;
@@ -229,8 +288,9 @@ export function renderWeComMessage(event: WeComTerminalEvent): string {
     meta.heading,
     `> **状态**：<font color="${meta.color}">${meta.label}</font>`,
     `> **时间**：${timestamp}`,
-    `> **工作区**：\`${workspace}\``,
+    `> **项目**：\`${project}\``,
     `> **Runtime**：${model ? `${runtime}（\`${model}\`）` : runtime}`,
+    `> **会话名称**：${sessionTitle}`,
   ];
   if (sessionId) lines.push(`> **会话 ID**：\`${sessionId}\``);
   if (!failed && event.durationMs !== undefined && Number.isFinite(event.durationMs) && event.durationMs >= 0) {
@@ -247,7 +307,7 @@ export function renderWeComMessage(event: WeComTerminalEvent): string {
     if (event.hasUncommittedChanges !== undefined) {
       lines.push(`> **未提交修改**：${event.hasUncommittedChanges ? '是' : '否'}`);
     }
-  } else if (replySummary) {
+  } else {
     lines.push(`> **回复摘要**：${replySummary}`);
   }
   return fitUtf8(lines.join('\n'), MAX_MESSAGE_BYTES);
