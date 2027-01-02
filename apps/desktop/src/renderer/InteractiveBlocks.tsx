@@ -43,6 +43,11 @@ export type InteractiveBlockSubmit = (prompt: string) => void | boolean | Promis
 const MAX_FORM_QUESTIONS = 10;
 const MAX_FORM_OPTIONS = 12;
 const MAX_FOLLOWUP_ITEMS = 6;
+const OTHER_OPTION_VALUE = '__jg_other__';
+
+function hasExplicitOtherOption(options?: InteractiveFormOption[]): boolean {
+  return Boolean(options?.some(item => /^(其他|其它)/.test(item.label.trim())));
+}
 
 function cleanText(value: unknown, maxLength = 240): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
@@ -104,7 +109,9 @@ export function parseInteractiveForm(rawJson: string): InteractiveFormSpec | nul
     if (!label) continue;
     const options = normalizeOptions(item.options ?? item.choices);
     const type = normalizeQuestionType(item.type, options.length > 0);
-    const allowCustom = Boolean(item.allowCustom ?? item.allowOther);
+    const allowCustom = item.allowCustom === false || item.allowOther === false
+      ? false
+      : (Boolean(item.allowCustom ?? item.allowOther) || ((type === 'single' || type === 'multi') && !hasExplicitOtherOption(options)));
     if (type !== 'text' && options.length === 0 && !allowCustom) continue;
     let id = cleanText(item.id ?? item.key ?? item.name, 64) || `q${questions.length + 1}`;
     if (usedIds.has(id)) id = `${id}_${questions.length + 1}`;
@@ -223,12 +230,16 @@ export function formatInteractiveFormSubmission(spec: InteractiveFormSpec, answe
       lines.push(`${prefix}：${value || '未填写'}`);
     } else if (question.type === 'single') {
       const selected = answers.singleValues[question.id] ?? '';
-      const optionLabel = question.options?.find(item => item.value === selected)?.label ?? selected;
       const custom = (answers.customValues[question.id] ?? '').trim();
-      const parts = [optionLabel, custom].filter(Boolean);
-      lines.push(`${prefix}：${parts.length ? parts.join('（补充：') + (optionLabel && custom ? '）' : '') : '未选择'}`);
+      if (selected === OTHER_OPTION_VALUE) {
+        lines.push(`${prefix}：其他：${custom || '未填写'}`);
+      } else {
+        const optionLabel = question.options?.find(item => item.value === selected)?.label ?? selected;
+        const parts = [optionLabel, custom].filter(Boolean);
+        lines.push(`${prefix}：${parts.length ? parts.join('（补充：') + (optionLabel && custom ? '）' : '') : '未选择'}`);
+      }
     } else {
-      const selected = answers.multiValues[question.id] ?? [];
+      const selected = (answers.multiValues[question.id] ?? []).filter(val => val !== OTHER_OPTION_VALUE);
       const optionLabels = selected.map(val => question.options?.find(item => item.value === val)?.label ?? val);
       const custom = (answers.customValues[question.id] ?? '').trim();
       if (custom) optionLabels.push(custom);
@@ -241,8 +252,13 @@ export function formatInteractiveFormSubmission(spec: InteractiveFormSpec, answe
 export function hasAnyFormAnswer(spec: InteractiveFormSpec, answers: InteractiveFormAnswers): boolean {
   return spec.questions.some(question => {
     if (question.type === 'text') return Boolean((answers.textValues[question.id] ?? '').trim());
-    if (question.type === 'single') return Boolean(answers.singleValues[question.id] || (answers.customValues[question.id] ?? '').trim());
-    return (answers.multiValues[question.id]?.length ?? 0) > 0 || Boolean((answers.customValues[question.id] ?? '').trim());
+    if (question.type === 'single') {
+      const selected = answers.singleValues[question.id] ?? '';
+      if (selected === OTHER_OPTION_VALUE) return Boolean((answers.customValues[question.id] ?? '').trim());
+      return Boolean(selected || (answers.customValues[question.id] ?? '').trim());
+    }
+    const multiSelected = (answers.multiValues[question.id] ?? []).filter(val => val !== OTHER_OPTION_VALUE);
+    return multiSelected.length > 0 || Boolean((answers.customValues[question.id] ?? '').trim());
   });
 }
 
@@ -332,16 +348,31 @@ export function InteractiveFormCard({
                   </span>
                 </label>;
               })}
-              {question.allowCustom && <input
-                type="text"
-                className="interactive-text-input interactive-custom-input"
-                placeholder={question.customPlaceholder || '其他补充说明（可选）'}
-                value={answers.customValues[question.id] ?? ''}
-                onChange={event => {
-                  const value = event.target.value;
-                  setAnswers(current => ({ ...current, customValues: { ...current.customValues, [question.id]: value } }));
-                }}
-              />}
+              {question.allowCustom && !hasExplicitOtherOption(question.options) && <>
+                <label className={`interactive-option ${answers.singleValues[question.id] === OTHER_OPTION_VALUE ? 'selected' : ''}`}>
+                  <input
+                    type="radio"
+                    name={`jg-form-${question.id}`}
+                    value={OTHER_OPTION_VALUE}
+                    checked={answers.singleValues[question.id] === OTHER_OPTION_VALUE}
+                    onChange={() => setAnswers(current => ({ ...current, singleValues: { ...current.singleValues, [question.id]: OTHER_OPTION_VALUE } }))}
+                  />
+                  <span className="interactive-option-indicator radio" aria-hidden="true" />
+                  <span className="interactive-option-body">
+                    <span className="interactive-option-label">其他</span>
+                  </span>
+                </label>
+                {answers.singleValues[question.id] === OTHER_OPTION_VALUE && <input
+                  type="text"
+                  className="interactive-text-input interactive-custom-input"
+                  placeholder={question.customPlaceholder || '请输入其他内容…'}
+                  value={answers.customValues[question.id] ?? ''}
+                  onChange={event => {
+                    const value = event.target.value;
+                    setAnswers(current => ({ ...current, customValues: { ...current.customValues, [question.id]: value } }));
+                  }}
+                />}
+              </>}
             </div>
           ) : (
             <div className="interactive-options">
@@ -361,16 +392,30 @@ export function InteractiveFormCard({
                   </span>
                 </label>;
               })}
-              {question.allowCustom && <input
-                type="text"
-                className="interactive-text-input interactive-custom-input"
-                placeholder={question.customPlaceholder || '其他补充说明（可选）'}
-                value={answers.customValues[question.id] ?? ''}
-                onChange={event => {
-                  const value = event.target.value;
-                  setAnswers(current => ({ ...current, customValues: { ...current.customValues, [question.id]: value } }));
-                }}
-              />}
+              {question.allowCustom && !hasExplicitOtherOption(question.options) && <>
+                <label className={`interactive-option ${(answers.multiValues[question.id] ?? []).includes(OTHER_OPTION_VALUE) ? 'selected' : ''}`}>
+                  <input
+                    type="checkbox"
+                    value={OTHER_OPTION_VALUE}
+                    checked={(answers.multiValues[question.id] ?? []).includes(OTHER_OPTION_VALUE)}
+                    onChange={() => toggleMulti(question.id, OTHER_OPTION_VALUE)}
+                  />
+                  <span className="interactive-option-indicator checkbox" aria-hidden="true" />
+                  <span className="interactive-option-body">
+                    <span className="interactive-option-label">其他</span>
+                  </span>
+                </label>
+                {(answers.multiValues[question.id] ?? []).includes(OTHER_OPTION_VALUE) && <input
+                  type="text"
+                  className="interactive-text-input interactive-custom-input"
+                  placeholder={question.customPlaceholder || '请输入其他内容…'}
+                  value={answers.customValues[question.id] ?? ''}
+                  onChange={event => {
+                    const value = event.target.value;
+                    setAnswers(current => ({ ...current, customValues: { ...current.customValues, [question.id]: value } }));
+                  }}
+                />}
+              </>}
             </div>
           )}
         </fieldset>;

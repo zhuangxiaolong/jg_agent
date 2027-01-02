@@ -91,7 +91,21 @@ test('jinggong-form 代码块解析、默认值初始化、提交格式化与渲
   assert.match(markup, /细化管理方案/);
   assert.match(markup, /提交，完善管理方案/);
   assert.match(markup, /偶尔喝/);
+  assert.match(markup, /interactive-option-label">其他</);
   assert.doesNotMatch(markup, /markdown-code/);
+
+  // 默认单选确认表单也自动提供“其他”选项，选中后可手输自定义内容
+  const otherAnswers = createInitialFormAnswers(spec);
+  otherAnswers.singleValues.alcohol = '__jg_other__';
+  otherAnswers.customValues.alcohol = '仅重要应酬喝';
+  assert.match(formatInteractiveFormSubmission(spec, otherAnswers), /2\. 平时喝酒吗？：其他：仅重要应酬喝/);
+
+  // 显式 allowCustom: false 时不强制添加“其他”
+  const noOtherSpec = parseInteractiveForm(JSON.stringify({
+    questions: [{ id: 'confirm', label: '是否继续', type: 'single', options: ['是', '否'], allowCustom: false }],
+  }));
+  assert.ok(noOtherSpec);
+  assert.equal(noOtherSpec.questions[0].allowCustom, undefined);
 });
 
 test('jinggong-followups 代码块渲染、流式未闭合占位与损坏 JSON 回退', () => {
