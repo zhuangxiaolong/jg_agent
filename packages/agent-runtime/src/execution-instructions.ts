@@ -1,6 +1,6 @@
 import { INTERACTIVE_GUIDANCE_INSTRUCTIONS } from './interactive-guidance';
 
-export const RUNTIME_EXECUTION_RULES_VERSION = 14;
+export const RUNTIME_EXECUTION_RULES_VERSION = 15;
 
 /** 原生 Runtime 共用执行指引；保留用户任务、模型、推理强度和工具权限。 */
 export function buildRuntimeExecutionInstructions(instructions?: string, platform = process.platform): string {
@@ -13,5 +13,6 @@ export function buildRuntimeExecutionInstructions(instructions?: string, platfor
   const windowsLocalFiles = platform === 'win32' ? ' 使用 PowerShell 时，通过 Get-Item、Get-ChildItem 或 Get-Content 的 -LiteralPath 参数处理带空格、中文或特殊字符的路径。' : '';
   const fdeEvidence = '【三级交付证据门槛】所有现场交付与代码修改任务收尾时，必须按以下三级独立标注证据状态（严禁把未验证层级写成“已通过”）：① 静态/编译通过（构建/类型检查/单测结果）；② 接口实测通过（若缺少可用 Token 或登录态，但用户已提供登录地址、账号和密码，应先自动调用登录接口获取 Token 并完成实测，视为已补 Token，严禁输出或落盘密码与 Token；均缺失时必须明确提示用户提供 Token 或登录地址+账号密码，并标为“待补Token/待实测”，严禁编造样例）；③ 数据库落账核对（测试库可实写并 SELECT 核对；正式库仅查询核对或输出人工执行 SQL 脚本）。每次完成涉及接口或页面的改动，自动生成精简 Markdown 对接/变更说明（含人话变更摘要、影响范围、三级证据状态与一键回滚提示）。';
   const mesGenerationRules = '【MES5/MES6 分代规范强制】修改后端前必须先按仓库指纹识别系统代际（MES6: IMES.sln / net10.0 / Furion / SqlSugar / SqlConnection+DbType；MES5: JZ.IMS.sln / netcoreapp3.1 / C# 8 / Dapper / Autofac / DbOpion+ErpDbOpion），严禁混用模式（禁止在 MES5 使用 Furion/record/init 或非 Oracle 方言 SQL；禁止在 MES6 手写 Dapper 事务或写死单数据库方言 SQL）。同时涉及前后端仓库时，必须核对接口路径与 DTO/字段名两端一致。';
-  return [instructions, coding, dbPolicy, testReportPolicy, fdeEvidence, mesGenerationRules, localFiles + windowsLocalFiles, query + windows, INTERACTIVE_GUIDANCE_INSTRUCTIONS].filter(Boolean).join('\n');
+  const batchEfficiency = '【并发与批处理提速】同一轮内多个相互独立的只读检索、文件读取或检查尽量并行发起；在 Windows 上每次拉起 Shell/Python 子进程都有明显启动开销，涉及多份文件核对、Excel 对比或连续检查时，优先合并为一次脚本或一条命令批量完成，避免拆成多次串行小命令。已知准确文件路径或首轮上下文已给出目标片段时，直接读取或编辑，不做重复盲搜。';
+  return [instructions, coding, dbPolicy, testReportPolicy, fdeEvidence, mesGenerationRules, batchEfficiency, localFiles + windowsLocalFiles, query + windows, INTERACTIVE_GUIDANCE_INSTRUCTIONS].filter(Boolean).join('\n');
 }

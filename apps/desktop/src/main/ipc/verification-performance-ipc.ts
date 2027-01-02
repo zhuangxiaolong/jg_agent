@@ -88,7 +88,8 @@ export function registerVerificationPerformanceIpc(ctx: MainIpcContext): void {
       } catch (error) { warnings.push(clean(error instanceof Error ? error.message : String(error))); }
     }
     const changedFiles = (await git.diff(session.workspacePath, true)).map(file => file.path);
-    const plan = recommendTests({ commands, changedFiles, fullRequested });
+    const fastVerify = performanceService!.telemetry.getSettings().testStrategy === 'targeted';
+    const plan = recommendTests({ commands, changedFiles, fullRequested, fastVerify });
     return { ...plan, warnings: [...plan.warnings, ...warnings] };
   });
 

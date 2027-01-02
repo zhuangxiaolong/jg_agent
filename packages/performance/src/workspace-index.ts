@@ -12,7 +12,7 @@ export interface WorkspaceIndexStatus {
   deletedFiles: number; skippedFiles: number; failures: number; updatedAt?: string; error?: string; watcher: 'off' | 'active' | 'unavailable';
 }
 interface IndexedFile { path: string; size: number; mtimeMs: number; ctimeMs: number; hash: string; text: string; symbols: string[]; searchBloom: string }
-interface IndexEntry { identity: WorkspaceIndexIdentity; files: Map<string, IndexedFile>; status: WorkspaceIndexStatus; updating?: Promise<WorkspaceIndexStatus>; watcher?: FSWatcher; timer?: ReturnType<typeof setTimeout>; exclude: string[] }
+interface IndexEntry { identity: WorkspaceIndexIdentity; files: Map<string, IndexedFile>; status: WorkspaceIndexStatus; updating?: Promise<WorkspaceIndexStatus>; watcher?: FSWatcher; timer?: ReturnType<typeof setTimeout>; exclude: string[]; allowedFilesCache?: { files: Set<string>; gitignoreSig: string; cachedAt: number } }
 const IGNORED = new Set(['.git', 'node_modules', 'vendor', 'bin', 'obj', 'dist', 'build', 'release', '.next', '.nuxt', '.cache', 'coverage', 'target', '.vs', '.idea', '.codex', '.ssh', '.aws', '.azure', '.gnupg']);
 const EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.cs', '.csproj', '.sln', '.sql', '.vue', '.html', '.css', '.scss', '.md', '.txt', '.xml', '.yaml', '.yml', '.toml', '.props', '.targets', '.rs', '.go', '.py', '.java', '.h', '.c', '.cpp']);
 const MAX_FILE_BYTES = 512 * 1024;
@@ -126,6 +126,7 @@ export class WorkspaceIndexService {
         }
       }
       const filenames = await gitFiles(root); const next = new Map<string, IndexedFile>();
+      const verifiedDirs = new Set<string>();
       let parsedFiles = 0, reusedFiles = 0, skippedFiles = 0, failures = 0, totalBytes = 0;
       for (const filename of filenames) {
         const relative = filename.replaceAll('\\', '/');
@@ -134,9 +135,15 @@ export class WorkspaceIndexService {
           const absolute = path.join(root, relative); if (!inside(root, absolute)) { skippedFiles++; continue; }
           const info = await lstat(absolute); const previous = entry.files.get(relative);
           if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > MAX_FILE_BYTES || totalBytes + info.size > MAX_TOTAL_BYTES) { skippedFiles++; continue; }
-          // 重用之前仍检查每一层祖先，避免目录被替换成链接后读到旧缓存。
+          // 重用之前仍检查每一层祖先，但同一轮扫描内缓存已验证安全的父目录，避免大仓库重复 lstat。
+          const parts = relative.split('/');
           let cursor = root, safe = true;
-          for (const part of relative.split('/')) { cursor = path.join(cursor, part); if ((await lstat(cursor)).isSymbolicLink()) { safe = false; break; } }
+          for (let index = 0; index < parts.length - 1; index++) {
+            cursor = path.join(cursor, parts[index]);
+            if (verifiedDirs.has(cursor)) continue;
+            if ((await lstat(cursor)).isSymbolicLink()) { safe = false; break; }
+            verifiedDirs.add(cursor);
+          }
           if (!safe || !inside(root, await realpath(absolute))) { skippedFiles++; continue; }
           if (!force && previous && previous.size === info.size && previous.mtimeMs === info.mtimeMs && previous.ctimeMs === info.ctimeMs) { next.set(relative, previous); reusedFiles++; totalBytes += previous.size; continue; }
           const file = await checkedFile(root, relative, force ? undefined : byHash); if (!file) { skippedFiles++; continue; }
@@ -148,7 +155,7 @@ export class WorkspaceIndexService {
       }
       const deletedFiles = [...entry.files.keys()].filter(filename => !next.has(filename)).length;
       const changed = force || parsedFiles > 0 || deletedFiles > 0 || entry.status.version === 0;
-      entry.files = next; entry.status = { state: 'ready', version: entry.status.version + (changed ? 1 : 0), fileCount: next.size, parsedFiles, reusedFiles, deletedFiles, skippedFiles, failures,
+      entry.files = next; entry.allowedFilesCache = undefined; entry.status = { state: 'ready', version: entry.status.version + (changed ? 1 : 0), fileCount: next.size, parsedFiles, reusedFiles, deletedFiles, skippedFiles, failures,
         updatedAt: new Date().toISOString(), watcher: entry.status.watcher };
       await this.saveMetadata(entry);
     } catch (error) { entry.files.clear(); entry.status = { ...entry.status, state: 'failed', fileCount: 0, error: error instanceof Error ? error.message : '索引不可用' }; }
@@ -160,19 +167,31 @@ export class WorkspaceIndexService {
     if (!terms.length) return [];
     const limit = Math.max(1, Math.min(20, options.limit ?? 8)), radius = Math.max(1, Math.min(8, options.contextLines ?? 3));
     // 非明文全文候选位让重启后的注释/正文检索仍可用，只读取可能命中的文件。
-    // 每次检索先作轻量 stat 校验，发生变化的文件即使旧候选位不命中也会重读。
+    // 每次检索先作有界并发 stat 校验（16 路），发生变化的文件即使旧候选位不命中也会重读。
     const scored: Array<{ file: IndexedFile; score: number }> = [];
-    for (const file of entry.files.values()) {
-      try {
-        const info = await lstat(path.join(root, file.path));
-        const changed = info.size !== file.size || info.mtimeMs !== file.mtimeMs || info.ctimeMs !== file.ctimeMs;
-        const score = terms.reduce((sum, term) => sum + (file.path.toLowerCase().includes(term) ? 4 : 0) + (file.text.toLowerCase().includes(term) || file.symbols.some(symbol => symbol.toLowerCase().includes(term)) ? 1 : 0), 0);
-        if (changed || score > 0 || !file.text && terms.some(term => bloomMayMatch(file.searchBloom, term))) scored.push({ file, score });
-      } catch { entry.files.delete(file.path); }
+    const cachedFiles = [...entry.files.values()];
+    const STAT_BATCH = 16;
+    for (let offset = 0; offset < cachedFiles.length; offset += STAT_BATCH) {
+      await Promise.all(cachedFiles.slice(offset, offset + STAT_BATCH).map(async file => {
+        try {
+          const info = await lstat(path.join(root, file.path));
+          const changed = info.size !== file.size || info.mtimeMs !== file.mtimeMs || info.ctimeMs !== file.ctimeMs;
+          const score = terms.reduce((sum, term) => sum + (file.path.toLowerCase().includes(term) ? 4 : 0) + (file.text.toLowerCase().includes(term) || file.symbols.some(symbol => symbol.toLowerCase().includes(term)) ? 1 : 0), 0);
+          if (changed || score > 0 || !file.text && terms.some(term => bloomMayMatch(file.searchBloom, term))) scored.push({ file, score });
+        } catch { entry.files.delete(file.path); }
+      }));
     }
     scored.sort((a, b) => b.score - a.score);
     const fragments: ContextFragment[] = [];
-    const allowedFiles = new Set((await gitFiles(root)).map(filename => filename.replaceAll('\\', '/')));
+    const gitignoreSig = await lstat(path.join(root, '.gitignore')).then(info => `${info.size}:${info.mtimeMs}`, () => 'none');
+    const now = Date.now();
+    let allowedFiles: Set<string>;
+    if (entry.allowedFilesCache && entry.allowedFilesCache.gitignoreSig === gitignoreSig && now - entry.allowedFilesCache.cachedAt < 3000) {
+      allowedFiles = entry.allowedFilesCache.files;
+    } else {
+      allowedFiles = new Set((await gitFiles(root)).map(filename => filename.replaceAll('\\', '/')));
+      entry.allowedFilesCache = { files: allowedFiles, gitignoreSig, cachedAt: now };
+    }
     for (const { file: cached } of scored) {
       try {
         if (!indexablePath(cached.path, entry.exclude) || !allowedFiles.has(cached.path)) { entry.files.delete(cached.path); continue; }
