@@ -654,6 +654,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     copyConversationAttachment: (sid, aid, mode) => attachments.copyAttachmentToClipboard(sid, aid, mode),
     addConversationAttachments: (sid, sources) => attachments.addAttachments(sid, sources),
     addConversationAttachmentPaths: (sid, sources) => attachments.addAttachmentPaths(sid, sources),
+    addClipboardHtmlImages: (sid, html) => attachments.addClipboardHtmlImages(sid, html),
     clearPendingConversationAttachments: sid => attachments.clear(sid),
     removeConversationAttachments: session => attachments.removeForSession(session),
     removeEmptyConversationWorkspace,

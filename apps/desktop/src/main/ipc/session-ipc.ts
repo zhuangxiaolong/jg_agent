@@ -8,7 +8,7 @@ import { requiresRequirementAdmission } from '../../../../../packages/domain/src
 import { isAntigravityRuntime, isRetiredRuntime, resolveModelRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
 import { calculateRequirementAdmission, hashRequirementSnapshot, validateRequirementResolution } from '../../../../../packages/requirements/src';
 import { detectProductSystem } from '../../../../../packages/system-detection/src';
-import { cardImageSearchSchema, gitFileSchema, idSchema, projectIdSchema, requirementResolutionSchema, sessionAliasSchema, sessionAttachmentsSchema, sessionConversationAttachmentCopySchema, sessionConversationAttachmentSchema, sessionConversationImageSchema, sessionMessageImageSchema, sessionOptionsSchema } from '../security';
+import { cardImageSearchSchema, gitFileSchema, idSchema, projectIdSchema, requirementResolutionSchema, sessionAliasSchema, sessionAttachmentsSchema, sessionClipboardHtmlImagesSchema, sessionConversationAttachmentCopySchema, sessionConversationAttachmentSchema, sessionConversationImageSchema, sessionMessageImageSchema, sessionOptionsSchema } from '../security';
 import { conversationFilename } from '../conversation-attachments';
 import { allocateProjectSessionWorkspace, assertCleanSessionWorktree, isManagedWorktreeSession, removeSessionWorktree } from '../session-workspace';
 import type { MainIpcContext } from './context';
@@ -29,7 +29,7 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     conversationImageDataUrl, messageLocalImageDataUrl, searchWebCardImage, conversationAttachmentFilePath,
     resolveConversationAttachmentFile, prepareOpenConversationAttachment,
     readConversationAttachmentPreview, copyConversationAttachment,
-    addConversationAttachments, addConversationAttachmentPaths,
+    addConversationAttachments, addConversationAttachmentPaths, addClipboardHtmlImages,
     clearPendingConversationAttachments, removeConversationAttachments,
     removeEmptyConversationWorkspace, emitToRenderer, images, workspaceService,
   } = ctx;
@@ -392,6 +392,12 @@ export function registerSessionIpc(ctx: MainIpcContext): void {
     const input = sessionAttachmentsSchema.parse(value);
     sessionById(input.sessionId);
     return addConversationAttachments(input.sessionId, input.items);
+  });
+  handle('session:add-clipboard-html-images', async (value: unknown) => {
+    if (isGitBusy() || creating.size || isJiraFlowBusy()) throw new Error('请等待 Git、Jira 或会话创建操作结束后再添加附件');
+    const input = sessionClipboardHtmlImagesSchema.parse(value);
+    sessionById(input.sessionId);
+    return addClipboardHtmlImages ? addClipboardHtmlImages(input.sessionId, input.html) : [];
   });
   handle('session:send', sendSessionTurn);
   handle('session:cancel', async (value: unknown) => {

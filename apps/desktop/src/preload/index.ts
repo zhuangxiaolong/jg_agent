@@ -304,6 +304,7 @@ const api: DesktopApi = {
     if (!items.length) throw new Error('剪贴板中没有可添加的附件');
     return invoke('session:add-attachments', { sessionId: id, items });
   },
+  addClipboardHtmlImages: (id, html) => invoke('session:add-clipboard-html-images', { sessionId: id, html }),
   authorizeSessionDirectory: id => invoke('session:authorize-directory', id),
   revokeSessionDirectory: (id, grantId) => invoke('session:revoke-directory', id, grantId),
   restoreSessionFullReadAccess: id => invoke('session:restore-full-read-access', id),

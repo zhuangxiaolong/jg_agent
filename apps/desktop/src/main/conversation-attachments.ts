@@ -19,6 +19,209 @@ const MAX_CLIPBOARD_TEXT_BYTES = 2 * 1024 * 1024;
 const STAGING_TTL_MS = 2 * 60 * 60 * 1000;
 const WINDOWS_BLOCKED_OPEN_EXT = /\.(?:appref-ms|bat|cmd|com|cpl|exe|hta|inf|ins|isp|js|jse|lnk|msc|msi|msp|pif|ps1|ps1xml|psd1|psm1|reg|scf|scr|sct|url|vb|vbe|vbs|ws|wsc|wsf|wsh)[. ]*$/i;
 const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown']);
+const MAX_CLIPBOARD_HTML_IMAGES = 20;
+const HTML_ENTITY_MAP: Record<string, string> = { '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'", '&#x27;': "'" };
+const RICH_CLIPBOARD_IMAGE_FORMATS = ['WeChat_RichEdit_Format', 'WX_RichEdit_Format', 'QQ_Unicode_RichEdit_Format', 'WeWork_RichEdit_Format'];
+
+function decodeBasicHtmlEntities(value: string): string {
+  return value.replace(/&(?:amp|lt|gt|quot|#39|#x27);/gi, match => HTML_ENTITY_MAP[match.toLowerCase()] ?? match);
+}
+
+export function extractClipboardHtmlImageSources(html: string): string[] {
+  if (!html) return [];
+  const seen = new Set<string>();
+  const results: string[] = [];
+  const pushSource = (raw: string) => {
+    const decoded = decodeBasicHtmlEntities(raw).trim();
+    if (!decoded || seen.has(decoded)) return;
+    seen.add(decoded);
+    results.push(decoded);
+  };
+  if (/<img\b/i.test(html)) {
+    const imgTagRegex = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
+    let match: RegExpExecArray | null;
+    while ((match = imgTagRegex.exec(html)) !== null && results.length < MAX_CLIPBOARD_HTML_IMAGES) {
+      const raw = (match[1] ?? match[2] ?? match[3] ?? '').trim();
+      if (raw) pushSource(raw);
+    }
+  }
+  // 兼容微信/企业微信/QQ 富文本 XML 剪贴板里的 filepath="..." 图片引用
+  if (/filepath\s*=/i.test(html) && results.length < MAX_CLIPBOARD_HTML_IMAGES) {
+    const filePathRegex = /\bfilepath\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    let match: RegExpExecArray | null;
+    while ((match = filePathRegex.exec(html)) !== null && results.length < MAX_CLIPBOARD_HTML_IMAGES) {
+      const raw = (match[1] ?? match[2] ?? '').trim();
+      if (raw) pushSource(raw);
+    }
+  }
+  return results;
+}
+
+export function fileUrlToLocalPath(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.includes('\0')) return null;
+  // 兼容微信/企业微信直接写入本机绝对路径（如 C:\Users\...\xxx.png）
+  if (/^[A-Za-z]:[\\/]/.test(trimmed) || /^\\\\[^\\]+\\/.test(trimmed)) {
+    return path.win32.normalize(trimmed);
+  }
+  if (!/^file:\/\//i.test(trimmed)) return null;
+  try {
+    const afterScheme = trimmed.slice('file://'.length);
+    // 处理 file:///C:\Users\... 这类微信/企业微信在 Windows 剪贴板中常见的非标准写法
+    if (/^\/[A-Za-z]:[\\/]/.test(afterScheme)) {
+      const rawPath = decodeURIComponent(afterScheme.slice(1));
+      return rawPath.includes('\0') ? null : path.win32.normalize(rawPath);
+    }
+    if (/^\/\/[^/]+\//.test(afterScheme)) {
+      const rawUnc = decodeURIComponent(afterScheme);
+      return rawUnc.includes('\0') ? null : path.win32.normalize(rawUnc);
+    }
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'file:') return null;
+    const pathname = decodeURIComponent(parsed.pathname);
+    if (pathname.includes('\0')) return null;
+    if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') {
+      return `\\\\${parsed.hostname}${pathname.replace(/\//g, '\\')}`;
+    }
+    if (/^\/[A-Za-z]:[\\/]/.test(pathname)) {
+      return path.win32.normalize(pathname.slice(1));
+    }
+    return path.normalize(pathname);
+  } catch {
+    return null;
+  }
+}
+
+export function decodeDataImageUrl(rawUrl: string): { mimeType: string; bytes: Buffer } | null {
+  const match = /^data:(image\/(?:png|jpeg|jpg|gif|webp|bmp));base64,([A-Za-z0-9+/=\s]+)$/i.exec(rawUrl.trim());
+  if (!match) return null;
+  const mimeRaw = match[1].toLowerCase();
+  const mimeType = mimeRaw === 'image/jpg' ? 'image/jpeg' : mimeRaw;
+  const base64 = match[2].replace(/\s+/g, '');
+  if (!base64) return null;
+  const bytes = Buffer.from(base64, 'base64');
+  if (!bytes.byteLength || bytes.byteLength > MAX_JIRA_IMAGE_BYTES) return null;
+  return { mimeType, bytes };
+}
+
+async function readClipboardFallbackHtml(): Promise<string> {
+  try {
+    const items = await clipboard.read();
+    for (const item of items) {
+      if (item.types.includes('text/html')) {
+        const blob = await item.getType('text/html');
+        if (!(blob instanceof Blob)) continue;
+        const text = await blob.text();
+        if (text) return text;
+      }
+    }
+  } catch {
+    // 忽略平台不支持或剪贴板无 HTML 内容。
+  }
+  return '';
+}
+
+async function readRichClipboardFormats(): Promise<string> {
+  const parts: string[] = [];
+  for (const format of RICH_CLIPBOARD_IMAGE_FORMATS) {
+    try {
+      const mimeType = `electron application/osclipboard;format="${format}"`;
+      if (!(await clipboard.has(mimeType))) continue;
+      const items = await clipboard.read();
+      for (const item of items) {
+        if (!item.types.includes(mimeType)) continue;
+        const blob = await item.getType(mimeType);
+        if (!(blob instanceof Blob)) continue;
+        const bytes = Buffer.from(await blob.arrayBuffer());
+        if (bytes.byteLength) parts.push(bytes.toString('utf8'));
+      }
+    } catch {
+      // 忽略平台不支持的自定义剪贴板格式读取错误。
+    }
+  }
+  return parts.join('\n');
+}
+
+async function readClipboardFallbackImage(): Promise<Uint8Array | null> {
+  try {
+    const items = await clipboard.read();
+    for (const item of items) {
+      const imageType = item.types.find(type => /^image\/(?:png|jpeg|jpg|gif|webp|bmp)$/i.test(type));
+      if (!imageType) continue;
+      const blob = await item.getType(imageType);
+      if (!(blob instanceof Blob)) continue;
+      const raw = Buffer.from(await blob.arrayBuffer());
+      if (!raw.byteLength) continue;
+      const image = nativeImage.createFromBuffer(raw);
+      if (image.isEmpty()) continue;
+      const png = image.toPNG();
+      if (png.byteLength > 0) return png;
+    }
+  } catch {
+    // 忽略平台不支持或剪贴板无图片内容。
+  }
+  return null;
+}
+
+export async function collectClipboardHtmlImageSources(
+  html: string,
+  options?: {
+    fallbackReadHtml?: () => string | Promise<string>;
+    fallbackReadRichText?: () => string | Promise<string>;
+    fallbackReadImage?: () => Uint8Array | null | Promise<Uint8Array | null>;
+    convertToPng?: (bytes: Uint8Array) => Uint8Array | null;
+  },
+): Promise<ConversationAttachmentSource[]> {
+  let urls = extractClipboardHtmlImageSources(html);
+  if (!urls.length && options?.fallbackReadHtml) {
+    urls = extractClipboardHtmlImageSources(await options.fallbackReadHtml());
+  }
+  if (!urls.length && options?.fallbackReadRichText) {
+    urls = extractClipboardHtmlImageSources(await options.fallbackReadRichText());
+  }
+  const convertToPng = options?.convertToPng ?? ((bytes: Uint8Array) => {
+    const image = nativeImage.createFromBuffer(Buffer.from(bytes));
+    if (image.isEmpty()) return null;
+    const { width, height } = image.getSize();
+    if (width <= 0 || height <= 0 || width > 32768 || height > 32768 || width * height > 100_000_000) return null;
+    const png = image.toPNG();
+    return png.byteLength > 0 && png.byteLength <= MAX_JIRA_IMAGE_BYTES ? png : null;
+  });
+  const sources: ConversationAttachmentSource[] = [];
+  for (const url of urls) {
+    if (sources.length >= MAX_CLIPBOARD_HTML_IMAGES) break;
+    if (/^data:image\//i.test(url)) {
+      const decoded = decodeDataImageUrl(url);
+      if (!decoded) continue;
+      if (decoded.mimeType === 'image/bmp') {
+        const png = convertToPng(decoded.bytes);
+        if (png) sources.push({ kind: 'clipboard-image', mimeType: 'image/png', bytes: png });
+      } else {
+        sources.push({ kind: 'clipboard-image', mimeType: decoded.mimeType, bytes: new Uint8Array(decoded.bytes) });
+      }
+      continue;
+    }
+    const localPath = fileUrlToLocalPath(url);
+    if (!localPath || !path.isAbsolute(localPath)) continue;
+    try {
+      const info = await lstat(localPath);
+      if (!info.isFile() || info.isSymbolicLink() || info.size <= 0 || info.size > MAX_JIRA_IMAGE_BYTES) continue;
+      const rawBytes = await readFile(localPath);
+      if (rawBytes.byteLength !== info.size) continue;
+      const png = convertToPng(rawBytes);
+      if (png) sources.push({ kind: 'clipboard-image', mimeType: 'image/png', bytes: png });
+    } catch {
+      // 单个剪贴板图片引用不可读或已失效时跳过，不阻塞其余图片与文本粘贴。
+    }
+  }
+  if (!sources.length && options?.fallbackReadImage) {
+    const fallbackBytes = await options.fallbackReadImage();
+    if (fallbackBytes && fallbackBytes.byteLength > 0 && fallbackBytes.byteLength <= MAX_JIRA_IMAGE_BYTES) {
+      sources.push({ kind: 'clipboard-image', mimeType: 'image/png', bytes: new Uint8Array(fallbackBytes) });
+    }
+  }
+  return sources;
+}
 const TEXT_PREVIEW_EXTENSIONS = new Set(['.md', '.markdown', '.txt', '.json', '.csv', '.log', '.yml', '.yaml', '.xml', '.sql', '.ts', '.tsx', '.js', '.jsx', '.css', '.html', '.cs', '.py', '.java', '.go', '.sh', '.ps1']);
 
 export interface ResolvedConversationAttachment {
@@ -384,6 +587,16 @@ export class ConversationAttachmentStore {
 
   async addAttachmentPaths(sessionId: string, sources: string[]): Promise<ConversationAttachment[]> {
     return this.addAttachments(sessionId, sources.map(item => ({ kind: 'path', path: item })));
+  }
+
+  async addClipboardHtmlImages(sessionId: string, html: string): Promise<ConversationAttachment[]> {
+    const sources = await collectClipboardHtmlImageSources(html, {
+      fallbackReadHtml: readClipboardFallbackHtml,
+      fallbackReadRichText: readRichClipboardFormats,
+      fallbackReadImage: readClipboardFallbackImage,
+    });
+    if (!sources.length) return [];
+    return this.addAttachments(sessionId, sources);
   }
 
   async removeForSession(session: Session): Promise<void> {

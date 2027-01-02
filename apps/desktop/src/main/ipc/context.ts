@@ -141,6 +141,7 @@ export interface MainIpcContext {
   copyConversationAttachment: (sessionId: string, attachmentId: string, mode?: 'default' | 'file' | 'text') => Promise<{ copied: 'image' | 'file' | 'text'; name: string }>;
   addConversationAttachments: (sessionId: string, sources: ConversationAttachmentSource[]) => Promise<ConversationAttachment[]>;
   addConversationAttachmentPaths: (sessionId: string, sources: string[]) => Promise<ConversationAttachment[]>;
+  addClipboardHtmlImages?: (sessionId: string, html: string) => Promise<ConversationAttachment[]>;
   clearPendingConversationAttachments: (sessionId: string) => void;
   removeConversationAttachments: (session: Session) => Promise<void>;
   removeEmptyConversationWorkspace: (session: Session) => Promise<void>;

@@ -555,6 +555,7 @@ export interface DesktopApi {
   resolveRequirementItem(sessionId: string, itemId: string, action: RequirementResolutionAction, valueText?: string, reason?: string): Promise<Session>;
   pickAttachments(sessionId: string): Promise<ConversationAttachment[]>;
   addConversationAttachments(sessionId: string, files: File[]): Promise<ConversationAttachment[]>;
+  addClipboardHtmlImages?(sessionId: string, html: string): Promise<ConversationAttachment[]>;
   getConversationImage(sessionId: string, attachmentId: string, fullSize?: boolean): Promise<string>;
   getMessageLocalImage?(sessionId: string, file: string, fullSize?: boolean): Promise<string>;
   searchCardImage?(query: string): Promise<{ ok: true; dataUrl: string; source?: string } | { ok: false; reason: 'disabled' | 'unavailable' }>;

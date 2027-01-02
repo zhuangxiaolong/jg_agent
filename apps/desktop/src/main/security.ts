@@ -28,6 +28,10 @@ export const cardImageSearchSchema = z.object({
 export const sessionConversationAttachmentSchema = z.object({ sessionId: idSchema, attachmentId: idSchema }).strict();
 export const sessionConversationAttachmentCopySchema = z.object({ sessionId: idSchema, attachmentId: idSchema, mode: z.enum(['default', 'file', 'text']).default('default') }).strict();
 export const sessionAttachmentPathsSchema = z.object({ sessionId: idSchema, paths: z.array(z.string().min(1).max(4096).refine(value => !value.includes('\0'), '附件路径无效')).min(1) }).strict();
+export const sessionClipboardHtmlImagesSchema = z.object({
+  sessionId: idSchema,
+  html: z.string().max(4 * 1024 * 1024).default(''),
+}).strict();
 const clipboardImageBytesSchema = z.custom<Uint8Array>(value => value instanceof Uint8Array && value.byteLength > 0, '剪贴板图片数据无效');
 export const sessionAttachmentsSchema = z.object({
   sessionId: idSchema,

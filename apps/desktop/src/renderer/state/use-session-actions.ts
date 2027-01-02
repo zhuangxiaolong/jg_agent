@@ -389,11 +389,35 @@ export function useSessionActions(options: {
     finally { setBusy(''); }
   }
 
+  async function pasteClipboardHtmlImages(html: string, hasImagePlaceholder: boolean) {
+    if (!session || !api.addClipboardHtmlImages || busy) return;
+    try {
+      const added = await api.addClipboardHtmlImages(session.id, html);
+      if (added.length) {
+        setConversationAttachments(current => [...current, ...added]);
+        setNotice(`已添加 ${added.length} 个附件，可检查后发送。`);
+      } else if (hasImagePlaceholder) {
+        setNotice('检测到粘贴内容包含 [图片]，但剪贴板未提供图片文件或数据；请单独复制或保存图片后粘贴。');
+      }
+    } catch (reason) {
+      setError(message(reason));
+    }
+  }
+
   function handleComposerPaste(event: ReactClipboardEvent<HTMLTextAreaElement>) {
     const itemFiles = Array.from(event.clipboardData.items).filter(item => item.kind === 'file').map(item => item.getAsFile()).filter((file): file is File => file !== null);
     const files = itemFiles.length ? itemFiles : Array.from(event.clipboardData.files);
-    if (!files.length) return;
     const clipboardText = event.clipboardData.getData('text/plain');
+    if (!files.length) {
+      // 微信/企业微信/浏览器等同时复制“文字+图片”时，clipboardData.files 为空，图片仅存在于 text/html 的 <img> 或主进程富文本剪贴板中。
+      const clipboardHtml = event.clipboardData.getData('text/html');
+      const hasImagePlaceholder = clipboardText.includes('[图片]');
+      const mayContainImage = (clipboardHtml && /<img\b/i.test(clipboardHtml))
+        || hasImagePlaceholder
+        || clipboardText.includes('\uFFFC');
+      if (mayContainImage) void pasteClipboardHtmlImages(clipboardHtml, hasImagePlaceholder);
+      return;
+    }
     const target = event.currentTarget;
     event.preventDefault(); event.stopPropagation();
     if (clipboardText) {
