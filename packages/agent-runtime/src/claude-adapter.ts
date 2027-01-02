@@ -161,6 +161,8 @@ interface ClaudeSession {
   inputQueue?: ClaudeInputQueue;
   pendingSteerIds?: Set<string>;
   acceptingSteers?: boolean;
+  sandboxCache?: { key: string; value: SandboxSettings };
+  additionalDirsCache?: { key: string; value: string[] };
 }
 
 class ClaudeStreamTimeoutError extends Error {}
@@ -201,11 +203,19 @@ class ClaudeInputQueue implements AsyncIterable<SDKUserMessage> {
  * 延迟加载官方 SDK，避免桌面应用未选择 Claude Runtime 时加载或启动其 native binary。
  * 不存在 CLI fallback；缺少 SDK 时调用方会收到明确的不可用状态。
  */
+let officialClaudeSdkCache: Promise<ClaudeSdkModule> | undefined;
+
 export const loadOfficialClaudeAgentSdk: ClaudeSdkLoader = async () => {
-  const importer = new Function('specifier', 'return import(specifier)') as (specifier: string) => Promise<ClaudeSdkModule & { default?: ClaudeSdkModule }>;
-  const loaded = await importer('@anthropic-ai/claude-agent-sdk');
-  const query = (loaded as { query?: unknown }).query;
-  return typeof query === 'function' ? loaded : (loaded.default as ClaudeSdkModule);
+  if (officialClaudeSdkCache) return officialClaudeSdkCache;
+  const loading = (async () => {
+    const importer = new Function('specifier', 'return import(specifier)') as (specifier: string) => Promise<ClaudeSdkModule & { default?: ClaudeSdkModule }>;
+    const loaded = await importer('@anthropic-ai/claude-agent-sdk');
+    const query = (loaded as { query?: unknown }).query;
+    return typeof query === 'function' ? loaded : (loaded.default as ClaudeSdkModule);
+  })();
+  officialClaudeSdkCache = loading;
+  void loading.catch(() => { if (officialClaudeSdkCache === loading) officialClaudeSdkCache = undefined; });
+  return loading;
 };
 
 export function buildClaudeEnvironment(apiKey?: string, overrides: Record<string, string | undefined> = {}): Record<string, string | undefined> {
@@ -525,10 +535,21 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
     if (!session) throw new Error('Claude Runtime 会话尚未创建或恢复');
     const resolved = await this.validateCwd(cwd);
     if (path.resolve(resolved).toLowerCase() !== path.resolve(session.cwd).toLowerCase()) throw new Error('Claude Runtime 工作目录与会话不一致');
-    const images = imagePaths.length ? await this.imageBlocks(imagePaths) : [];
     // 仅显式受控模式关闭原生工具，文档读取工具不会降低普通会话的执行权限。
     const controlledMode = this.options.controlledMode === true;
-    const sandbox = !controlledMode ? await this.normalizeSandboxWorkspace(this.options.sandbox ?? createClaudeWorkspaceSandbox(session.cwd)) : undefined;
+    const rawSandbox = !controlledMode ? (this.options.sandbox ?? createClaudeWorkspaceSandbox(session.cwd)) : undefined;
+    const sandboxKey = rawSandbox ? JSON.stringify(rawSandbox) : '';
+    const loadSandbox = async (): Promise<SandboxSettings | undefined> => {
+      if (!rawSandbox) return undefined;
+      if (session.sandboxCache?.key === sandboxKey) return session.sandboxCache.value;
+      const normalized = await this.normalizeSandboxWorkspace(rawSandbox);
+      session.sandboxCache = { key: sandboxKey, value: normalized };
+      return normalized;
+    };
+    const [images, sandbox] = await Promise.all([
+      imagePaths.length ? this.imageBlocks(imagePaths) : Promise.resolve([]),
+      loadSandbox(),
+    ]);
     if (session.controller) throw new Error('当前 Claude 会话已有正在执行的任务');
     const controller = new AbortController();
     session.controller = controller;
@@ -551,7 +572,17 @@ export class ClaudeAgentSdkRuntimeAdapter implements RuntimeAdapter {
       const browser = !controlled && this.options.browser ? this.browserTools(sdk, session, controller, this.options.browser) : undefined;
       skills = !controlled && this.options.skillTools ? this.skillMcpTools(sdk, session, controller, this.options.skillTools) : undefined;
       memory = !controlled && this.options.memoryTools ? this.memoryMcpTools(sdk, session, controller, this.options.memoryTools) : undefined;
-      const additionalDirectories = controlled ? [] : await this.validateAdditionalDirectories(session.cwd, this.options.additionalDirectories ?? []);
+      const additionalDirsInput = this.options.additionalDirectories ?? [];
+      const additionalDirsKey = JSON.stringify(additionalDirsInput);
+      let additionalDirectories: string[];
+      if (controlled) {
+        additionalDirectories = [];
+      } else if (session.additionalDirsCache?.key === additionalDirsKey) {
+        additionalDirectories = session.additionalDirsCache.value;
+      } else {
+        additionalDirectories = await this.validateAdditionalDirectories(session.cwd, additionalDirsInput);
+        session.additionalDirsCache = { key: additionalDirsKey, value: additionalDirectories };
+      }
       const controlledContent: SDKUserMessage['message']['content'] = images.length
         ? [{ type: 'text', text: prompt }, ...images]
         : prompt;

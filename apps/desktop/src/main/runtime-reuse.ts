@@ -68,7 +68,7 @@ export async function antigravityRuntimeReuseKey(options: Pick<AntigravityOption
     baseUrl: options.baseUrl,
     model: options.model,
     apiKey: options.apiKey ?? null,
-    reasoningEffort: options.reasoningEffort ?? null,
+    // Sidecar 每轮 turn 事件显式传入 reasoning，切换思考强度无需销毁重启热进程。
     runtimeAccess: options.runtimeAccess ?? 'full',
     delegationMode: options.delegationMode ?? 'off',
     toolset: {

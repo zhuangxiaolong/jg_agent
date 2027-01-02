@@ -54,6 +54,7 @@ test('Antigravity 复用摘要区分项目名、项目工具开关与数据字�
     const readAccess = { mode: 'full', directories: [] };
     const base = { executable, sidecar, home: path.join(root, 'home'), baseUrl: 'https://relay.invalid', model: 'gemini-4-neon', apiKey: 'synthetic-key', projectName: 'proj-a', includeProjectTools: true };
     const key = await antigravityRuntimeReuseKey(base, cwd, readAccess);
+    assert.equal(await antigravityRuntimeReuseKey({ ...base, reasoningEffort: 'high' }, cwd, readAccess), key);
     assert.notEqual(await antigravityRuntimeReuseKey({ ...base, projectName: 'jz.ims_云之彩-devs' }, cwd, readAccess), key);
     assert.notEqual(await antigravityRuntimeReuseKey({ ...base, includeProjectTools: false }, cwd, readAccess), key);
     assert.notEqual(await antigravityRuntimeReuseKey({ ...base, beforeWrite: async () => undefined }, cwd, readAccess), key);

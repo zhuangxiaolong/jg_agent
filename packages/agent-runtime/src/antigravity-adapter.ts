@@ -145,6 +145,9 @@ export function killAntigravityProcessTree(child: ChildProcessWithoutNullStreams
   });
 }
 
+const antigravityProbeCache = new Map<string, { fingerprint: string; health: RuntimeHealth }>();
+const ROOT_LISTING_CACHE_TTL_MS = 30_000;
+
 export class AntigravityRuntimeAdapter implements RuntimeAdapter {
   readonly kind = 'antigravity_sdk' as const;
   readonly version = ANTIGRAVITY_SDK_VERSION;
@@ -154,6 +157,7 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
   private readonly reservations = new Map<string, AbortController>();
   private readonly listeners = new Set<(event: RuntimeEvent) => void>();
   private readonly approvals = new RuntimeApprovals(event => this.emit(event));
+  private rootListingCache?: { key: string; expiresAt: number; payload: string };
   private options: AntigravityOptions;
   private worker?: WorkerProcess;
   private closed = false;
@@ -327,19 +331,39 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
 
   async checkRuntime(): Promise<RuntimeHealth> {
     const health = { kind: this.kind, version: this.version, capabilitiesVersion: this.capabilitiesVersion };
+    const isNativeSidecar = !this.options.sidecar || this.options.sidecar === this.options.executable || this.options.sidecar.toLowerCase().endsWith('.exe');
+    const cacheKey = `${path.resolve(this.options.executable).toLowerCase()}|${path.resolve(this.options.sidecar || this.options.executable).toLowerCase()}|${this.version}|${isNativeSidecar ? 'native' : 'python'}`;
+    let fingerprint: string | undefined;
+    try {
+      const [execStat, sidecarStat] = await Promise.all([
+        lstat(this.options.executable),
+        this.options.sidecar && this.options.sidecar !== this.options.executable ? lstat(this.options.sidecar) : Promise.resolve(undefined),
+      ]);
+      if (execStat.isFile() && !execStat.isSymbolicLink() && (!sidecarStat || (sidecarStat.isFile() && !sidecarStat.isSymbolicLink()))) {
+        fingerprint = `${execStat.dev}:${execStat.ino}:${execStat.size}:${execStat.mtimeMs}:${execStat.ctimeMs}|${sidecarStat ? `${sidecarStat.dev}:${sidecarStat.ino}:${sidecarStat.size}:${sidecarStat.mtimeMs}:${sidecarStat.ctimeMs}` : ''}`;
+        const cached = antigravityProbeCache.get(cacheKey);
+        if (cached && cached.fingerprint === fingerprint) return { ...cached.health };
+      }
+    } catch {
+      antigravityProbeCache.delete(cacheKey);
+    }
     try {
       await mkdir(this.options.home, { recursive: true });
       const output = await new Promise<string>((resolve, reject) => {
-        const isNativeSidecar = !this.options.sidecar || this.options.sidecar === this.options.executable || this.options.sidecar.toLowerCase().endsWith('.exe');
         const args = isNativeSidecar ? ['--probe'] : ['-B', this.options.sidecar, '--probe'];
         execFile(this.options.executable, args, { cwd: this.options.home, env: antigravityEnvironment(this.options.home), windowsHide: true, encoding: 'utf8', timeout: 15000, maxBuffer: 8192 }, (error, stdout) => {
           if (error) reject(error); else resolve(stdout.trim());
         });
       });
       if (output !== this.version) throw new Error('本地组件版本不匹配');
-      const isNativeSidecar = !this.options.sidecar || this.options.sidecar === this.options.executable || this.options.sidecar.toLowerCase().endsWith('.exe');
-      return { ...health, available: true, compatible: true, detail: isNativeSidecar ? '内置 Rust Sidecar 可启动 · Gemini API 中转站' : '内置 Python SDK 可启动 · Gemini API 中转站' };
+      const result: RuntimeHealth = { ...health, available: true, compatible: true, detail: isNativeSidecar ? '内置 Rust Sidecar 可启动 · Gemini API 中转站' : '内置 Python SDK 可启动 · Gemini API 中转站' };
+      if (fingerprint) {
+        if (antigravityProbeCache.size >= 8) antigravityProbeCache.delete(antigravityProbeCache.keys().next().value!);
+        antigravityProbeCache.set(cacheKey, { fingerprint, health: result });
+      }
+      return result;
     } catch {
+      antigravityProbeCache.delete(cacheKey);
       return { ...health, available: false, compatible: false, detail: '内置 Antigravity SDK 缺失、损坏或版本不匹配' };
     }
   }
@@ -372,11 +396,19 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     const wantsOverview = /(读|了解|介绍|分析).{0,12}(这个|当前|本地)?项目|项目.{0,8}(结构|架构)/i.test(prompt);
     let binding = '';
     if (this.options.projectName) {
-      try {
-        const root = await broker.call('list_project_files', { path: '.', recursive: false, limit: 160 });
-        binding = `\n\n【已挂载项目代码仓】${JSON.stringify({ name: this.options.projectName, mounted: true, workspacePath, directories: root.directories, files: root.files, truncated: root.truncated })}。以上是本轮实时枚举的项目根目录，当前代码仓已真实挂载，请立即调用 search_project_files / list_project_files / read_project_file 定位源码并按任务推进，严禁声称未挂载代码仓。`;
-      } catch (error) {
-        binding = `\n\n【已挂载项目代码仓】根目录枚举失败：${this.clean(String(error), 500)}`;
+      const cacheKey = `${workspacePath.toLowerCase()}|${this.options.projectName}`;
+      const cached = this.rootListingCache;
+      if (cached && cached.key === cacheKey && Date.now() < cached.expiresAt) {
+        binding = cached.payload;
+      } else {
+        try {
+          const root = await broker.call('list_project_files', { path: '.', recursive: false, limit: 160 });
+          binding = `\n\n【已挂载项目代码仓】${JSON.stringify({ name: this.options.projectName, mounted: true, workspacePath, directories: root.directories, files: root.files, truncated: root.truncated })}。以上是本轮实时枚举的项目根目录，当前代码仓已真实挂载，请立即调用 search_project_files / list_project_files / read_project_file 定位源码并按任务推进，严禁声称未挂载代码仓。`;
+          this.rootListingCache = { key: cacheKey, expiresAt: Date.now() + ROOT_LISTING_CACHE_TTL_MS, payload: binding };
+        } catch (error) {
+          this.rootListingCache = undefined;
+          binding = `\n\n【已挂载项目代码仓】根目录枚举失败：${this.clean(String(error), 500)}`;
+        }
       }
     }
     if (!wantsOverview) return binding;
@@ -447,8 +479,26 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
     const includeProjectTools = this.options.includeProjectTools !== false;
     const canWriteProject = includeProjectTools && Boolean(this.options.beforeWrite);
     const canExecuteCommand = process.platform === 'win32' && this.options.shellToolEnabled !== false;
-    const broker = await ProjectReadBroker.create(binding.cwd, { beforeWrite: this.options.beforeWrite });
-    const overview = includeProjectTools ? await this.projectOverview(threadId, prompt, broker, binding.cwd) : '';
+    const turnId = randomUUID();
+    const privateWorkspace = path.join(this.options.home, 'workspace');
+    // 并行初始化只读 Broker/项目概览 与目录/预算门禁；ensureWorker 紧接 handler 绑定前启动，避免并发 I/O 期间进程报错事件丢失。
+    const prepareOverview = (async () => {
+      const broker = await ProjectReadBroker.create(binding.cwd, { beforeWrite: this.options.beforeWrite });
+      const overview = includeProjectTools ? await this.projectOverview(threadId, prompt, broker, binding.cwd) : '';
+      return { broker, overview };
+    })();
+    const prepareGate = async () => {
+      if (this.options.modelRequestGateway) {
+        await this.options.modelRequestGateway({ threadId, turnId, requestId: turnId });
+        assertActive();
+      }
+      await mkdir(privateWorkspace, { recursive: true });
+      assertActive();
+    };
+    const [{ broker, overview }] = await Promise.all([prepareOverview, prepareGate()]);
+    assertActive();
+    const worker = await this.ensureWorker();
+    assertActive();
     const dictionary = this.options.dictionaries?.length ? new DictionaryBroker(this.options.dictionaries) : undefined;
     const documents = this.options.authorizedDirectories ? new AuthorizedDirectoryBroker(this.options.authorizedDirectories) : undefined;
     const platform = this.options.platformToolProvider;
@@ -461,14 +511,6 @@ export class AntigravityRuntimeAdapter implements RuntimeAdapter {
       ...(this.options.memoryTools?.definitions ?? []),
       ...(platform?.listTools() ?? []),
     ];
-    const turnId = randomUUID();
-    await this.options.modelRequestGateway?.({ threadId, turnId, requestId: turnId });
-    assertActive();
-    const privateWorkspace = path.join(this.options.home, 'workspace');
-    await mkdir(privateWorkspace, { recursive: true });
-    assertActive();
-    const worker = await this.ensureWorker();
-    assertActive();
     let failure: Error | undefined;
     let settled = false;
     const toolIds = new Set<string>();
