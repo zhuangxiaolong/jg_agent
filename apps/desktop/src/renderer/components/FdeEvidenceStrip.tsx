@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AgentEvent, DesktopApi, FileDiff } from '../../../../../packages/domain/src';
-import { buildFdeChangeBriefMarkdown, buildFdeEvidenceChecklist, evaluateFdeGuardrail, inferFdeEvidenceFromMessages, type FdeEvidenceItem } from '../../../../../packages/workspace/src/fde-guardrails';
+import { buildFdeChangeBriefMarkdown, buildFdeEvidenceChecklist, evaluateFdeGuardrail, inferFdeEvidenceFromEvents, type FdeEvidenceItem } from '../../../../../packages/workspace/src/fde-guardrails';
 import { Icon } from '../ui';
 
 const STATUS_CYCLE: Array<FdeEvidenceItem['status']> = ['pending', 'pending_token', 'passed', 'failed'];
@@ -33,13 +33,9 @@ export function FdeEvidenceStrip({
   const [statuses, setStatuses] = useState<Partial<Record<FdeEvidenceItem['key'], FdeEvidenceItem['status']>>>({});
   const [details, setDetails] = useState<Partial<Record<FdeEvidenceItem['key'], string>>>({});
   const guardrail = useMemo(() => evaluateFdeGuardrail(diffs.map(d => d.path)), [diffs]);
-  const inferred = useMemo(() => {
-    const messages: string[] = [];
-    for (const ev of sessionEvents) {
-      if (ev.type === 'message' && ev.text?.trim()) messages.push(ev.text);
-    }
-    return inferFdeEvidenceFromMessages(messages);
-  }, [sessionEvents]);
+  const [refreshTick, setRefreshTick] = useState(0);
+  const [refreshing, setRefreshing] = useState(false);
+  const inferred = useMemo(() => inferFdeEvidenceFromEvents(sessionEvents), [sessionEvents, refreshTick]);
   const effectiveCompileStatus = (statuses.compile && statuses.compile !== 'pending' && statuses.compile !== 'pending_token') ? statuses.compile : (inferred.compile?.status === 'pending_token' ? 'pending' : inferred.compile?.status ?? statuses.compile);
   const effectiveApiStatus = (statuses.api && statuses.api !== 'pending' && statuses.api !== 'pending_token') ? statuses.api : (inferred.api?.status ?? statuses.api);
   const effectiveDbStatus = (statuses.database && statuses.database !== 'pending' && statuses.database !== 'pending_token') ? statuses.database : (inferred.database?.status === 'pending_token' ? 'pending' : inferred.database?.status ?? statuses.database);
@@ -52,26 +48,39 @@ export function FdeEvidenceStrip({
     dbDetail: (statuses.database && statuses.database !== 'pending' && statuses.database !== 'pending_token') ? details.database : (inferred.database?.detail ?? details.database),
   }), [statuses, details, inferred, effectiveCompileStatus, effectiveApiStatus, effectiveDbStatus]);
 
-  useEffect(() => {
-    let active = true;
+  const loadSavedEvidence = useCallback(async (manual = false) => {
     if (!sessionId || !api.fde?.getEvidence) {
       setStatuses({});
       setDetails({});
       return;
     }
-    void api.fde.getEvidence(sessionId).then(saved => {
-      if (!active || !saved) return;
-      const nextStatuses: Partial<Record<FdeEvidenceItem['key'], FdeEvidenceItem['status']>> = {};
-      const nextDetails: Partial<Record<FdeEvidenceItem['key'], string>> = {};
-      for (const item of saved.evidence) {
-        nextStatuses[item.key] = item.status;
-        nextDetails[item.key] = item.detail;
+    if (manual) setRefreshing(true);
+    try {
+      const saved = await api.fde.getEvidence(sessionId);
+      if (saved) {
+        const nextStatuses: Partial<Record<FdeEvidenceItem['key'], FdeEvidenceItem['status']>> = {};
+        const nextDetails: Partial<Record<FdeEvidenceItem['key'], string>> = {};
+        for (const item of saved.evidence) {
+          nextStatuses[item.key] = item.status;
+          nextDetails[item.key] = item.detail;
+        }
+        setStatuses(nextStatuses);
+        setDetails(nextDetails);
       }
-      setStatuses(nextStatuses);
-      setDetails(nextDetails);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [api, sessionId]);
+      if (manual) {
+        setRefreshTick(tick => tick + 1);
+        onNotice('已重新核对黄灯快审三级证据状态。');
+      }
+    } catch {
+      if (manual) onNotice('刷新黄灯快审状态失败，请稍后重试。');
+    } finally {
+      if (manual) setRefreshing(false);
+    }
+  }, [api, sessionId, onNotice]);
+
+  useEffect(() => {
+    void loadSavedEvidence(false);
+  }, [loadSavedEvidence]);
 
   const badgeColor = guardrail.overallLevel === 'red' ? '#dc2626' : guardrail.overallLevel === 'yellow' ? '#d97706' : '#16a34a';
   const badgeText = guardrail.overallLevel === 'red' ? '🔴 红灯拦截' : guardrail.overallLevel === 'yellow' ? '🟡 黄灯快审' : '🟢 绿灯自助';
@@ -103,9 +112,14 @@ export function FdeEvidenceStrip({
   return <section aria-label="FDE 三级证据门槛与风险分级" style={{ border: `1px solid ${badgeColor}55`, borderRadius: 8, padding: '8px 10px', margin: '6px 8px', background: 'rgba(255,255,255,0.02)', fontSize: 11 }}>
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 6 }}>
       <span style={{ color: badgeColor, fontWeight: 600 }} title={guardrail.headline}>{badgeText}{diffs.length ? ` · ${diffs.length} 文件` : ''}</span>
-      <button type="button" className="text-button" style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 3 }} onClick={() => void copyBrief()} title="复制人话变更说明书、对接说明与三级证据清单">
-        <Icon name="copy" />变更说明书
-      </button>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <button type="button" className="text-button" style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 3 }} disabled={refreshing} onClick={() => void loadSavedEvidence(true)} title="重新从会话报告与已保存证据核对状态">
+          {refreshing ? '刷新中' : '刷新'}
+        </button>
+        <button type="button" className="text-button" style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 3 }} onClick={() => void copyBrief()} title="复制人话变更说明书、对接说明与三级证据清单">
+          <Icon name="copy" />变更说明书
+        </button>
+      </span>
     </div>
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 4 }}>
       {evidence.map(item => {

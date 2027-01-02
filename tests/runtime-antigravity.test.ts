@@ -629,4 +629,14 @@ test('normalizeAntigravityToolArgs 解包 protobuf Struct fields 并剔除未声
     normalizeAntigravityToolArgs(toolWithFields, { fields: { a: 1 } }),
     { fields: { a: 1 } },
   );
+  assert.deepEqual(
+    normalizeAntigravityToolArgs(readTool, {
+      fields: {
+        path: { stringValue: 'Doc/c.md' },
+      },
+      toolSummary: 'Read file',
+      toolAction: 'Reading',
+    }),
+    { path: 'Doc/c.md' },
+  );
 });

@@ -53,12 +53,13 @@ export function normalizeAntigravityToolArgs(
 ): Record<string, unknown> {
   const schema = tool.inputSchema && typeof tool.inputSchema === 'object' ? tool.inputSchema as { properties?: Record<string, unknown> } : undefined;
   const declared = schema?.properties && typeof schema.properties === 'object' ? new Set(Object.keys(schema.properties)) : new Set<string>();
-  let args = rawArgs;
-  const rawKeys = Object.keys(args);
-  if (rawKeys.length === 1 && rawKeys[0] === 'fields' && !declared.has('fields') && args.fields && typeof args.fields === 'object' && !Array.isArray(args.fields)) {
+  let args = stripUndeclaredHarnessArgs(tool, rawArgs);
+  const keys = Object.keys(args);
+  if (keys.length === 1 && keys[0] === 'fields' && !declared.has('fields') && args.fields && typeof args.fields === 'object' && !Array.isArray(args.fields)) {
     args = Object.fromEntries(Object.entries(args.fields as Record<string, unknown>).map(([k, v]) => [k, unwrapProtobufValue(v)]));
+    args = stripUndeclaredHarnessArgs(tool, args);
   }
-  return stripUndeclaredHarnessArgs(tool, args);
+  return args;
 }
 
 function stripUndeclaredHarnessArgs(

@@ -6,6 +6,7 @@ import {
   buildFdeEvidenceChecklist,
   classifyFdeFileRisk,
   evaluateFdeGuardrail,
+  inferFdeEvidenceFromEvents,
   inferFdeEvidenceFromMessages,
 } from '../packages/workspace/src/fde-guardrails';
 import { buildRuntimeExecutionInstructions, RUNTIME_EXECUTION_RULES_VERSION } from '../packages/agent-runtime/src/execution-instructions';
@@ -79,6 +80,22 @@ test('inferFdeEvidenceFromMessages 从真实测试报告表格自动回填三级
     '编译、接口实测、数据库落账三级验证全部通过。',
   ].join('\n');
   const inferred = inferFdeEvidenceFromMessages([report]);
+  assert.equal(inferred.compile?.status, 'passed');
+  assert.equal(inferred.api?.status, 'passed');
+  assert.equal(inferred.database?.status, 'passed');
+});
+
+test('inferFdeEvidenceFromEvents 拼接流式 delta 分片后回填三级证据状态', () => {
+  const events = [
+    { type: 'delta', text: '### 测试报告\n\n| 验证项目 | 状态 | 耗时 | 结果 |\n|---|---|---:|', expert: { id: 'mes' } },
+    { type: 'delta', text: '---|\n| 解决方案构建 | 退出码 0 | 2.42 秒 | ✅ 0 错误，15 个警告 |\n', expert: { id: 'mes' } },
+    { type: 'tool', text: '中间工具事件不打断流式回复' },
+    { type: 'delta', text: '| 登录接口 | POST 200 | 2.26 秒 | ✅ 通过 |\n', expert: { id: 'mes' } },
+    { type: 'delta', text: '| 数据库落账核对 | SELECT | 16 ms | ✅ 13 条明细，历史工时未变 |\n', expert: { id: 'mes' } },
+    { type: 'status', text: 'completed' },
+    { type: 'message', text: '### 代码变更已核验\n工作区检测到 2 个文件变更。' },
+  ];
+  const inferred = inferFdeEvidenceFromEvents(events);
   assert.equal(inferred.compile?.status, 'passed');
   assert.equal(inferred.api?.status, 'passed');
   assert.equal(inferred.database?.status, 'passed');

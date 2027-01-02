@@ -73,6 +73,34 @@ export function evaluateFdeGuardrail(paths: readonly string[]): FdeGuardrailSumm
   };
 }
 
+export function inferFdeEvidenceFromEvents(
+  events: readonly { type: string; text?: string; expert?: { id?: string } }[],
+): Partial<Record<FdeEvidenceItem['key'], { status: FdeEvidenceItem['status']; detail: string }>> {
+  const messages: string[] = [];
+  let deltaBuf = '';
+  let deltaExpertId: string | undefined;
+  const flushDelta = () => {
+    if (deltaBuf.trim()) messages.push(deltaBuf);
+    deltaBuf = '';
+    deltaExpertId = undefined;
+  };
+  for (const ev of events) {
+    if (ev.type === 'delta') {
+      const expertId = ev.expert?.id;
+      if (deltaBuf && deltaExpertId !== expertId) flushDelta();
+      deltaExpertId = expertId;
+      deltaBuf += ev.text ?? '';
+      continue;
+    }
+    if (ev.type === 'tool') continue;
+    if (ev.type === 'status' && ev.text === 'running') continue;
+    flushDelta();
+    if (ev.type === 'message' && ev.text?.trim()) messages.push(ev.text);
+  }
+  flushDelta();
+  return inferFdeEvidenceFromMessages(messages);
+}
+
 export function inferFdeEvidenceFromMessages(
   messages: readonly string[],
 ): Partial<Record<FdeEvidenceItem['key'], { status: FdeEvidenceItem['status']; detail: string }>> {

@@ -564,7 +564,7 @@ html[data-theme="light"] { --git-added: #21864f; --git-modified: #805d08; --git-
 .markdown-path-link { border:0; padding:0; background:transparent; color:var(--accent); cursor:pointer; text-decoration:underline; font:inherit; }
 .git-session-changes-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px 4px; color: var(--text-primary); }
 .git-session-changes-heading span { color: var(--text-muted); font-size: 12px; font-weight: 500; }
-.cross-review-strip { margin: 8px 16px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2, var(--surface-0)); font-size: 12px; }
+.cross-review-strip { margin: 8px 16px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface-2, var(--surface-0)); font-size: 12px; min-width: 0; max-width: calc(100% - 32px); box-sizing: border-box; overflow: hidden; }
 .cross-review-strip.unreviewed { border-color: #d97706; background: rgba(217, 119, 6, 0.08); }
 .cross-review-strip.warn { border-color: #d97706; background: rgba(217, 119, 6, 0.12); }
 .cross-review-strip.reviewed { border-color: #0b7a3b; background: rgba(11, 122, 59, 0.08); }
@@ -578,12 +578,12 @@ html[data-theme="light"] { --git-added: #21864f; --git-modified: #805d08; --git-
 .review-status-marker.warn { background: #ffedd5; color: #9a3412; border: 1px solid #f97316; }
 .review-status-marker.reviewed { background: #dcfce7; color: #166534; border: 1px solid #22c55e; }
 .review-status-marker.running { background: var(--accent-bg); color: var(--text); border: 1px solid var(--accent); }
-.cross-review-strip-detail { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--text-secondary); display: flex; flex-direction: column; gap: 6px; }
-.cross-review-strip-detail p { margin: 0; line-height: 1.45; }
-.cross-review-error { color: #b91c1c; }
-.cross-review-missing { color: #9a3412; }
-.cross-review-findings { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; }
-.cross-review-findings li { display: flex; flex-direction: column; gap: 2px; }
+.cross-review-strip-detail { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); color: var(--text-secondary); display: flex; flex-direction: column; gap: 6px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.cross-review-strip-detail p { margin: 0; line-height: 1.45; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.cross-review-error { color: #b91c1c; overflow-wrap: anywhere; word-break: break-word; }
+.cross-review-missing { color: #9a3412; overflow-wrap: anywhere; word-break: break-all; }
+.cross-review-findings { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cross-review-findings li { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .cross-review-findings span { font-size: 11px; color: var(--text-muted); }
 .diff-content, #git-panel > .inspector-empty { flex: var(--git-diff-flex, 3 1 0); min-height: 100px; overflow: auto; }
 .dock-layout #git-panel > .inspector-empty { padding-block: 0; }

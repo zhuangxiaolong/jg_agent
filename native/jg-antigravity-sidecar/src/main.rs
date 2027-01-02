@@ -512,20 +512,27 @@ impl Session {
 
                 let call_id = tc.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                 let tool_name = tc.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                let raw_args = extract_tool_args(tc);
-                let cleaned_args = if let Value::Object(map) = raw_args {
-                    let declared = declared_map.get(&tool_name);
-                    let mut out = Map::new();
-                    for (k, v) in map {
-                        let is_declared = declared.map(|d| d.contains(&k)).unwrap_or(false);
-                        let lower = k.to_ascii_lowercase();
-                        if is_declared || !HARNESS_METADATA_ARGS.contains(&lower.as_str()) {
-                            out.insert(k, v);
+                let declared = declared_map.get(&tool_name);
+                let strip_meta = |val: Value| -> Value {
+                    if let Value::Object(map) = val {
+                        let mut out = Map::new();
+                        for (k, v) in map {
+                            let is_declared = declared.map(|d| d.contains(&k)).unwrap_or(false);
+                            let lower = k.to_ascii_lowercase();
+                            if is_declared || !HARNESS_METADATA_ARGS.contains(&lower.as_str()) {
+                                out.insert(k, v);
+                            }
                         }
+                        Value::Object(out)
+                    } else {
+                        val
                     }
-                    Value::Object(out)
-                } else {
+                };
+                let raw_args = strip_meta(extract_tool_args(tc));
+                let cleaned_args = if declared.map(|d| d.contains("fields")).unwrap_or(false) {
                     raw_args
+                } else {
+                    strip_meta(unwrap_protobuf_struct(raw_args))
                 };
 
                 let bridge_id = Uuid::new_v4().to_string();
