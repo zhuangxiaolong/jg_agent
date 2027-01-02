@@ -125,4 +125,5 @@ JZ.IMS.sln
 - 每次 Windows 分发构建都由打包脚本自动生成唯一版本号，格式为 `基础版本-YYYYMMDD.HHmmss`（使用 Asia/Shanghai 时区），同步写入 `package.json`、`package-lock.json`，并用于应用版本显示和安装包文件名。
 - 本仓库使用 `npm run dist` 生成 Windows x64 NSIS 安装包，默认产物为 `release/JinggongAgent-Setup-<version>-x64.exe`。生成成功后使用静默安装参数 `/S` 安装，并确认安装程序退出码为 0。
 - 安装完成后，检查并确保 `精工Agent` 已固定到 Windows 任务栏（如静默安装/覆盖安装导致任务栏快捷方式丢失或未固定，自动尝试重新固定并提示核验结果）。
+- 安装完成后，自动启动安装后的 `精工Agent`（`$env:LOCALAPPDATA\Programs\JinggongAgent\JinggongAgent.exe`）并确认进程已正常运行。
 - 构建或安装失败时，继续排查并修复可恢复问题，不能把仅有源码改动视为交付完成。

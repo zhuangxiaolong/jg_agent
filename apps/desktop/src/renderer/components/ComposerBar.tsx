@@ -1,5 +1,5 @@
 import { memo, useEffect, useMemo, useState, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type SetStateAction } from 'react';
-import type { AgentDelegationMode, AgentEvent, Bootstrap, ConversationAttachment, DesktopWorkspace, LayoutPreferences, ProductSystem, ReasoningEffort, RuntimeHealth, RuntimeKind, Session, WorkMode } from '../../../../../packages/domain/src';
+import type { AgentDelegationMode, AgentEvent, Bootstrap, ConversationAttachment, DesktopWorkspace, LayoutPreferences, ProductSystem, ReasoningEffort, RuntimeHealth, RuntimeKind, Session, SessionStatus, WorkMode } from '../../../../../packages/domain/src';
 import { getRuntimeCapabilities } from '../../../../../packages/domain/src/runtime-capabilities';
 import { isAntigravityRuntime } from '../../../../../packages/domain/src/runtime-compatibility';
 import { ConversationImagePreview } from '../ConversationImagePreview';
@@ -26,6 +26,7 @@ export interface ComposerBarProps {
   sessionId: string;
   assistantName: string;
   layout: LayoutPreferences;
+  sessionStatus?: SessionStatus;
   running: boolean;
   busy: string;
   showSettings: boolean;
@@ -59,6 +60,7 @@ export interface ComposerBarProps {
   sessionSettingsRef: React.RefObject<HTMLDivElement | null>;
   sessionSettingsTriggerRef: React.RefObject<HTMLButtonElement | null>;
   onSend: (event?: FormEvent) => void;
+  onContinueWork?: () => void;
   onCancel: () => void;
   onInputKey: (event: ReactKeyboardEvent<HTMLTextAreaElement>) => void;
   onPaste: (event: ReactClipboardEvent<HTMLTextAreaElement>) => void;
@@ -84,14 +86,14 @@ export interface ComposerBarProps {
 
 export const ComposerBar = memo(function ComposerBar(props: ComposerBarProps) {
   const {
-    mode, data, session, sessionId, assistantName, layout, running, busy, showSettings,
+    mode, data, session, sessionId, assistantName, layout, sessionStatus, running, busy, showSettings,
     draftStore, setPrompt, setConversationAttachments,
     latestTurnExpert, sessionRuntimeKind, runtimeRetired, sessionRuntimeHealth,
     configuredProvider, configuredBackend, providerChoices, selectedProvider,
     draftProvider, draftModel, draftSystem, draftReasoning, setDraftModel, setDraftSystem, setDraftReasoning,
     bindProjectId, bindDeliveryProjectId, projectBindingChanged, baseBranch, setBaseBranch,
     branchOptions, branchLoading, sessionSettingsOpen, setSessionSettingsOpen,
-    sessionSettingsRef, sessionSettingsTriggerRef, onSend, onCancel, onInputKey, onPaste,
+    sessionSettingsRef, sessionSettingsTriggerRef, onSend, onContinueWork, onCancel, onInputKey, onPaste,
     onDragOver, onDrop, onPickAttachments, onOpenConversationAttachment,
     onOpenExternalConversationAttachment, onCopyConversationAttachment,
     onSaveConversationAttachment, onShowConversationAttachmentContextMenu,
@@ -122,6 +124,20 @@ export const ComposerBar = memo(function ComposerBar(props: ComposerBarProps) {
     {!configuredProvider?.hasKey && <button className="setup-notice" onClick={() => setSessionSettingsOpen(true)}><Icon name="settings" /><span>当前会话尚未配置中转站凭据</span><Icon name="chevron" /></button>}
     {(isAntigravityRuntime(sessionRuntimeKind) || sessionRuntimeKind === 'antigravity_cli') && sessionRuntimeHealth && !sessionRuntimeHealth.compatible && !sessionRuntimeHealth.warmingUp && <p className="field-hint" role="status">{sessionRuntimeHealth.detail}</p>}
     {sessionRuntimeHealth?.warmingUp && <p className="field-hint" role="status">本地组件后台预热中，可直接发送任务。</p>}
+    {sessionStatus === 'interrupted' && !running && onContinueWork && (
+      <div className="interrupted-notice" role="status">
+        <Icon name="alert" />
+        <span>当前会话已中断</span>
+        <button
+          type="button"
+          className="primary-button interrupted-continue-button"
+          disabled={runtimeRetired || !(sessionRuntimeHealth?.compatible || sessionRuntimeHealth?.warmingUp) || projectBindingChanged || !!busy}
+          onClick={onContinueWork}
+        >
+          继续工作
+        </button>
+      </div>
+    )}
     <form className={`composer ${running ? 'is-running' : ''}`} onSubmit={onSend} onDragOver={onDragOver} onDrop={onDrop}>
       <textarea aria-label="输入任务" placeholder={`向 ${assistantName} 描述您的任务…`} value={prompt} onChange={event => setPrompt(event.target.value)} onKeyDown={onInputKey} onPaste={onPaste} rows={3} maxLength={32000} />
       {(jiraDraftImageAttachments.length > 0 || conversationAttachments.length > 0) && <div className="composer-attachments" aria-label="待发送附件">

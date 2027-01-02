@@ -141,6 +141,10 @@ body[data-resizing="row"], body[data-resizing="row"] * { cursor: row-resize !imp
 .dock-layout .session-requirements-note { align-items: flex-start; font-size: 9px; line-height: 1.6; }
 .dock-layout .session-requirements-note .icon { margin-top: 2px; }
 .dock-layout .setup-notice { padding: 6px 8px; margin-bottom: 6px; }
+.dock-layout .interrupted-notice { width: 100%; margin-bottom: 6px; padding: 6px 10px; display: flex; align-items: center; gap: 8px; border: 1px solid color-mix(in srgb, #e5b54c 45%, var(--line)); border-radius: 7px; background: color-mix(in srgb, #e5b54c 12%, var(--surface-2, var(--info-bg))); color: var(--text); font-size: 12px; }
+.dock-layout .interrupted-notice > .icon { color: #e5b54c; flex-shrink: 0; }
+.dock-layout .interrupted-notice > span { flex: 1; }
+.dock-layout .interrupted-continue-button { padding: 4px 12px; font-size: 12px; white-space: nowrap; }
 .dock-layout .inspector-footnote { padding: 8px; }
 .dock-layout .statusbar { height: 20px; padding: 0 12px; }
 .dock-layout .banner { padding: 6px 12px; }
