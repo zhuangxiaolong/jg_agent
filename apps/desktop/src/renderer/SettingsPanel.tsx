@@ -12,7 +12,6 @@ import { RequirementsSyncPanel } from './RequirementsSyncPanel';
 import { PluginManagerPanel } from './PluginManagerPanel';
 import { SessionDataSettings } from './SessionDataSettings';
 import { ExpertCenter } from './ExpertCenter';
-import { CrossRuntimeReviewSettings } from './CrossRuntimeReviewSettings';
 import { KnowledgeCenter } from './KnowledgeCenter';
 import { SkillsManagerPanel } from './SkillsManagerPanel';
 import './provider-models.css';
@@ -115,9 +114,8 @@ function GeneralSettings({ snapshot, api, act, pending }: Operations & { snapsho
   return <div className="general-settings-stack">
     <header className="general-settings-intro">
       <h3>通用设置</h3>
-      <p>集中管理独立代码审查、自动记忆与技能沉淀、个人信息以及应用更新。</p>
+      <p>集中管理自动记忆与技能沉淀、个人信息以及应用更新。</p>
     </header>
-    <CrossRuntimeReviewSettings api={api} providers={snapshot.providers} pending={pending} act={act} />
     <section aria-label="自动记忆与技能学习" className="general-card">
       <div className="general-card-header">
         <div className="general-card-title">
