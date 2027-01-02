@@ -79,7 +79,6 @@ export function SettingsPanel({ settings, sessions, projects, currentProjectId, 
         {tab === 'jira' && <Jira snapshot={snapshot} pending={pending} act={act} api={api} />}
         {tab === 'runtime' && <label className="settings-form">交付验证有效期 <select aria-label="交付验证有效期" disabled={pending} value={snapshot.preferences.verificationMaxAgeHours ?? 24} onChange={event => { const verificationMaxAgeHours = Number(event.target.value); void act(() => api.savePreferences({ ...snapshot.preferences, verificationMaxAgeHours }), '交付验证有效期已保存。'); }}>{[1, 6, 12, 24, 48, 72, 168, 720].map(hours => <option key={hours} value={hours}>{hours} 小时</option>)}</select></label>}
         {tab === 'runtime' && <RuntimeSettings access={snapshot.runtimeAccess ?? 'full'} antigravity={snapshot.antigravity} pending={pending} api={api} act={act} onRuntimeChecked={onRuntimeChecked} />}
-        {tab === 'runtime' && <CrossRuntimeReviewSettings api={api} providers={snapshot.providers} pending={pending} act={act} />}
         {tab === 'plugins' && (api.pluginManager ? <PluginManagerPanel api={api.pluginManager} projects={projects} /> : <p className="settings-empty">插件管理能力当前不可用，请重启应用后重试。</p>)}
         {tab === 'skills' && (api.pluginManager ? <SkillsManagerPanel api={api.pluginManager} projects={projects} onOpenPlugins={() => setTab('plugins')} onOpenGeneral={() => setTab('general')} /> : <p className="settings-empty">技能管理能力当前不可用，请重启应用后重试。</p>)}
          {tab === 'sessions' && <SessionDataSettings sessions={sessions} projects={projects} currentProjectId={currentProjectId} onImportCompleted={onImportCompleted} pending={pending} act={act} api={api} />}
@@ -114,50 +113,75 @@ function GeneralSettings({ snapshot, api, act, pending }: Operations & { snapsho
     defaultLearnedSkillScope: savedMemory?.defaultLearnedSkillScope ?? 'global',
   };
   return <div className="general-settings-stack">
-    <section aria-label="自动记忆与技能学习">
-      <div className="section-heading"><div><h3>自动记忆与技能学习</h3><p>支持会话后自动沉淀与固定周期后台静默扫描，自动提取有价值的长期记忆和可复用 Skill，无需人工确认。</p></div></div>
-      <div className="settings-form">
-        <div className="memory-controls">
-          <label><input type="checkbox" checked={memorySettings.autoCaptureEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, autoCaptureEnabled: event.target.checked }), '自动记忆设置已保存。')} />会话后自动提取记忆</label>
-          <label><input type="checkbox" checked={memorySettings.autoSkillCaptureEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, autoSkillCaptureEnabled: event.target.checked }), '自动技能沉淀设置已保存。')} />会话后自动沉淀技能</label>
-          <label><input type="checkbox" checked={memorySettings.periodicScanEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, periodicScanEnabled: event.target.checked }), '定期静默扫描设置已保存。')} />固定周期静默扫描会话</label>
+    <header className="general-settings-intro">
+      <h3>通用设置</h3>
+      <p>集中管理独立代码审查、自动记忆与技能沉淀、个人信息以及应用更新。</p>
+    </header>
+    <CrossRuntimeReviewSettings api={api} providers={snapshot.providers} pending={pending} act={act} />
+    <section aria-label="自动记忆与技能学习" className="general-card">
+      <div className="general-card-header">
+        <div className="general-card-title">
+          <h4>自动记忆与技能学习</h4>
+          <p>支持会话后自动沉淀与后台定时静默扫描，自动提取长期记忆和可复用 Skill。</p>
         </div>
-        <div className="general-learning-fields">
-          <label>固定扫描周期
-            <select aria-label="固定扫描周期" disabled={pending || !memorySettings.periodicScanEnabled} value={memorySettings.periodicScanIntervalHours} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, periodicScanIntervalHours: Number(event.target.value) }), '固定扫描周期已保存。')}>
-              {[1, 2, 4, 6, 8, 12, 24, 72, 168].map(hours => <option key={hours} value={hours}>每 {hours} 小时{hours === 4 ? '（默认）' : ''}</option>)}
-            </select>
-          </label>
-          <label>新沉淀 Skill 默认生效范围
-            <select aria-label="新沉淀 Skill 默认生效范围" disabled={pending} value={memorySettings.defaultLearnedSkillScope} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, defaultLearnedSkillScope: event.target.value as 'global' | 'project' | 'disabled' }), '默认 Skill 生效范围已保存。')}>
-              <option value="global">全局生效（默认）</option>
-              <option value="project">仅当前项目</option>
-              <option value="disabled">暂不启用</option>
-            </select>
-          </label>
+        {snapshot.autoLearningStatus && (
+          <span className={`general-card-pill${snapshot.autoLearningStatus.periodicTimerActive ? ' active' : ''}`}>
+            {snapshot.autoLearningStatus.periodicTimerActive ? '定时扫描中' : '定时未启用'}
+          </span>
+        )}
+      </div>
+      <div className="general-card-toggles">
+        <label className="general-toggle-tile">
+          <input type="checkbox" checked={memorySettings.autoCaptureEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, autoCaptureEnabled: event.target.checked }), '自动记忆设置已保存。')} />
+          <span>会话后自动提取记忆</span>
+        </label>
+        <label className="general-toggle-tile">
+          <input type="checkbox" checked={memorySettings.autoSkillCaptureEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, autoSkillCaptureEnabled: event.target.checked }), '自动技能沉淀设置已保存。')} />
+          <span>会话后自动沉淀技能</span>
+        </label>
+        <label className="general-toggle-tile">
+          <input type="checkbox" checked={memorySettings.periodicScanEnabled} disabled={pending} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, periodicScanEnabled: event.target.checked }), '定期静默扫描设置已保存。')} />
+          <span>固定周期静默扫描会话</span>
+        </label>
+      </div>
+      <div className="general-learning-fields">
+        <label className="general-card-field">固定扫描周期
+          <select aria-label="固定扫描周期" disabled={pending || !memorySettings.periodicScanEnabled} value={memorySettings.periodicScanIntervalHours} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, periodicScanIntervalHours: Number(event.target.value) }), '固定扫描周期已保存。')}>
+            {[1, 2, 4, 6, 8, 12, 24, 72, 168].map(hours => <option key={hours} value={hours}>每 {hours} 小时{hours === 4 ? '（默认）' : ''}</option>)}
+          </select>
+        </label>
+        <label className="general-card-field">新沉淀 Skill 默认生效范围
+          <select aria-label="新沉淀 Skill 默认生效范围" disabled={pending} value={memorySettings.defaultLearnedSkillScope} onChange={event => void act(() => api.saveMemorySettings({ ...memorySettings, defaultLearnedSkillScope: event.target.value as 'global' | 'project' | 'disabled' }), '默认 Skill 生效范围已保存。')}>
+            <option value="global">全局生效（默认）</option>
+            <option value="project">仅当前项目</option>
+            <option value="disabled">暂不启用</option>
+          </select>
+        </label>
+      </div>
+      {snapshot.autoLearningStatus && (
+        <div className="general-card-status">
+          <span>
+            已扫描 <strong>{snapshot.autoLearningStatus.scannedSessionsCount}</strong> 个会话 · 生效记忆 <strong>{snapshot.autoLearningStatus.activeMemoriesCount}</strong> 条 · 自动沉淀技能 <strong>{snapshot.autoLearningStatus.learnedSkillsCount}</strong> 个
+          </span>
+          <span>{snapshot.autoLearningStatus.lastScanAt ? `上次补扫 ${new Date(snapshot.autoLearningStatus.lastScanAt).toLocaleString('zh-CN')}` : '尚未执行定期补扫'}</span>
         </div>
-        <p className="field-hint">混合模式：会话完成时自动提取长期记忆，仅对具备可复用流程/SOP 价值的会话沉淀技能（自动跳过一次性查询、Jira 单据、读文件与定时任务），并拦截凭据与敏感信息。</p>
-        {snapshot.autoLearningStatus && <p className="field-hint">运行状态：{snapshot.autoLearningStatus.periodicTimerActive ? '后台定时扫描运行中' : '后台定时扫描未启用'} · 已扫描 {snapshot.autoLearningStatus.scannedSessionsCount} 个会话 · 生效记忆 {snapshot.autoLearningStatus.activeMemoriesCount} 条 · 自动沉淀技能 {snapshot.autoLearningStatus.learnedSkillsCount} 个{snapshot.autoLearningStatus.lastScanAt ? ` · 上次补扫 ${new Date(snapshot.autoLearningStatus.lastScanAt).toLocaleString('zh-CN')}` : ' · 尚未执行定期补扫'}</p>}
-        {api.runAutoLearningScan && <div className="settings-actions">
-          <button type="button" className="secondary-button" disabled={pending} onClick={() => void act(async () => {
-            const res = await api.runAutoLearningScan!();
-            if (res.skippedReason) throw new Error(`扫描已跳过（${res.skippedReason}）`);
-            return res;
-          }, '自动记忆与技能扫描已完成。')}>立即扫描已完成会话</button>
-        </div>}
+      )}
+      <div className="general-card-footer">
+        <p className="field-hint">自动跳过一次性查询、Jira 单据、读文件与定时任务，并拦截凭据与敏感信息。</p>
+        {api.runAutoLearningScan && (
+          <div className="general-card-footer-actions">
+            <button type="button" className="secondary-button" disabled={pending} onClick={() => void act(async () => {
+              const res = await api.runAutoLearningScan!();
+              if (res.skippedReason) throw new Error(`扫描已跳过（${res.skippedReason}）`);
+              return res;
+            }, '自动记忆与技能扫描已完成。')}>立即扫描已完成会话</button>
+          </div>
+        )}
       </div>
     </section>
     <ProfileSettings preferences={snapshot.preferences} pending={pending} act={act} api={api} />
     <Updates snapshot={snapshot} pending={pending} act={act} api={api} />
-    <About version={snapshot.appVersion} />
   </div>;
-}
-
-function About({ version }: { version: string }) {
-  return <section aria-label="关于精工Agent">
-    <div className="section-heading"><h3>关于精工Agent</h3></div>
-    <p>完整版本 <code>{version}</code></p>
-  </section>;
 }
 
 const runtimeOptions: { kind: RuntimeKind; name: string; description: string; positioning: string }[] = [
@@ -284,21 +308,45 @@ function Updates({ snapshot, api, act, pending }: Operations & { snapshot: Setti
   const mode = snapshot.preferences.updateMode ?? 'automatic';
   const updating = ['checking', 'downloading', 'downloaded'].includes(status.state);
   const changed = url.trim() !== snapshot.updateUrl;
-  return <section aria-label="更新设置">
-    <div className="section-heading"><div><h3>应用更新</h3><p>每次启动都会检查；自动模式后台下载，手动模式需点击下载。</p></div><strong className="app-version" aria-label="当前应用版本">当前版本 v{snapshot.appVersion}</strong></div>
-    <form className="settings-form update-source-form" onSubmit={event => { event.preventDefault(); void act(() => api.saveUpdateUrl(url.trim()), '更新地址已保存。'); }}>
-      <label htmlFor="update-url">更新地址</label><input id="update-url" type="url" aria-label="更新地址" value={url} onChange={event => setUrl(event.target.value)} disabled={pending || updating} required maxLength={2000} />
-      <p className="field-hint">支持 GitHub 仓库地址（包括 .git）或提供 latest.yml 的 HTTPS 更新目录。保存后生效。</p>
-      <div className="settings-actions"><button className="secondary-button" type="submit" disabled={pending || updating || !changed}>保存更新地址</button></div>
-    </form>
-    <h4>更新方式</h4><div className="update-mode-options">
-      <label><input type="radio" name="update-mode" checked={mode === 'automatic'} disabled={pending} onChange={() => { void act(() => api.savePreferences({ ...snapshot.preferences, updateMode: 'automatic' }), '已切换为自动更新。'); }} />自动更新</label>
-      <label><input type="radio" name="update-mode" checked={mode === 'manual'} disabled={pending} onChange={() => { void act(() => api.savePreferences({ ...snapshot.preferences, updateMode: 'manual' }), '已切换为手动更新。'); }} />手动更新</label>
+  return <section aria-label="更新设置" className="general-card">
+    <div className="general-card-header">
+      <div className="general-card-title">
+        <h4>应用更新与版本</h4>
+        <p>每次启动时自动检查；自动模式后台下载，手动模式需手动确认下载。</p>
+      </div>
+      <span className="general-card-pill" aria-label="当前应用版本">v{snapshot.appVersion}</span>
     </div>
-    <div className="update-status-box"><strong>{updateText(status)}</strong>{status.version && status.version !== snapshot.appVersion && <span>可用版本 {status.version}</span>}{status.progress !== undefined && <progress max="100" value={status.progress} />}</div>
-    {snapshot.preferences.skippedUpdateVersion && <button className="secondary-button" disabled={pending} onClick={() => { const { skippedUpdateVersion: _skipped, ...preferences } = snapshot.preferences; void act(() => api.savePreferences(preferences), '已恢复检查所有版本。'); }}>恢复检查已跳过版本</button>}
-    <div className="settings-actions"><button className="secondary-button" disabled={pending || updating || changed} onClick={() => { void check(); }}><Icon name="refresh" />检查更新</button>{status.state === 'available' && <><button className="primary-button" disabled={pending || changed} onClick={() => { void download(); }}>下载更新</button><button className="secondary-button" disabled={pending} onClick={() => { void act(() => api.savePreferences({ ...snapshot.preferences, skippedUpdateVersion: status.version }), `已跳过版本 ${status.version}。`); }}>跳过此版本</button></>}{status.state === 'downloaded' && <button className="primary-button" disabled={pending} onClick={() => { void api.installUpdate(); }}>重启并更新</button>}</div>
-    <p className="section-description">更新下载完成后重启生效，项目、会话和配置会保留。</p>
+    <form className="general-card-field" onSubmit={event => { event.preventDefault(); void act(() => api.saveUpdateUrl(url.trim()), '更新地址已保存。'); }}>
+      <label htmlFor="update-url">更新地址</label>
+      <div className="general-inline-row">
+        <input id="update-url" type="url" aria-label="更新地址" value={url} onChange={event => setUrl(event.target.value)} disabled={pending || updating} required maxLength={2000} />
+        <button className="secondary-button" type="submit" disabled={pending || updating || !changed}>保存地址</button>
+      </div>
+    </form>
+    <div className="general-card-status">
+      <div>
+        <strong>{updateText(status)}</strong>
+        {status.version && status.version !== snapshot.appVersion && <span> · 可用版本 {status.version}</span>}
+      </div>
+      <div className="general-mode-group" role="radiogroup" aria-label="更新方式">
+        <label className={`general-mode-option${mode === 'automatic' ? ' selected' : ''}`}>
+          <input type="radio" name="update-mode" checked={mode === 'automatic'} disabled={pending} onChange={() => { void act(() => api.savePreferences({ ...snapshot.preferences, updateMode: 'automatic' }), '已切换为自动更新。'); }} />自动更新
+        </label>
+        <label className={`general-mode-option${mode === 'manual' ? ' selected' : ''}`}>
+          <input type="radio" name="update-mode" checked={mode === 'manual'} disabled={pending} onChange={() => { void act(() => api.savePreferences({ ...snapshot.preferences, updateMode: 'manual' }), '已切换为手动更新。'); }} />手动更新
+        </label>
+      </div>
+      {status.progress !== undefined && <progress max="100" value={status.progress} />}
+    </div>
+    <div className="general-card-footer">
+      <p className="field-hint">支持 GitHub 仓库或提供 latest.yml 的 HTTPS 目录；更新重启后保留项目、会话和配置。</p>
+      <div className="general-card-footer-actions">
+        {snapshot.preferences.skippedUpdateVersion && <button type="button" className="secondary-button" disabled={pending} onClick={() => { const { skippedUpdateVersion: _skipped, ...preferences } = snapshot.preferences; void act(() => api.savePreferences(preferences), '已恢复检查所有版本。'); }}>恢复检查已跳过版本</button>}
+        <button type="button" className="secondary-button" disabled={pending || updating || changed} onClick={() => { void check(); }}><Icon name="refresh" />检查更新</button>
+        {status.state === 'available' && <><button type="button" className="primary-button" disabled={pending || changed} onClick={() => { void download(); }}>下载更新</button><button type="button" className="secondary-button" disabled={pending} onClick={() => { void act(() => api.savePreferences({ ...snapshot.preferences, skippedUpdateVersion: status.version }), `已跳过版本 ${status.version}。`); }}>跳过此版本</button></>}
+        {status.state === 'downloaded' && <button type="button" className="primary-button" disabled={pending} onClick={() => { void api.installUpdate(); }}>重启并更新</button>}
+      </div>
+    </div>
   </section>;
 }
 
@@ -598,7 +646,42 @@ function ProfileSettings({ preferences, api, pending, act }: Operations & { pref
     if (value.startsWith('data:image/')) return <img src={value} alt="头像预览" />;
     return <span>{profilePresets.find(item => item.id === value)?.glyph ?? '👤'}</span>;
   }
-  return <section><div className="section-heading"><div><h3>关于我</h3><p>显示名称与职业偏向会作为长期背景提供给 Agent；头像仅用于界面展示。</p></div></div><form className="settings-form profile-form" onSubmit={event => { event.preventDefault(); void act(() => api.savePreferences({ ...preferences, userProfile: { name: name.trim() || '您', avatar, profession: profession.trim() } }), '个人信息已保存。'); }}><label htmlFor="profile-name">显示名称</label><input id="profile-name" value={name} onChange={event => setName(event.target.value)} maxLength={40} disabled={pending} placeholder="例如：张三" /><label htmlFor="profile-profession">职业偏向</label><input id="profile-profession" value={profession} onChange={event => setProfession(event.target.value)} maxLength={100} disabled={pending} placeholder="例如：MES 项目经理、C# 开发、实施顾问" /><span className="field-hint">可填写岗位、行业或常用技术方向，帮助会话长期记住您的关注点。</span><label>头像</label><div className="profile-avatar-preview">{avatarPreview(avatar)}<span>{name.trim() || '您'}</span></div><div className="profile-avatar-options" aria-label="选择默认头像">{profilePresets.map(item => <button type="button" key={item.id} className={avatar === item.id ? 'selected' : ''} aria-pressed={avatar === item.id} disabled={pending} onClick={() => { setAvatar(item.id); setError(''); }}><span>{item.glyph}</span><small>{item.label}</small></button>)}<button type="button" className={`profile-avatar-upload ${avatar.startsWith('data:image/') ? 'selected' : ''}`} disabled={pending} onClick={() => fileRef.current?.click()}><span>{avatar.startsWith('data:image/') ? avatarPreview(avatar) : '＋'}</span><small>上传图片</small></button></div><input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={chooseFile} />{error && <p className="form-error" role="alert">{error}</p>}<div className="settings-actions"><button className="primary-button" type="submit" disabled={pending || !name.trim()}><Icon name="check" />{pending ? '正在保存…' : '保存个人信息'}</button></div></form></section>;
+  return <section aria-label="关于我" className="general-card">
+    <div className="general-card-header">
+      <div className="general-card-title">
+        <h4>关于我</h4>
+        <p>显示名称与职业偏向会作为长期背景提供给 Agent；头像仅用于界面展示。</p>
+      </div>
+    </div>
+    <form className="settings-form" onSubmit={event => { event.preventDefault(); void act(() => api.savePreferences({ ...preferences, userProfile: { name: name.trim() || '您', avatar, profession: profession.trim() } }), '个人信息已保存。'); }}>
+      <div className="general-card-grid">
+        <label className="general-card-field" htmlFor="profile-name">显示名称
+          <input id="profile-name" value={name} onChange={event => setName(event.target.value)} maxLength={40} disabled={pending} placeholder="例如：张三" />
+        </label>
+        <label className="general-card-field" htmlFor="profile-profession">职业偏向
+          <input id="profile-profession" value={profession} onChange={event => setProfession(event.target.value)} maxLength={100} disabled={pending} placeholder="例如：MES 项目经理、C# 开发、实施顾问" />
+        </label>
+      </div>
+      <div className="general-card-field">
+        <span>头像</span>
+        <div className="general-avatar-row">
+          <div className="profile-avatar-preview">{avatarPreview(avatar)}<span>{name.trim() || '您'}</span></div>
+          <div className="profile-avatar-options" aria-label="选择默认头像">
+            {profilePresets.map(item => <button type="button" key={item.id} className={avatar === item.id ? 'selected' : ''} aria-pressed={avatar === item.id} disabled={pending} onClick={() => { setAvatar(item.id); setError(''); }}><span>{item.glyph}</span><small>{item.label}</small></button>)}
+            <button type="button" className={`profile-avatar-upload ${avatar.startsWith('data:image/') ? 'selected' : ''}`} disabled={pending} onClick={() => fileRef.current?.click()}><span>{avatar.startsWith('data:image/') ? avatarPreview(avatar) : '＋'}</span><small>上传图片</small></button>
+          </div>
+          <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden onChange={chooseFile} />
+        </div>
+      </div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="general-card-footer">
+        <p className="field-hint">可填写岗位、行业或常用技术方向，帮助会话长期记住您的关注点。</p>
+        <div className="general-card-footer-actions">
+          <button className="primary-button" type="submit" disabled={pending || !name.trim()}><Icon name="check" />{pending ? '正在保存…' : '保存个人信息'}</button>
+        </div>
+      </div>
+    </form>
+  </section>;
 }
 
 function Jira({ snapshot, api, act, pending }: Operations & { snapshot: SettingsSnapshot }) {

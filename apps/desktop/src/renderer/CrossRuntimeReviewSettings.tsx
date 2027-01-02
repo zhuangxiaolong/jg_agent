@@ -59,98 +59,114 @@ export function CrossRuntimeReviewSettings({
   };
 
   return (
-    <section aria-label="独立代码审查（跨 Runtime）" className="settings-form">
-      <div className="section-heading">
-        <div>
-          <h3>独立代码审查（跨 Runtime）</h3>
-          <p>支持为代码审查单独配置中转站、Runtime（Codex / Claude / Gemini）与模型。P0 阶段为只读审查，不自动修改代码。</p>
+    <section aria-label="独立代码审查（跨 Runtime）" className="general-card">
+      <div className="general-card-header">
+        <div className="general-card-title">
+          <h4>独立代码审查（跨 Runtime）</h4>
+          <p>支持单独配置审查中转站、Runtime（Codex / Claude / Gemini）与模型。P0 阶段仅做只读审查，不自动修改代码。</p>
+        </div>
+        <span className={`general-card-pill${config.enabled ? ' active' : ''}`}>
+          {config.enabled ? '已启用' : '未启用'}
+        </span>
+      </div>
+      <div className="general-card-toggles">
+        <label className="general-toggle-tile">
+          <input
+            type="checkbox"
+            checked={config.enabled}
+            disabled={pending || !loaded}
+            onChange={event => setConfig(prev => ({ ...prev, enabled: event.target.checked }))}
+          />
+          <span>启用跨 Runtime 独立审查</span>
+        </label>
+      </div>
+      <div className="general-card-grid">
+        <label className="general-card-field">
+          审查中转站
+          <select
+            aria-label="审查中转站"
+            disabled={pending || !loaded}
+            value={config.providerId}
+            onChange={event => {
+              const nextId = event.target.value;
+              const nextProvider = providers.find(item => item.id === nextId);
+              setConfig(prev => ({
+                ...prev,
+                providerId: nextId,
+                model: nextProvider?.models[0] ?? '',
+                runtimeKind: undefined,
+              }));
+            }}
+          >
+            <option value="">请选择中转站</option>
+            {providers.map(item => (
+              <option key={item.id} value={item.id}>
+                {item.name}{item.hasKey ? '' : '（未配 Key）'}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="general-card-field">
+          审查模型
+          <select
+            aria-label="审查模型"
+            disabled={pending || !loaded || !selectedProvider}
+            value={config.model}
+            onChange={event => setConfig(prev => ({ ...prev, model: event.target.value }))}
+          >
+            <option value="">请选择模型</option>
+            {availableModels.map(model => (
+              <option key={model} value={model}>{model}</option>
+            ))}
+          </select>
+        </label>
+        <label className="general-card-field">
+          审查 Runtime
+          <select
+            aria-label="审查 Runtime"
+            disabled={pending || !loaded}
+            value={config.runtimeKind ?? ''}
+            onChange={event => {
+              const value = event.target.value;
+              setConfig(prev => ({
+                ...prev,
+                runtimeKind: value ? value as CrossRuntimeReviewRuntime : undefined,
+              }));
+            }}
+          >
+            <option value="">
+              按模型自动推断{inferredRuntime && inferredRuntime in RUNTIME_LABELS ? `（当前：${RUNTIME_LABELS[inferredRuntime as CrossRuntimeReviewRuntime]}）` : ''}
+            </option>
+            <option value="codex">{RUNTIME_LABELS.codex}</option>
+            <option value="claude_agent_sdk">{RUNTIME_LABELS.claude_agent_sdk}</option>
+            <option value="antigravity_sdk">{RUNTIME_LABELS.antigravity_sdk}</option>
+          </select>
+        </label>
+        <label className="general-card-field">
+          审查未完成时策略
+          <select
+            aria-label="审查未完成时策略"
+            disabled={pending || !loaded}
+            value={config.onReviewIncomplete}
+            onChange={event => setConfig(prev => ({ ...prev, onReviewIncomplete: event.target.value as 'block_verified' | 'warn_only' }))}
+          >
+            <option value="block_verified">阻断标记为“已验证通过”</option>
+            <option value="warn_only">仅提示告警</option>
+          </select>
+        </label>
+      </div>
+      <div className="general-card-footer">
+        <p className="field-hint">
+          {config.enabled && (!config.providerId || !config.model)
+            ? '请选择可用的审查中转站与审查模型后再保存。'
+            : '配置失效时审查状态将标记为阻塞，不会静默回退到开发会话模型。'}
+        </p>
+        <div className="general-card-footer-actions">
+          <button type="button" className="primary-button" disabled={pending || !loaded} onClick={save}>
+            保存独立审查配置
+          </button>
         </div>
       </div>
-      <label className="checkbox-row">
-        <input
-          type="checkbox"
-          checked={config.enabled}
-          disabled={pending || !loaded}
-          onChange={event => setConfig(prev => ({ ...prev, enabled: event.target.checked }))}
-        />
-        启用跨 Runtime 独立审查
-      </label>
-      <label>
-        审查中转站
-        <select
-          aria-label="审查中转站"
-          disabled={pending || !loaded}
-          value={config.providerId}
-          onChange={event => {
-            const nextId = event.target.value;
-            const nextProvider = providers.find(item => item.id === nextId);
-            setConfig(prev => ({
-              ...prev,
-              providerId: nextId,
-              model: nextProvider?.models[0] ?? '',
-              runtimeKind: undefined,
-            }));
-          }}
-        >
-          <option value="">请选择中转站</option>
-          {providers.map(item => (
-            <option key={item.id} value={item.id}>
-              {item.name}{item.hasKey ? '' : '（未配 Key）'}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label>
-        审查模型
-        <select
-          aria-label="审查模型"
-          disabled={pending || !loaded || !selectedProvider}
-          value={config.model}
-          onChange={event => setConfig(prev => ({ ...prev, model: event.target.value }))}
-        >
-          <option value="">请选择模型</option>
-          {availableModels.map(model => (
-            <option key={model} value={model}>{model}</option>
-          ))}
-        </select>
-      </label>
-      <label>
-        审查 Runtime
-        <select
-          aria-label="审查 Runtime"
-          disabled={pending || !loaded}
-          value={config.runtimeKind ?? ''}
-          onChange={event => {
-            const value = event.target.value;
-            setConfig(prev => ({
-              ...prev,
-              runtimeKind: value ? value as CrossRuntimeReviewRuntime : undefined,
-            }));
-          }}
-        >
-          <option value="">
-            按模型自动推断{inferredRuntime && inferredRuntime in RUNTIME_LABELS ? `（当前：${RUNTIME_LABELS[inferredRuntime as CrossRuntimeReviewRuntime]}）` : ''}
-          </option>
-          <option value="codex">{RUNTIME_LABELS.codex}</option>
-          <option value="claude_agent_sdk">{RUNTIME_LABELS.claude_agent_sdk}</option>
-          <option value="antigravity_sdk">{RUNTIME_LABELS.antigravity_sdk}</option>
-        </select>
-      </label>
-      <label>
-        审查未完成时策略
-        <select
-          aria-label="审查未完成时策略"
-          disabled={pending || !loaded}
-          value={config.onReviewIncomplete}
-          onChange={event => setConfig(prev => ({ ...prev, onReviewIncomplete: event.target.value as 'block_verified' | 'warn_only' }))}
-        >
-          <option value="block_verified">阻断标记为“已验证通过”</option>
-          <option value="warn_only">仅提示告警</option>
-        </select>
-      </label>
-      <button type="button" className="primary-button" disabled={pending || !loaded} onClick={save}>
-        保存独立审查配置
-      </button>
     </section>
   );
 }
