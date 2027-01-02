@@ -1,3 +1,5 @@
+import { tryLoadNapiAddon } from '../../rust-accel/src';
+
 const STOP_WORDS = new Set([
   '请问', '怎么', '如何', '一下', '我们', '这个', '需要', '问题', '的',
   // 高频泛词 / 跨领域噪声词：避免仅凭“工具/功能/继续/搜索/优化/市场”等词误召回操作手册
@@ -67,6 +69,12 @@ export function splitIdentifierTokens(raw: string): string[] {
 /** 生成中英文混合 + 代码标识符的 FTS5 预分词文本（空格分隔）。 */
 export function tokenizeForFts(text: string, maxTokens = 1200): string {
   if (!text) return '';
+  const napi = tryLoadNapiAddon();
+  if (napi) {
+    try {
+      return napi.tokenizeForFts(text, maxTokens);
+    } catch { /* 回退到纯 JS 实现 */ }
+  }
   const tokens = new Set<string>();
   const rawChunks = text.normalize('NFKC').match(/[A-Za-z0-9_$][A-Za-z0-9_.$:-]*|[\p{Script=Han}]+/gu) ?? [];
   for (const chunk of rawChunks) {
@@ -101,6 +109,12 @@ export function tokenizeForFts(text: string, maxTokens = 1200): string {
 /** 提取文本中的精确符号、表名与错误码（小写空格分隔）。 */
 export function extractExactSymbols(text: string, maxSymbols = 128): string {
   if (!text) return '';
+  const napi = tryLoadNapiAddon();
+  if (napi) {
+    try {
+      return napi.extractExactSymbols(text, maxSymbols);
+    } catch { /* 回退到纯 JS 实现 */ }
+  }
   const symbols = new Set<string>();
   const matches = text.normalize('NFKC').match(/[A-Za-z_][A-Za-z0-9_.-]{1,80}/g) ?? [];
   for (const match of matches) {
@@ -115,6 +129,13 @@ export function extractExactSymbols(text: string, maxSymbols = 128): string {
 
 /** 统一上下文查询词项提取（兼容既有精确匹配与中文 2/3/4-gram）。 */
 export function contextTerms(text: string): string[] {
+  if (!text) return [];
+  const napi = tryLoadNapiAddon();
+  if (napi) {
+    try {
+      return napi.contextTerms(text);
+    } catch { /* 回退到纯 JS 实现 */ }
+  }
   const rawChunks = text.normalize('NFKC').match(/[A-Za-z0-9_$][A-Za-z0-9_.$:-]*|[\p{Script=Han}]+/gu) ?? [];
   const terms = new Set<string>();
   for (const raw of rawChunks) {
@@ -143,6 +164,13 @@ export function contextTerms(text: string): string[] {
 
 /** 构造安全的 FTS5 MATCH 查询语句，自动转义所有 FTS5 特殊字符。 */
 export function buildFtsQuery(query: string, maxTerms = 32): string {
+  if (!query) return '';
+  const napi = tryLoadNapiAddon();
+  if (napi) {
+    try {
+      return napi.buildFtsQuery(query, maxTerms);
+    } catch { /* 回退到纯 JS 实现 */ }
+  }
   const tokens = tokenizeForFts(query, 120)
     .split(/\s+/)
     .map(token => token.replace(FTS_SPECIAL, '').trim())

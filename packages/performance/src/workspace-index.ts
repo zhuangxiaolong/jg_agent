@@ -4,7 +4,7 @@ import { constants, watch, type FSWatcher } from 'node:fs';
 import { lstat, mkdir, open, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { ContextFragment } from './types';
-import { listFilesWithRust, resolveFastToolsBinary } from '../../rust-accel/src';
+import { listFilesWithRust, resolveFastToolsBinary, workspaceIndexFilesWithRust } from '../../rust-accel/src';
 
 export interface WorkspaceIndexIdentity { workspaceId: string; repositoryId: string; worktreeId: string; root: string }
 export interface WorkspaceIndexStatus {
@@ -126,32 +126,76 @@ export class WorkspaceIndexService {
         }
       }
       const filenames = await gitFiles(root); const next = new Map<string, IndexedFile>();
-      const verifiedDirs = new Set<string>();
       let parsedFiles = 0, reusedFiles = 0, skippedFiles = 0, failures = 0, totalBytes = 0;
-      for (const filename of filenames) {
-        const relative = filename.replaceAll('\\', '/');
-        if (next.size >= MAX_FILES || !indexablePath(relative, entry.exclude)) { skippedFiles++; continue; }
+      let indexedWithRust = false;
+      if (resolveFastToolsBinary()) {
+        const candidates: string[] = [];
+        for (const filename of filenames) {
+          const relative = filename.replaceAll('\\', '/');
+          if (candidates.length >= MAX_FILES || !indexablePath(relative, entry.exclude)) { skippedFiles++; continue; }
+          candidates.push(relative);
+        }
         try {
-          const absolute = path.join(root, relative); if (!inside(root, absolute)) { skippedFiles++; continue; }
-          const info = await lstat(absolute); const previous = entry.files.get(relative);
-          if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > MAX_FILE_BYTES || totalBytes + info.size > MAX_TOTAL_BYTES) { skippedFiles++; continue; }
-          // 重用之前仍检查每一层祖先，但同一轮扫描内缓存已验证安全的父目录，避免大仓库重复 lstat。
-          const parts = relative.split('/');
-          let cursor = root, safe = true;
-          for (let index = 0; index < parts.length - 1; index++) {
-            cursor = path.join(cursor, parts[index]);
-            if (verifiedDirs.has(cursor)) continue;
-            if ((await lstat(cursor)).isSymbolicLink()) { safe = false; break; }
-            verifiedDirs.add(cursor);
+          const batch = await workspaceIndexFilesWithRust({
+            root,
+            files: candidates,
+            maxFileBytes: MAX_FILE_BYTES,
+            maxTotalBytes: MAX_TOTAL_BYTES,
+            maxFiles: MAX_FILES,
+            knownHashes: force ? [] : [...byHash.keys()],
+          });
+          skippedFiles += batch.skipped;
+          for (const item of batch.entries) {
+            const previous = entry.files.get(item.path);
+            if (item.reusedByHash) {
+              const cached = byHash.get(item.hash);
+              if (cached) {
+                next.set(item.path, { path: item.path, size: item.size, mtimeMs: item.mtimeMs, ctimeMs: item.ctimeMs, hash: item.hash, text: '', symbols: cached.symbols, searchBloom: cached.searchBloom });
+                reusedFiles++;
+                totalBytes += item.size;
+                continue;
+              }
+            }
+            if (!item.symbols || !item.searchBloom) { skippedFiles++; continue; }
+            if (previous?.hash === item.hash) reusedFiles++;
+            else parsedFiles++;
+            next.set(item.path, { path: item.path, size: item.size, mtimeMs: item.mtimeMs, ctimeMs: item.ctimeMs, hash: item.hash, text: '', symbols: item.symbols, searchBloom: item.searchBloom });
+            if (!byHash.has(item.hash) && byHash.size < MAX_FILES) byHash.set(item.hash, { symbols: item.symbols, searchBloom: item.searchBloom });
+            totalBytes += item.size;
           }
-          if (!safe || !inside(root, await realpath(absolute))) { skippedFiles++; continue; }
-          if (!force && previous && previous.size === info.size && previous.mtimeMs === info.mtimeMs && previous.ctimeMs === info.ctimeMs) { next.set(relative, previous); reusedFiles++; totalBytes += previous.size; continue; }
-          const file = await checkedFile(root, relative, force ? undefined : byHash); if (!file) { skippedFiles++; continue; }
-          next.set(relative, file);
-          if (byHash.has(file.hash) && previous?.hash === file.hash) reusedFiles++;
-          else parsedFiles++;
-          totalBytes += file.size;
-        } catch { failures++; }
+          indexedWithRust = true;
+        } catch {
+          // Rust 并行管线不可用或失败时，回退到 Node.js 逐文件校验路径
+          next.clear(); parsedFiles = 0; reusedFiles = 0; skippedFiles = 0; totalBytes = 0;
+        }
+      }
+      if (!indexedWithRust) {
+        const verifiedDirs = new Set<string>();
+        for (const filename of filenames) {
+          const relative = filename.replaceAll('\\', '/');
+          if (next.size >= MAX_FILES || !indexablePath(relative, entry.exclude)) { skippedFiles++; continue; }
+          try {
+            const absolute = path.join(root, relative); if (!inside(root, absolute)) { skippedFiles++; continue; }
+            const info = await lstat(absolute); const previous = entry.files.get(relative);
+            if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > MAX_FILE_BYTES || totalBytes + info.size > MAX_TOTAL_BYTES) { skippedFiles++; continue; }
+            // 重用之前仍检查每一层祖先，但同一轮扫描内缓存已验证安全的父目录，避免大仓库重复 lstat。
+            const parts = relative.split('/');
+            let cursor = root, safe = true;
+            for (let index = 0; index < parts.length - 1; index++) {
+              cursor = path.join(cursor, parts[index]);
+              if (verifiedDirs.has(cursor)) continue;
+              if ((await lstat(cursor)).isSymbolicLink()) { safe = false; break; }
+              verifiedDirs.add(cursor);
+            }
+            if (!safe || !inside(root, await realpath(absolute))) { skippedFiles++; continue; }
+            if (!force && previous && previous.size === info.size && previous.mtimeMs === info.mtimeMs && previous.ctimeMs === info.ctimeMs) { next.set(relative, previous); reusedFiles++; totalBytes += previous.size; continue; }
+            const file = await checkedFile(root, relative, force ? undefined : byHash); if (!file) { skippedFiles++; continue; }
+            next.set(relative, file);
+            if (byHash.has(file.hash) && previous?.hash === file.hash) reusedFiles++;
+            else parsedFiles++;
+            totalBytes += file.size;
+          } catch { failures++; }
+        }
       }
       const deletedFiles = [...entry.files.keys()].filter(filename => !next.has(filename)).length;
       const changed = force || parsedFiles > 0 || deletedFiles > 0 || entry.status.version === 0;

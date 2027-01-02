@@ -601,3 +601,38 @@ export function listFilesWithRust(input: {
 }): Promise<RustListFilesResponse> {
   return callFastToolsAsync<RustListFilesResponse>('list-files', input, 30_000);
 }
+
+export interface RustWorkspaceIndexedFileEntry {
+  path: string;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  hash: string;
+  symbols?: string[];
+  searchBloom?: string;
+  reusedByHash: boolean;
+}
+
+export interface RustWorkspaceIndexFilesResponse {
+  entries: RustWorkspaceIndexedFileEntry[];
+  skipped: number;
+}
+
+export function workspaceIndexFilesWithRust(input: {
+  root: string;
+  files: string[];
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+  maxFiles?: number;
+  knownHashes?: string[];
+}): Promise<RustWorkspaceIndexFilesResponse> {
+  return callFastToolsAsync<RustWorkspaceIndexFilesResponse>('workspace-index-files', input, 60_000);
+}
+
+export interface RustListSystemFontsResponse {
+  fonts: Array<{ family: string; label: string }>;
+}
+
+export function listSystemFontsWithRust(): Promise<RustListSystemFontsResponse> {
+  return callFastToolsAsync<RustListSystemFontsResponse>('list-system-fonts', {}, 10_000);
+}

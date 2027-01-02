@@ -187,6 +187,16 @@ fn dispatch(op: &str, payload: Value) -> Result<Value, String> {
             let res = v4_ops::list_files(req)?;
             serde_json::to_value(res).map_err(|e| e.to_string())
         }
+        "workspace-index-files" => {
+            let req: v4_ops::WorkspaceIndexFilesRequest = serde_json::from_value(payload)
+                .map_err(|e| format!("invalid workspace-index-files payload: {}", e))?;
+            let res = v4_ops::workspace_index_files(req)?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
+        "list-system-fonts" => {
+            let res = v4_ops::list_system_fonts()?;
+            serde_json::to_value(res).map_err(|e| e.to_string())
+        }
         other => Err(format!("unknown operation: {}", other)),
     }
 }

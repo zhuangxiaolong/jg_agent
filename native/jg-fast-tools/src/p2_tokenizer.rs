@@ -15,6 +15,49 @@ fn is_stop_word(word: &str) -> bool {
             | "需要"
             | "问题"
             | "的"
+            | "工具"
+            | "功能"
+            | "继续"
+            | "工作"
+            | "搜索"
+            | "有没有"
+            | "没有"
+            | "类似"
+            | "市场"
+            | "竞品"
+            | "优化"
+            | "优化点"
+            | "建议"
+            | "方案"
+            | "看看"
+            | "帮我"
+            | "帮忙"
+            | "可以"
+            | "什么"
+            | "哪些"
+            | "哪里"
+            | "支持"
+            | "实现"
+            | "进行"
+            | "使用"
+            | "查看"
+            | "显示"
+            | "处理"
+            | "相关"
+            | "对应"
+            | "目前"
+            | "现在"
+            | "输出"
+            | "生成"
+            | "文档"
+            | "总结"
+            | "整理"
+            | "分析"
+            | "对比"
+            | "调研"
+            | "报告"
+            | "内容"
+            | "信息"
             | "the"
             | "and"
             | "how"
@@ -25,6 +68,53 @@ fn is_stop_word(word: &str) -> bool {
             | "that"
             | "this"
     )
+}
+
+fn is_weak_bigram_edge(c: char) -> bool {
+    matches!(
+        c,
+        '的' | '了' | '吗' | '呢' | '吧' | '啊' | '呀' | '哦' | '着' | '得' | '地' | '之' | '其' | '该' | '某'
+    )
+}
+
+fn chinese_stop_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        let words = [
+            "优化点", "有没有", "请问", "怎么", "如何", "一下", "我们", "这个", "需要", "问题",
+            "工具", "功能", "继续", "工作", "搜索", "没有", "类似", "市场", "竞品", "优化",
+            "建议", "方案", "看看", "帮我", "帮忙", "可以", "什么", "哪些", "哪里", "支持",
+            "实现", "进行", "使用", "查看", "显示", "处理", "相关", "对应", "目前", "现在",
+            "输出", "生成", "文档", "总结", "整理", "分析", "对比", "调研", "报告", "内容",
+            "信息",
+        ];
+        Regex::new(&words.join("|")).unwrap()
+    })
+}
+
+fn strip_chinese_stop_words(chunk: &str) -> Vec<String> {
+    chinese_stop_re()
+        .replace_all(chunk, " ")
+        .split_whitespace()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn is_noise_term(term: &str) -> bool {
+    let normalized = normalize_text(term);
+    let trimmed = normalized.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() < 2 {
+        return true;
+    }
+    if is_stop_word(trimmed) {
+        return true;
+    }
+    if chars.len() == 2 && is_all_han(trimmed) && (is_weak_bigram_edge(chars[0]) || is_weak_bigram_edge(chars[1])) {
+        return true;
+    }
+    false
 }
 
 pub fn normalize_text(value: &str) -> String {
@@ -100,57 +190,86 @@ pub fn split_identifier_tokens(raw: &str) -> Vec<String> {
     out
 }
 
+fn is_weak_han_bigram(c0: char, c1: char) -> bool {
+    is_weak_bigram_edge(c0) || is_weak_bigram_edge(c1)
+}
+
+fn is_han_noise_slice(chars: &[char]) -> bool {
+    if chars.len() < 2 {
+        return true;
+    }
+    if chars.len() == 2 && is_weak_han_bigram(chars[0], chars[1]) {
+        return true;
+    }
+    false
+}
+
 pub fn tokenize_for_fts(text: &str, max_tokens: usize) -> String {
     if text.is_empty() {
         return String::new();
     }
     let normalized: String = text.nfkc().collect();
-    let mut seen = HashSet::new();
-    let mut tokens = Vec::new();
+    let mut seen: HashSet<String> = HashSet::with_capacity(max_tokens.min(1024));
+    let mut tokens: Vec<String> = Vec::with_capacity(max_tokens.min(1024));
+    let mut tmp = String::with_capacity(32);
 
     for m in chunk_re().find_iter(&normalized) {
         if tokens.len() >= max_tokens {
             break;
         }
         let chunk = m.as_str();
-        if is_all_han(chunk) {
-            let chars: Vec<char> = chunk.chars().collect();
-            if chars.len() == 1 {
-                if seen.insert(chunk.to_string()) {
-                    tokens.push(chunk.to_string());
-                }
-                continue;
-            }
-            let limit = chars.len().min(240);
-            for i in 0..limit {
+        if chunk.bytes().next().map(|b| b >= 0x80).unwrap_or(false) && is_all_han(chunk) {
+            for segment in chinese_stop_re().replace_all(chunk, " ").split_whitespace() {
                 if tokens.len() >= max_tokens {
                     break;
                 }
-                if i + 2 <= limit {
-                    let bi: String = chars[i..i + 2].iter().collect();
-                    if !is_stop_word(&bi) && seen.insert(bi.clone()) {
-                        tokens.push(bi);
+                let chars: Vec<char> = segment.chars().collect();
+                if chars.len() < 2 {
+                    continue;
+                }
+                let limit = chars.len().min(240);
+                for i in 0..limit {
+                    if tokens.len() >= max_tokens {
+                        break;
+                    }
+                    if i + 2 <= limit && !is_han_noise_slice(&chars[i..i + 2]) {
+                        tmp.clear();
+                        tmp.push(chars[i]);
+                        tmp.push(chars[i + 1]);
+                        if !is_stop_word(&tmp) && !seen.contains(&tmp) {
+                            let s = tmp.clone();
+                            seen.insert(s.clone());
+                            tokens.push(s);
+                        }
+                    }
+                    if tokens.len() >= max_tokens {
+                        break;
+                    }
+                    if i + 3 <= limit {
+                        tmp.clear();
+                        tmp.push(chars[i]);
+                        tmp.push(chars[i + 1]);
+                        tmp.push(chars[i + 2]);
+                        if !is_stop_word(&tmp) && !seen.contains(&tmp) {
+                            let s = tmp.clone();
+                            seen.insert(s.clone());
+                            tokens.push(s);
+                        }
                     }
                 }
-                if tokens.len() >= max_tokens {
-                    break;
+                if tokens.len() < max_tokens && chars.len() <= 12 && !is_han_noise_slice(&chars) && !is_stop_word(segment) && !seen.contains(segment) {
+                    let s = segment.to_string();
+                    seen.insert(s.clone());
+                    tokens.push(s);
                 }
-                if i + 3 <= limit {
-                    let tri: String = chars[i..i + 3].iter().collect();
-                    if !is_stop_word(&tri) && seen.insert(tri.clone()) {
-                        tokens.push(tri);
-                    }
-                }
-            }
-            if chars.len() <= 12 && !is_stop_word(chunk) && seen.insert(chunk.to_string()) {
-                tokens.push(chunk.to_string());
             }
         } else {
             for tok in split_identifier_tokens(chunk) {
                 if tokens.len() >= max_tokens {
                     break;
                 }
-                if seen.insert(tok.clone()) {
+                if !seen.contains(&tok) {
+                    seen.insert(tok.clone());
                     tokens.push(tok);
                 }
             }
@@ -204,29 +323,36 @@ pub fn context_terms(text: &str) -> Vec<String> {
     for m in chunk_re().find_iter(&normalized) {
         let raw = m.as_str();
         let value = raw.to_lowercase();
-        let vlen = value.chars().count();
-        if vlen < 2 || is_stop_word(&value) {
-            continue;
-        }
-        if vlen <= 64 {
-            push(value.clone());
-        }
         if is_all_han(&value) {
-            let chars: Vec<char> = value.chars().collect();
-            let limit = chars.len().min(160);
-            for idx in 0..limit {
-                for width in [2usize, 3, 4] {
-                    if idx + width <= chars.len() {
-                        let term: String = chars[idx..idx + width].iter().collect();
-                        if !is_stop_word(&term) {
-                            push(term);
+            for segment in strip_chinese_stop_words(&value) {
+                if is_noise_term(&segment) {
+                    continue;
+                }
+                let chars: Vec<char> = segment.chars().collect();
+                if chars.len() <= 64 {
+                    push(segment.clone());
+                }
+                let limit = chars.len().min(160);
+                for idx in 0..limit {
+                    for width in [2usize, 3, 4] {
+                        if idx + width <= chars.len() {
+                            let term: String = chars[idx..idx + width].iter().collect();
+                            if !is_noise_term(&term) {
+                                push(term);
+                            }
                         }
                     }
                 }
             }
         } else {
+            if is_noise_term(&value) {
+                continue;
+            }
+            if value.chars().count() <= 64 {
+                push(value.clone());
+            }
             for part in split_identifier_tokens(raw) {
-                if part.chars().count() >= 2 && !is_stop_word(&part) {
+                if !is_noise_term(&part) {
                     push(part);
                 }
             }
@@ -243,7 +369,7 @@ pub fn build_fts_query(query: &str, max_terms: usize) -> String {
     for raw in tokenized.split_whitespace() {
         let cleaned = fts_special_re().replace_all(raw, "");
         let token = cleaned.trim();
-        if token.chars().count() < 2 || is_stop_word(token) {
+        if is_noise_term(token) {
             continue;
         }
         if seen.insert(token.to_string()) {
